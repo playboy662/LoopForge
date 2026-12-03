@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
 	"agentflow/internal/knowledge"
+	"agentflow/internal/preview"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"context"
@@ -512,6 +513,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		started = true
 		r.Status = "running"
 		nr.Status = "running"
+		nr.RecoveryState = ""
 		if !continuingInterruptedAttempt(nr) {
 			nr.Attempt++
 			// A fresh attempt must not show the previous attempt's output next
@@ -726,7 +728,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		e.loadHandoffText(&current, wf, node.ID)
 	}
 	gitCredentials := sb.credentialSnapshot()
-	gitTok := gitCredentials.GitHTTPCredentials["github.com"].Token
+	githubCredential := gitCredentials.GitHTTPCredentials["github.com"]
+	gitTok := ""
+	if !githubCredential.ProjectShared {
+		gitTok = githubCredential.Token
+	}
 	ctx = withRunGitCredentials(ctx, sb.credentialSnapshot())
 	ctx = gitwork.WithSSHKeys(e.withSSHKnownHosts(ctx), gitCredentials.GitSSHKeys)
 	ctx = withGitIdentity(ctx, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail)
@@ -825,7 +831,12 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			return
 		}
 	}
+	var repositoryPreview *domain.RepositoryPreviewBuild
+	var localPreviewBuild *preview.RepositoryBuild
 	if domain.IsPreviewBuildNode(node.ID) {
+		repositoryPreview = current.RepositoryPreviewBuild(executionAttempt)
+	}
+	if domain.IsPreviewBuildNode(node.ID) && repositoryPreview == nil {
 		found, evidence := false, ""
 		if facts, ok := e.RunWorkspaceFacts(runID); reported != nil && ok {
 			found, evidence = facts.Frontend, facts.FrontendEvidence
@@ -850,6 +861,17 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				return
 			}
 			repositoryFallback = preparationErr.Error()
+		}
+	}
+	if repositoryPreview != nil && runnerID == "" && repositoryFallback == "" {
+		localPreviewBuild, err = preview.InspectRepositoryBuild(sb.Workspace(), repositoryPreview)
+		if errors.Is(err, preview.ErrNoFrontendRepositories) {
+			e.completeSkippedPreviewBuild(runID, node, executionGeneration, executionAttempt, current, err.Error())
+			return
+		}
+		if err != nil {
+			failNode(err, false)
+			return
 		}
 	}
 	// The environment is ready and this node's inputs are in place; parallel
@@ -925,7 +947,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				scriptAssets := e.resolveRunScriptMCPAssets(current)
 				if execMachine := e.defaultExecutionRunner(current); execMachine != "" {
 					workspace := runnerWorkspaceRel(current, node.ID)
-					return e.dispatchRunnerScript(ctx, execMachine, current, node.ID, workspace, "shell", bound, target.directory(), outputContracts, sb, sb.credentialSnapshot().GitHTTPCredentials["github.com"].Token, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail, scriptAssets, targetSink)
+					return e.dispatchRunnerScript(ctx, execMachine, current, node.ID, workspace, "shell", bound, target.directory(), outputContracts, sb, gitTok, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail, scriptAssets, targetSink)
 				}
 				if err := runtime.ProvisionMCPAssets(ctx, sb, sb.Workspace(), scriptAssets, targetSink); err != nil {
 					return "", err
@@ -985,6 +1007,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			break
 		}
 		effectiveNode.ArtifactOutputs = mergeArtifactContracts(agent.ArtifactOutputs, node.ArtifactOutputs)
+		if repositoryPreview != nil {
+			agent.Prompt = preview.RepositoryBuildPrompt(repositoryPreview)
+			effectiveNode.ExecutionScope = domain.ExecutionScopeRun
+			effectiveNode.ArtifactOutputs = mergeArtifactContracts(effectiveNode.ArtifactOutputs, []domain.ArtifactContract{repositoryPreview.Artifact()})
+		}
 		gates = gates[:0]
 		for _, gate := range agent.Verification {
 			gates = append(gates, verificationRun{gate: gate, onFailure: resolveGateOnFailure(gate.OnFailure, defaultFailure)})
@@ -1032,7 +1059,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if !hadCatalog && artifactContext != "" {
 				prompt += "\n\n# Upstream artifacts\n\n" + artifactContext
 			}
-			prompt = appendArtifactContract(prompt, effectiveNode, current.RepositoryContexts())
+			if repositoryPreview == nil {
+				prompt = appendArtifactContract(prompt, effectiveNode, current.RepositoryContexts())
+			}
 			if feedback != "" && feedback != gateMissingRetryMarker {
 				template := agent.Loop.FeedbackPrompt
 				if template == "" {
@@ -1104,15 +1133,15 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 			options := runtime.InvocationOptions{RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
+			if ex.Kind == "codex" {
+				model := runtime.CodexInvocationModel(ex.Model, ex.Args)
+				options.CodexContextWindow = domain.CLIContextWindow(sb.credentialSnapshot().Codex.Models, model)
+			}
 			options.DisableBrowser = current.ExecutionContext.IsEvolutionReplay() || (!current.IsWorkspace() && !wf.BrowserVerification)
 			if requiresSubmit {
 				options.GateResultPath = gateResultPath(nodeControlKey(current, node.ID), attempt)
 			}
 			ex := ex
-			if ex.Kind == "codex" {
-				model := runtime.CodexInvocationModel(ex.Model, ex.Args)
-				ex.Args = runtime.CodexContextWindowArgs(ex.Args, domain.CLIContextWindow(sb.credentialSnapshot().Codex.Models, model))
-			}
 			if cb := sb.credentialSnapshot().CodeBuddy; ex.Kind == "codebuddy" && cb.Sponsored {
 				ex = e.sponsoredExecutor(runID, ex, cb.SponsoredModels, sink)
 			}
@@ -1125,6 +1154,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				// workspace. An empty selection keeps the cloud mode below.
 				workspace := runnerWorkspaceRel(current, node.ID)
 				result, dispatchErr := e.dispatchRunnerTask(ctx, execMachine, current, effectiveNode, sb, workspace, ex, agent, assets, prompt, invocationID, options, sink)
+				if ex.Kind == "codebuddy" && ctx.Err() == nil {
+					dispatchErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, dispatchErr)
+				}
 				if dispatchErr == nil {
 					gateExec = func(command string, target executionTarget, gateSink runtime.EventSink) (string, error) {
 						if current.ExecutionContext.IsEvolutionReplay() {
@@ -1148,7 +1180,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if bindErr != nil {
 				return "", bindErr
 			}
-			return e.runner.Run(ctx, sb, invocationID, ex, agent, boundAssets, prompt, options, sink)
+			result, runErr := e.runner.Run(ctx, sb, invocationID, ex, agent, boundAssets, prompt, options, sink)
+			if ex.Kind == "codebuddy" && ctx.Err() == nil {
+				runErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, runErr)
+			}
+			return result, runErr
 		}
 	}
 	if err != nil {
@@ -1172,7 +1208,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			})
 			if reported == nil {
 				if clearErr := clearGateResult(sb.Workspace(), submitPath); clearErr != nil {
-					err = fmt.Errorf("clear submit_gate_result: %w", clearErr)
+					err = domain.WithRunRecovery(fmt.Errorf("clear submit_gate_result: %w", clearErr), domain.RunRecoveryResultStorage)
 					failedAction = "human"
 					break
 				}
@@ -1181,6 +1217,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		output, err = runOnce(loopFeedback)
 		if e.dropLostCLISession(runID, node.ID, output, err) {
 			output, err = runOnce("")
+		}
+		if errors.Is(err, preview.ErrNoFrontendRepositories) {
+			e.completeSkippedPreviewBuild(runID, node, executionGeneration, executionAttempt, current, err.Error())
+			return
 		}
 		if err != nil && strings.Contains(err.Error(), "without a terminal result") {
 			e.observe(runID, node.ID, domain.TelemetryEvent{Category: "orchestration", Name: "agent.loop", Phase: "finish", Message: "执行器未返回 result，按工作区产物继续门禁，不再重跑 Agent", Attributes: map[string]any{"iteration": iteration}})
@@ -1191,8 +1231,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			submitted, err = readGateResultFrom(outputs, submitPath)
 			if err != nil || submitted == nil {
 				firstProblem := "未调用 submit_gate_result"
+				recovery := domain.RunRecoveryMissingResult
 				if err != nil {
 					firstProblem = err.Error()
+					recovery = domain.RunRecoveryForError(err)
 					if reported == nil {
 						_ = clearGateResult(sb.Workspace(), submitPath)
 					}
@@ -1204,7 +1246,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					sessionID = strings.TrimSpace(nr.SessionID)
 				}
 				if sessionID == "" {
-					err = fmt.Errorf("%s，且执行器没有返回可恢复的 CLI session ID", firstProblem)
+					err = domain.WithRunRecovery(fmt.Errorf("%s，且执行器没有返回可恢复的 CLI session ID", firstProblem), recovery)
 				} else {
 					e.observe(runID, node.ID, domain.TelemetryEvent{Category: "verification", Name: "gate.submit.missing", Phase: "progress", Level: "warn", Message: firstProblem + "，恢复同一 CLI session 要求重新提交", Attributes: map[string]any{"iteration": iteration, "sessionId": sessionID}})
 					prevOutput := output
@@ -1220,7 +1262,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 			if err == nil && submitted == nil {
-				err = fmt.Errorf("未收到 submit_gate_result，恢复 CLI session 后仍未提交")
+				err = domain.WithRunRecovery(errors.New("未收到 submit_gate_result，恢复 CLI session 后仍未提交"), domain.RunRecoveryMissingResult)
 			}
 			if err != nil {
 				failedAction = "human"
@@ -1257,19 +1299,31 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		if err == nil {
 			err = completeRepositoryFallback()
 		}
+		if err == nil && repositoryPreview != nil && runnerID == "" {
+			if localPreviewBuild == nil {
+				localPreviewBuild, err = preview.InspectRepositoryBuild(sb.Workspace(), repositoryPreview)
+			}
+			if errors.Is(err, preview.ErrNoFrontendRepositories) {
+				e.completeSkippedPreviewBuild(runID, node, executionGeneration, executionAttempt, current, err.Error())
+				return
+			}
+			if err == nil {
+				err = localPreviewBuild.PublishIndex()
+			}
+		}
 		if err == nil {
 			live, _ := e.repo.RunProgress(runID)
 			var recovered []string
 			if reported != nil {
 				recovered = reported.takeRecovered()
-			} else {
+			} else if repositoryPreview == nil {
 				recovered = recoverMisplacedArtifacts(sb.Workspace(), live.Repository.LocalPath, effectiveNode)
 			}
 			if len(recovered) > 0 {
 				e.observe(runID, node.ID, domain.TelemetryEvent{Category: "artifact", Name: "artifact.recovered", Phase: "progress", Message: "从错误写入位置收回交付物：" + strings.Join(recovered, "；")})
 			}
 			if validateErr := validateArtifactOutputs(outputs, live, effectiveNode); validateErr != nil {
-				err = fmt.Errorf("artifact contract: %w", validateErr)
+				err = domain.WithRunRecovery(fmt.Errorf("artifact contract: %w", validateErr), domain.RunRecoveryArtifactContract)
 			} else if len(effectiveNode.ArtifactOutputs) > 0 {
 				e.observe(runID, node.ID, domain.TelemetryEvent{Category: "artifact", Name: "artifact.contract.validated", Phase: "finish", Message: "产物契约校验通过", Attributes: map[string]any{"contracts": len(effectiveNode.ArtifactOutputs), "iteration": iteration}})
 			}
@@ -1295,7 +1349,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					})
 					if mrErr != nil {
 						e.observe(runID, node.ID, domain.TelemetryEvent{Category: "verification", Name: "gate.mr.failed", Phase: "finish", Level: "error", Message: "门禁未通过：" + gate.Name, Attributes: map[string]any{"gateId": gate.ID, "gateName": gate.Name, "iteration": iteration, "detail": mrErr.Error()}})
-						err = fmt.Errorf("verification %s: %w", gate.Name, mrErr)
+						err = domain.WithRunRecovery(fmt.Errorf("verification %s: %w", gate.Name, mrErr), domain.RunRecoveryVerification)
 						failedAction = candidate.onFailure
 						if errors.Is(mrErr, errMRUnverifiable) {
 							failedAction = "human"
@@ -1342,7 +1396,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					if detail == "" {
 						detail = "no command output"
 					}
-					err = fmt.Errorf("verification %s command %q: %w (%s)", gate.Name, gateCmd, verifyErr, detail)
+					err = domain.WithRunRecovery(fmt.Errorf("verification %s command %q: %w (%s)", gate.Name, gateCmd, verifyErr, detail), domain.RunRecoveryVerification)
 					failedAction = candidate.onFailure
 					gateRejected = failedAction == "reject"
 				}
@@ -1387,13 +1441,14 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			failNode(fmt.Errorf("保存节点等待确认状态失败（%v）：%w", writeErr, err), false)
 			return false
 		}
-		if isMaxTurnsErr(err) {
+		if errors.Is(err, runtime.ErrMaxTurns) || domain.RunRecoveryForError(err) == domain.RunRecoveryRetryDecision {
 			if !commitWaiting(func(r *domain.Run) {
 				nr := r.Nodes[node.ID]
 				if !shouldCommitNodeOutcome(*r, nr, executionGeneration, executionAttempt, false) {
 					return
 				}
 				nr.Output, nr.Error, nr.Status, nr.Activity, nr.FinishedAt = output, err.Error(), "waiting_approval", "对话轮次用尽，等待确认是否重试", time.Now().UTC()
+				nr.RecoveryState = domain.RunRecoveryRetryDecision
 				markKnowledgeReadsCited(nr.KnowledgeReads, executionAttempt, output, frozen)
 				e.event(r, node.ID, "agent.turns.exhausted", "对话轮次已用尽，请确认是否重试本节点")
 			}) {
@@ -1409,6 +1464,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					return
 				}
 				nr.Output, nr.Error, nr.Status, nr.Activity, nr.FinishedAt = output, err.Error(), "waiting_approval", "等待人工确认", time.Now().UTC()
+				nr.RecoveryState = domain.RunRecoveryForError(err)
 				markKnowledgeReadsCited(nr.KnowledgeReads, executionAttempt, output, frozen)
 				message := "Agent 请求人工确认"
 				if nr.GateResult != nil && strings.TrimSpace(nr.GateResult.ActionRequired) != "" {
@@ -1430,6 +1486,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					return
 				}
 				nr.Output, nr.Error, nr.Status, nr.FinishedAt = output, err.Error(), "waiting_approval", time.Now().UTC()
+				nr.RecoveryState = domain.RunRecoveryForError(err)
 				markKnowledgeReadsCited(nr.KnowledgeReads, executionAttempt, output, frozen)
 				e.event(r, node.ID, "agent.loop.exhausted", agentLoopHumanMessage(lastIteration, maxIterations, failedAction)+err.Error())
 			}) {
@@ -1458,7 +1515,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	})
 	if err != nil {
 		e.markNodeKnowledgeReads(runID, node.ID, executionGeneration, executionAttempt, output, nil)
-		failNode(fmt.Errorf("artifact contract: %w", err), nodeRejects(node) && !isArtifactHandoffFailure(err))
+		failNode(domain.WithRunRecovery(fmt.Errorf("artifact contract: %w", err), domain.RunRecoveryArtifactContract), nodeRejects(node) && !isArtifactHandoffFailure(err))
 		return
 	}
 	var route domain.RouteValues
@@ -1504,6 +1561,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		markKnowledgeReadsCited(nr.KnowledgeReads, executionAttempt, output, artifacts)
 		if manualGateName != "" {
 			nr.Status = "waiting_approval"
+			nr.RecoveryState = domain.RunRecoveryNone
 			nr.FinishedAt = time.Now().UTC()
 			e.event(r, node.ID, "gate.waiting", "等待人工验证："+manualGateName)
 		} else {

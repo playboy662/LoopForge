@@ -284,7 +284,7 @@ func TestCodexContextWindowOverrideBeforeResume(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		args     []string
-		window   int
+		window   int64
 		override string
 	}{
 		{"uses native default", nil, 0, ""},

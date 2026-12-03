@@ -87,12 +87,15 @@ type assistantRequest struct {
 	roles []roleSubagent
 	// skills are skills mentioned in the conversation, written to the CLI
 	// home with the project's skills even when they are shared.
-	skills           []domain.SkillDefinition
-	attachmentIDs    map[string]bool
-	attachmentOwners map[string]int64
-	workspaceMode    bool
-	MCPServerIDs     []string           `json:"mcpServerIds,omitempty"`
-	Messages         []assistantMessage `json:"messages"`
+	skills []domain.SkillDefinition
+
+	// Skill mentions and the CLI filesystem use the same binding order.
+	conversationSkills []conversationSkillBinding
+	attachmentIDs      map[string]bool
+	attachmentOwners   map[string]int64
+	workspaceMode      bool
+	MCPServerIDs       []string           `json:"mcpServerIds,omitempty"`
+	Messages           []assistantMessage `json:"messages"`
 }
 type assistantHandlers struct {
 	runnerControls        *runnerControlHub
@@ -1752,7 +1755,7 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 		inv, err = prepareAssistantClaudeInvocation(engineOpts)
 	case assistantEngineCodex:
 		if !req.RunnerLogin {
-			engineOpts.User = runtime.ProviderCredential{APIKey: user.CodexAPIKey, BaseURL: user.CodexBaseURL}
+			engineOpts.User = runtime.ProviderCredential{APIKey: user.CodexAPIKey, BaseURL: user.CodexBaseURL, Models: user.CodexModels}
 		}
 		engineOpts.User.Models = user.CodexModels
 		inv, err = prepareAssistantCodexInvocation(engineOpts)
@@ -1942,11 +1945,22 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 			return "", sessionID, assistantAuthFailure(engine, req.RunnerLogin, credentialRejection)
 		}
 	}
-	if engine == assistantEngineCodeBuddy && credentialRejection != "" && strings.TrimSpace(final) == "" && err == nil && ctx.Err() == nil {
-		if user.CodeBuddyBaseURL != "" {
-			return "", sessionID, assistantAuthFailure(engine, false, credentialRejection)
+	if engine == assistantEngineCodeBuddy && ctx.Err() == nil && (strings.TrimSpace(final) == "" || resultError) {
+		evidence := []string{credentialRejection}
+		if streamError != nil {
+			evidence = append(evidence, streamError.Error())
 		}
-		return "", sessionID, errAssistantCredentialRejected
+		if resultError {
+			evidence = append(evidence, final)
+		}
+		if err != nil {
+			evidence = append(evidence, err.Error(), strings.Join(stderrTail, " | "))
+		}
+		for _, text := range evidence {
+			if assistantAuthFailureText(text) {
+				return "", sessionID, codeBuddyAuthFailure(user, text)
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		err = ctx.Err()

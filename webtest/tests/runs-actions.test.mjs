@@ -12,8 +12,8 @@ test('HTML artifacts open interactive previews with an optional source view', as
   ]},'prototype')`);
   const preview = app.document.querySelector('#artifactPreview');
   const frame = preview.querySelector('iframe');
-  assert.equal(frame.getAttribute('src'), url+'?preview=1');
-  assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-forms');
+  assert.equal(frame.getAttribute('src'), '/chatbot/preview.html');
+  assert.equal(frame.getAttribute('sandbox'), 'allow-scripts');
   assert.equal(app.document.querySelector('#artifactPreviewHeading a').getAttribute('href'), url+'?preview=1');
   preview.querySelector('[data-mode="source"]').click();
   assert.match(preview.querySelector('.artifact-content').textContent, /onclick=/);
@@ -319,7 +319,7 @@ test('run helpers merge streams and format timing, output, logs, telemetry, prev
   assert.equal(child.focus.node.id, 'approve');
   assert.match(child.graph.text, /子 LOOP/);
   assert.match(child.panel, /Child Flow/);
-  assert.match(child.callout, /人工审批/);
+  assert.match(child.callout, /待人工确认/);
   assert.deepEqual(child.ids, ['child-1']);
   app.evaluate(`
     state.activeRun={id:'run-live',status:'running',nodes:{},telemetry:[]};state.selectedRun='run-live';state.selectedRunNode='';

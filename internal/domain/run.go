@@ -169,6 +169,9 @@ type NodeRun struct {
 	Output          string          `json:"output,omitempty"`
 	OutputTail      string          `json:"outputTail,omitempty"`
 	Error           string          `json:"error,omitempty"`
+	RecoveryState   string          `json:"recoveryState,omitempty"`
+	FailureKind     string          `json:"failureKind,omitempty"` // derived for public run views
+	Approval        ApprovalPolicy  `json:"approval,omitzero"`
 	Provider        string          `json:"provider,omitempty"`
 	Model           string          `json:"model,omitempty"`
 	SessionID       string          `json:"sessionId,omitempty"`
@@ -296,15 +299,18 @@ type TelemetryEvent struct {
 const (
 	RunEventSandboxSelected = "sandbox.selected"
 	RunEventFailed          = "run.failed"
+	RunEventGateApproved    = "gate.approved"
+	RunEventGateRejected    = "gate.rejected"
 )
 
 type RunEvent struct {
-	ID        string    `json:"id"`
-	RunID     string    `json:"runId"`
-	NodeID    string    `json:"nodeId,omitempty"`
-	Type      string    `json:"type"`
-	Message   string    `json:"message"`
-	Timestamp time.Time `json:"timestamp"`
+	ID        string            `json:"id"`
+	RunID     string            `json:"runId"`
+	NodeID    string            `json:"nodeId,omitempty"`
+	Type      string            `json:"type"`
+	Message   string            `json:"message"`
+	Timestamp time.Time         `json:"timestamp"`
+	Approver  *ApprovalIdentity `json:"approver,omitempty"`
 }
 
 // Artifact is an immutable, attempt-scoped snapshot. Keeping old attempts makes
