@@ -25,7 +25,7 @@ func WithProjectCredentialEnv(ctx context.Context, env map[string]string) contex
 	return context.WithValue(ctx, projectCredentialEnvKey{}, env)
 }
 
-func projectCommandEnvironment(ctx context.Context, command CommandSpec, profile map[string]string) (CommandSpec, error) {
+func sandboxCommandEnvironment(ctx context.Context, command CommandSpec, profile map[string]string) (CommandSpec, error) {
 	env, _ := ctx.Value(projectCredentialEnvKey{}).(map[string]string)
 	if command.Provider == AgentCLIDeepSeek {
 		var keys []string

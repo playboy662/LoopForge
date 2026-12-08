@@ -320,7 +320,10 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	var emit func(string, any)
-	var activity assistantActivityLog
+	activity, _ := ctx.Value(assistantCompleteActivityKey{}).(*assistantActivityLog)
+	if activity == nil {
+		activity = &assistantActivityLog{complete: true}
+	}
 	reviewRequest := req
 	reviewRequest.Model = cliModel
 	reviewer := h.approvalReviewer(reviewRequest, user, func(event assistantStreamEvent) {
@@ -476,7 +479,11 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		secretStream := assistantSecretStream{projectSecrets: toolSession.projectSecrets}
 		publish := func(events []assistantStreamEvent) {
 			for _, event := range events {
-				activity.add(event)
+				// Background generations record all events in their sink, including
+				// callers that emit directly. Direct chat streams record here.
+				if sink == nil {
+					activity.add(event)
+				}
 				forward("thought", event)
 			}
 		}
@@ -1464,7 +1471,7 @@ func validateAssistantDraft(d *assistantDraft, projectID string) error {
 		}
 		args["body"] = body
 	}
-	if err := mcpserver.ValidateToolInput(op, args); err != nil {
+	if err := mcpserver.ValidateToolInput(op, mcpserver.NormalizeToolArguments(op, args)); err != nil {
 		return err
 	}
 	d.Body = stripAssistantDraftSecrets(d.Tool, d.Body)
@@ -1797,6 +1804,7 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 	captureClaudeText := engine == assistantEngineClaude && req.Native
 	var streamError error
 	var streamFilter assistantStreamFilter
+	var backgroundTasks assistantBackgroundTasks
 	var stderrTail []string
 	var missingSession, modelStarted bool
 	var credentialRejection string
@@ -1843,7 +1851,7 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 			streamError = failure
 		}
 		if onEvent != nil {
-			for _, ev := range assistantStreamEvents(line) {
+			for _, ev := range assistantStreamEventsWithTasks(line, &backgroundTasks) {
 				if !streamFilter.accept(ev) {
 					continue
 				}

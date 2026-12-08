@@ -445,7 +445,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 	case "/api/runs/:id/approve":
 		var req domain.HumanDecision
 		if decode(c, &req) {
-			if rejectBlockedIssueRun(h.deps, c, id) {
+			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
 			respond(c, h.engine.Approve(id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...))
@@ -453,7 +453,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 	case "/api/runs/:id/reject":
 		var req domain.RejectRequest
 		if decode(c, &req) {
-			if rejectBlockedIssueRun(h.deps, c, id) {
+			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
 			respond(c, h.engine.Reject(id, req, decisionExpectation(req.NodeID, req.Expected)...))
@@ -461,7 +461,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 	case "/api/runs/:id/retry":
 		var req domain.HumanDecision
 		if decode(c, &req) {
-			if rejectBlockedIssueRun(h.deps, c, id) {
+			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
 			if h.prepareRunActivationWorkspace(c, id) {
@@ -474,6 +474,9 @@ func (h *runsHandlers) run(c *gin.Context) {
 			NodeID string `json:"nodeId"`
 		}
 		if decode(c, &req) {
+			if !h.requireRunNodeApprover(c, id, req.NodeID) {
+				return
+			}
 			respond(c, h.engine.DeclineRetry(id, req.NodeID))
 		}
 	case "/api/runs/:id/cancel":
@@ -599,6 +602,7 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 		}
 		newNodes[k] = &cp
 	}
+	domain.AttachWaitingApprovers(newNodes, run.WorkflowSnapshot)
 	run.Nodes = newNodes
 	if summary {
 		run.Telemetry = nil
