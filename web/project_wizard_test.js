@@ -181,13 +181,13 @@ function assertFooterLayout(step){
   W().repo.url="https://bitbucket.org";
   assert.equal(await ctx.projectWizardAddRepo(),false);
   assert.equal(requests.length,0);
-  assert.match(html(),/请输入有效的 Git HTTP\(S\) 链接或 Git SSH 地址/);
-  Object.assign(W().repo,{url:"https://github.com/example/web-console",branch:"",integrate:"agentflow/integration"});
+  assert.match(html(),/请输入 GitLab HTTP\(S\) 仓库地址/);
+  Object.assign(W().repo,{url:"https://gitlab.example.org/example/web-console",branch:"",integrate:"agentflow/integration"});
   assert.equal(await ctx.projectWizardAddRepo(),true);
   assert.equal(requests[0].url,"/api/repositories");assert.equal(requests[0].method,"POST");
   assert.equal(requests[0].body.projectId,"web-console");
-  assert.equal(requests[0].body.gongfengProjectId,"github:example/web-console");
-  assert.equal(requests[0].body.provider,"github");
+  assert.equal(requests[0].body.gongfengProjectId,"");
+  assert.equal(requests[0].body.provider,"https");
   assert.equal(requests[0].body.name,"web-console");
   assert.equal(requests[0].body.defaultBranch,"main");
   assert.equal(requests[0].body.integrateBranch,"agentflow/integration");
@@ -196,18 +196,18 @@ function assertFooterLayout(step){
   assert.equal(W().repo.url,"","inputs reset after adding");
   assert.match(html(),/data-pw-repo="r9"[^]*is-def">默认/);
   requests.length=0;
-  W().repo.url="http://git.example.com/example/api-service.git";
+  W().repo.url="http://gitlab.internal:8080/example/api-service.git";
   await ctx.projectWizardAddRepo();
   assert.equal(requests.length,1,"second repository does not touch the default");
-  assert.equal(requests[0].body.provider,"gongfeng");
-  assert.equal(requests[0].body.cloneUrl,"https://git.example.com/example/api-service.git");
-  W().repo.url="https://git.example.com/example/api-service";
+  assert.equal(requests[0].body.provider,"http");
+  assert.equal(requests[0].body.cloneUrl,"http://gitlab.internal:8080/example/api-service.git");
+  W().repo.url="http://gitlab.internal:8080/example/api-service.git";
   assert.equal(await ctx.projectWizardAddRepo(),false,"duplicate repository");
-  assert.match(html(),/仓库 git\.example\.com\/example\/api-service 已经绑定到这个项目/);
-  // A GitHub duplicate names the repository as the user typed it, not the stored github: key.
-  W().repo.url="https://github.com/example/web-console";
-  assert.equal(await ctx.projectWizardAddRepo(),false,"duplicate GitHub repository");
-  assert.match(html(),/仓库 github\.com\/example\/web-console 已经绑定到这个项目/);
+  assert.match(html(),/仓库 gitlab\.internal:8080\/example\/api-service 已经绑定到这个项目/);
+  // Keep the HTTPS host and project path visible in duplicate errors.
+  W().repo.url="https://gitlab.example.org/example/web-console";
+  assert.equal(await ctx.projectWizardAddRepo(),false,"duplicate HTTPS repository");
+  assert.match(html(),/仓库 gitlab\.example\.org\/example\/web-console 已经绑定到这个项目/);
   assert.doesNotMatch(html(),/github:example/);
   W().repo.url="";
   requests.length=0;
@@ -297,8 +297,8 @@ function assertFooterLayout(step){
   assert.equal(requests[0].body.key,"WCA");
 
   // Removing a repository asks first; removing the default promotes the next one and says so.
-  W().repo.url="https://git.example.com/example/a";await ctx.projectWizardAddRepo();
-  W().repo.url="https://git.example.com/example/b";await ctx.projectWizardAddRepo();
+  W().repo.url="https://gitlab.example.org/example/a";await ctx.projectWizardAddRepo();
+  W().repo.url="https://gitlab.example.org/example/b";await ctx.projectWizardAddRepo();
   const defaultRepo=ctx.state.data.projects.find(p=>p.id==="web-console-2").defaultRepositoryId;
   assert.equal(defaultRepo,"r11");
   requests.length=0;confirms.length=0;confirmAnswer=false;

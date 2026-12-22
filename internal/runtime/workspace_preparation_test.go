@@ -50,6 +50,24 @@ func TestPreparationReusesWarmEnvironmentDespiteSourceEdits(t *testing.T) {
 		t.Fatal("warm source edits reran rebuild scripts")
 	}
 }
+func TestPreparationMarksOnlyRebuildInvocation(t *testing.T) {
+	sb, wf := preparationFixture(t)
+	wf.Nodes[1].Script = `printf '%s' "${AGENTFLOW_WORKSPACE_REBUILD:-normal}" > invocation-kind`
+	if _, err := EnsureWorkspacePreparation(context.Background(), sb, wf, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(sb.Workspace(), "invocation-kind"))
+	if err != nil || string(got) != "1" {
+		t.Fatalf("rebuild was not identifiable: %q, %v", got, err)
+	}
+	if _, err := sb.Exec(context.Background(), CommandSpec{Argv: []string{"sh", "-c", wf.Nodes[1].Script}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err = os.ReadFile(filepath.Join(sb.Workspace(), "invocation-kind"))
+	if err != nil || string(got) != "normal" {
+		t.Fatalf("rebuild flag leaked into normal execution: %q, %v", got, err)
+	}
+}
 func TestPreparationNormalScriptReceiptAvoidsImmediateReplay(t *testing.T) {
 	sb, wf := preparationFixture(t)
 	ctx := context.Background()

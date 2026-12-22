@@ -5695,7 +5695,7 @@ components:
         delivery: {type: object, description: 'Existing AnalyticsDeliverySummary'}
         trend: {type: array, items: {type: object}}
         projects: {type: array, items: {type: object}, description: 'Project ID, name, businessDomainId and AnalyticsProjectUsage'}
-        businessDomains: {type: array, items: {type: object}, description: 'ID, name, active, projectCount, runs, success, failed, tokens, costCny, legacy USD equivalent costUsd, costKnown, uniqueIssues and delivered'}
+        businessDomains: {type: array, items: {type: object}, description: 'ID, name, active, projectCount, runs, success, failed, tokens, costCny, costUsd, nativeCosts, costKnown, uniqueIssues and delivered'}
         deliveryMetrics: {$ref: "#/components/schemas/BusinessDeliveryMetrics"}
         deliveryTrend:
           type: array
@@ -6681,6 +6681,15 @@ components:
           $ref: "#/components/schemas/TokenUsage"
         toolCalls:
           type: integer
+    NativeCosts:
+      type: object
+      properties:
+        USD: {type: number}
+        CNY: {type: number}
+        convertedUsd: {type: number, description: Historical equivalent excluded from native totals}
+        reported: {type: boolean}
+        reportedCny: {type: boolean}
+        estimated: {type: boolean}
     TokenUsage:
       type: object
       properties:
@@ -6699,6 +6708,7 @@ components:
         totalTokens:
           type: integer
           format: int64
+        nativeCosts: {$ref: "#/components/schemas/NativeCosts"}
         costUsd:
           type: number
     Artifact:
@@ -7064,6 +7074,8 @@ components:
             cacheWrite: { type: integer, format: int64 }
         avgTokens: { type: integer, format: int64, description: Average tokens over metered executions only. }
         priced: { type: integer, description: Executions whose cost could be estimated. }
+        legacyPriced: {type: integer}
+        costUsd: {type: number}
         costCny: { type: number, format: double, description: Sum of estimated costs in CNY. }
     ScheduleJobExecution:
       type: object
@@ -7103,6 +7115,7 @@ components:
         usage:
           $ref: "#/components/schemas/TokenUsage"
           description: Optional usage for this execution including retries and usage before failure, excluding prior turns and downstream LOOPs. Absence means unreported.
+        costUsd: {type: number}
         costCny:
           type: number
           format: double
@@ -7161,10 +7174,12 @@ components:
     AnalyticsCostSummary:
       type: object
       additionalProperties: true
-      description: 'Operational summary. Costs are public standard token estimates except HY reported charges; raw billing facts are unchanged. All analytics breakdowns, trends, traces and delivery rows additionally expose costCny; legacy costUsd fields are USD equivalents of the CNY statistic.'
+      description: 'Reported charges and tariff estimates are aggregated per currency. Historical equivalents are excluded from USD and CNY.'
       properties:
-        costCurrency: {type: string, const: CNY}
-        usdToCny: {type: number, const: 7}
+        costCurrency: {type: string, enum: [USD, CNY, mixed, unknown]}
+        nativeCosts: {$ref: "#/components/schemas/NativeCosts"}
+        totalCostUsd: {type: number}
+        usdToCny: {type: number, const: 0, deprecated: true, description: No exchange rate applied}
         costPricingVersion: {type: string}
         totalCostCny: {type: number}
         costReportedCny: {type: number, description: 'Recognized amount, including recognized parts of incompletely priced runs'}

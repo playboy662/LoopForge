@@ -64,3 +64,27 @@ func TestScheduleJobExecutionUsageOverview(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduleExecutionNativeAndHistoricalPrices(t *testing.T) {
+	st := openExecutionTestStore(t, "sqlite")
+	hour := time.Now().UTC().Truncate(time.Hour)
+	old := scheduleJobExecutionStatRow{JobID: "native", BucketHour: hour, Finished: 1, Metered: 1, Priced: 1, CostUSD: 12.5}
+	if err := st.DB.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"glm-5.3-flash", "gpt-5.5"} {
+		e := domain.ScheduleJobExecution{JobID: "native", TraceID: model, StartedAt: hour, Status: "success"}
+		e.RecordUsage(model, &domain.TokenUsage{InputTokens: 1000000})
+		if err := st.PutScheduleJobExecution(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, _ := st.ScheduleJobExecutionOverview([]string{"native"}, hour)
+	if current.CostUSD != 5 || current.CostCNY != .8 || current.LegacyPriced != 1 || current.Priced != 3 {
+		t.Fatalf("mixed hour %+v", current)
+	}
+	var stored scheduleJobExecutionStatRow
+	if err := st.DB.Where("job_id = ?", "native").First(&stored).Error; err != nil || stored.CostUSD != old.CostUSD {
+		t.Fatalf("legacy total changed %+v %v", stored, err)
+	}
+}

@@ -1719,6 +1719,8 @@ const mockEl = () => ({
   querySelectorAll: () => []
 });
 global.window = global;
+// The browser polls project access. This synchronous fixture has no browser lifecycle.
+global.setInterval = () => 0;
 global.addEventListener = () => {};
 global.removeEventListener = () => {};
 global.lfT = zh => zh;
@@ -1902,6 +1904,7 @@ const mockEl = () => ({
   querySelectorAll: () => []
 });
 global.window = {
+  setInterval: () => 0,
   addEventListener: () => {},
   removeEventListener: () => {},
   innerWidth: 1200,
@@ -2805,7 +2808,7 @@ func TestApprovalBadgeRefreshesOutsideApprovals(t *testing.T) {
 		}
 		return string(data)
 	}
-	if !strings.Contains(read("app.js"), "switchView(view);\n  settleBootLoader();\n  if(!['approvals','issues','runs','sops'].includes(state.currentView))preloadApprovalBadge();") {
+	if !strings.Contains(read("app.js"), "switchView(view);\n  settleBootLoader();\n  if(!state.homeOverview&&!['approvals','issues','runs','sops'].includes(state.currentView))preloadApprovalBadge();") {
 		t.Fatal("boot must preload the approval badge when the first view does not fetch runs")
 	}
 	if !strings.Contains(read("app/approvals.js"), "async function preloadApprovalBadge(){try{const runs=await api('/api/runs',{silent:true});") {

@@ -541,3 +541,14 @@
     transition: none !important;
   }
 }
+
+:is(#observabilityView, #obsExpand) .obs-summary-cost .obs-cost-head-kpis,
+:is(#observabilityView, #obsExpand) .obs-cost-head-kpis [data-obs-stat="cost"] {
+  max-width: 100%;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+:is(#observabilityView, #obsExpand) .obs-cost-head-kpis [data-obs-stat="cost"] :is(.obs-kpi-value,.num,.obs-kpi-sub) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

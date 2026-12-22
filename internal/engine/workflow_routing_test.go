@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -12,6 +13,61 @@ import (
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
+
+func TestRoutedRunRefreshRepairsScriptsWithoutReplayingCompletedWork(t *testing.T) {
+	e, store := newRecoveryEngine(t)
+	e.executeRuns = false
+	old := domain.WorkflowDefinition{ID: "routed-repair", Name: "Routed repair", Version: 1, Revision: 1,
+		Nodes: []domain.WorkflowNode{
+			{ID: "choice", Type: "script", ScriptLanguage: "shell", Script: "old completed script"},
+			{ID: "broken", Type: "script", ScriptLanguage: "shell", Script: "broken", ArtifactOutputs: []domain.ArtifactContract{{Name: "decision", Path: "decision.json"}}},
+			{ID: "human", Type: "approval"},
+		}, Edges: []domain.WorkflowEdge{{ID: "selected", Source: "choice", Target: "broken", Condition: &domain.WorkflowCondition{Type: "route", Values: []string{"chosen"}}}, {ID: "human", Source: "broken", Target: "human"}}}
+	run := domain.Run{ID: "routed-repair-run", WorkflowID: old.ID, WorkflowSnapshot: old, Status: "failed", Nodes: map[string]*domain.NodeRun{
+		"choice": {NodeID: "choice", Status: "succeeded", Output: "kept", RouteDecision: &domain.RouteDecision{SelectedEdges: map[string]bool{"id:selected": true}}},
+		"broken": {NodeID: "broken", Status: "failed", Error: "old failure"},
+		"human":  {NodeID: "human", Status: "pending"},
+	}}
+	if err := store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	latest := old
+	latest.Version, latest.Revision = 2, 2
+	latest.Nodes = append([]domain.WorkflowNode(nil), old.Nodes...)
+	latest.Nodes[0].Script = "new completed definition must remain frozen"
+	latest.Nodes[1].Script = "repaired"
+	latest.Nodes[1].RunOnWorkspaceRebuild = true
+	latest.Nodes[2].RetainEnvironment = true
+	if err := store.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := store.Run(run.ID)
+	if err := e.RefreshRunSOP(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := store.Run(run.ID)
+	if !reflect.DeepEqual(before.Nodes, after.Nodes) || !reflect.DeepEqual(before.WorkflowSnapshot.Edges, after.WorkflowSnapshot.Edges) || after.WorkflowSnapshot.Nodes[0].Script != old.Nodes[0].Script || after.WorkflowSnapshot.Nodes[1].Script != "repaired" || !after.WorkflowSnapshot.Nodes[1].RunOnWorkspaceRebuild || !after.WorkflowSnapshot.Nodes[2].RetainEnvironment {
+		t.Fatal("safe refresh replayed work, changed routing, or failed to repair the pending steps")
+	}
+	latest, _ = store.Workflow(old.ID)
+	latest.Nodes[1].ArtifactOutputs = []domain.ArtifactContract{{Name: "renamed", Path: "other.json"}}
+	if err := store.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RefreshRunSOP(run.ID); err == nil {
+		t.Fatal("changed frozen artifact contract was accepted")
+	}
+	latest, _ = store.Workflow(old.ID)
+	latest.Nodes[1] = old.Nodes[1]
+	latest.Edges = append([]domain.WorkflowEdge(nil), old.Edges...)
+	latest.Edges[0].Target = "human"
+	if err := store.PutWorkflow(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RefreshRunSOP(run.ID); err == nil {
+		t.Fatal("changed selected branch was accepted")
+	}
+}
 
 func routingWorkflow(route string) domain.WorkflowDefinition {
 	return domain.WorkflowDefinition{ID: "routing-" + route, Name: "routing", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{

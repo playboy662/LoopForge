@@ -88,7 +88,7 @@ func (h *runsHandlers) analytics(c *gin.Context) {
 		}
 	}
 	if wfID := strings.TrimSpace(filter.WorkflowID); wfID != "" {
-		if wf, ok := h.repo.Workflow(wfID); ok && !wf.Generic && !wf.Shared && !h.requireProjectReader(c, wf.ProjectID) {
+		if wf, ok := h.repo.Workflow(wfID); ok && !h.requireProjectReader(c, wf.ProjectID) {
 			return
 		}
 	}
@@ -105,8 +105,16 @@ func (h *runsHandlers) workflowMetrics(c *gin.Context) {
 	if projectID != "" && !h.requireProjectReader(c, projectID) {
 		return
 	}
-	metrics := h.repo.WorkflowMetricsFor(projectID)
-	if allowedProjects, restricted := h.visibleProjectIDSet(c.Request); restricted {
+	allowedProjects, restricted := h.visibleProjectIDSet(c.Request)
+	filter := domain.AnalyticsFilter{ProjectID: projectID}
+	if restricted && projectID == "" {
+		filter.ProjectIDs = []string{}
+		for id := range allowedProjects {
+			filter.ProjectIDs = append(filter.ProjectIDs, id)
+		}
+	}
+	metrics := h.repo.WorkflowMetricsFiltered(filter)
+	if restricted {
 		visible := make([]domain.WorkflowMetrics, 0, len(metrics))
 		for _, m := range metrics {
 			if wf, ok := h.repo.Workflow(m.WorkflowID); ok && !h.workflowVisible(wf, allowedProjects, true) {
@@ -458,7 +466,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			respond(c, h.engine.Approve(id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...))
+			respond(c, h.engine.ApproveBy(h.approvalActor(c), id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...))
 		}
 	case "/api/runs/:id/reject":
 		var req domain.RejectRequest
@@ -466,7 +474,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			respond(c, h.engine.Reject(id, req, decisionExpectation(req.NodeID, req.Expected)...))
+			respond(c, h.engine.RejectBy(h.approvalActor(c), id, req, decisionExpectation(req.NodeID, req.Expected)...))
 		}
 	case "/api/runs/:id/retry":
 		var req domain.HumanDecision
@@ -795,4 +803,26 @@ func decisionExpectation(nodeID string, expected *domain.NodeDecisionExpectation
 		return nil
 	}
 	return []engine.NodeExpectation{{NodeID: nodeID, Status: expected.Status, Attempt: expected.Attempt, ReworkCount: expected.ReworkCount}}
+}
+
+func (h *runsHandlers) approvalActor(c *gin.Context) int64 {
+	if user, ok := h.requestUser(c.Request, true); ok {
+		return user.ID
+	}
+	return 0
+}
+
+func (h *runsHandlers) approvalHistory(c *gin.Context) {
+	actor := h.approvalActor(c)
+	if actor <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+		return
+	}
+	allowed, restricted := h.visibleProjectIDSet(c.Request)
+	entries, err := h.repo.ApprovalHistory(actor, allowed, restricted)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, entries)
 }

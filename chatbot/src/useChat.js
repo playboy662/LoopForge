@@ -726,15 +726,15 @@ export function useChat() {
     },
     [newChat, syncProject],
   );
-  // The page's project switcher defaults to the first project, which a new
-  // user usually has not joined. Start their new chats as personal chats
-  // instead of failing on the first message. The parent page keeps its
-  // project; only this draft drops it.
+  // Drop the transcript as well as the selection when membership is revoked.
   useEffect(() => {
-    if (!ready || activeId || !projectId) return;
+    if (!ready || !user || !projectId) return;
     const project = projects.find((p) => p.id === projectId);
-    if (project && !canChatInProject(project, user)) setProjectId("");
-  }, [ready, activeId, projectId, projects, user]);
+    if (project && canChatInProject(project, user)) return;
+    if (activeId) newChat();
+    setProjectId("");
+    setSessions((rows) => rows.filter((row) => row.projectId !== projectId));
+  }, [ready, activeId, projectId, projects, user, newChat]);
   useEffect(() => {
     const listener = (e) => {
       if (

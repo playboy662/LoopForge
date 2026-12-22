@@ -63,6 +63,9 @@ func (h *assistantHandlers) listSessions(c *gin.Context) {
 			projectIDs = append(projectIDs, id)
 		}
 	}
+	for _, item := range items {
+		addProject(item.ProjectID)
+	}
 	for _, item := range shared {
 		sharedIDs[item.ID] = true
 		if !seenRuns[item.RunID] {
@@ -163,7 +166,7 @@ func visibleAssistantConversations(candidates []assistantConversation, userID in
 	seen := map[string]bool{}
 	out := make([]assistantConversation, 0, len(candidates))
 	for _, item := range candidates {
-		if seen[item.ID] {
+		if seen[item.ID] || (item.ProjectID != "" && !allowedProjects[item.ProjectID]) {
 			continue
 		}
 		seen[item.ID] = true

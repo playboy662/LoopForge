@@ -308,6 +308,19 @@ test('repository drawer saves AI and prefix naming settings', async (t) => {
   form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
   await settle(8);
   assert.deepEqual(updates().at(-1).body.workBranchNaming, { mode: 'prefix', prefix: 'bugfix/' });
+
+  app.evaluate(`openRepoDrawer('branch-repo')`);
+  fields.workBranchNamingMode.value = 'issue_key';
+  fields.workBranchNamingMode.dispatchEvent(new app.window.Event('change', { bubbles: true }));
+  assert.equal(form.querySelector('[data-work-branch-prefix]').hidden, false);
+  assert.equal(form.querySelector('[data-work-branch-prompt]').hidden, true);
+  form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(8);
+  assert.deepEqual(updates().at(-1).body.workBranchNaming, { mode: 'issue_key', prefix: 'bugfix/' });
+
+  app.evaluate(`openRepoDrawer('branch-repo')`);
+  assert.equal(fields.workBranchNamingMode.value, 'issue_key');
+  assert.equal(fields.workBranchCustomPrefix.value, 'bugfix/');
 });
 
 test('AI branch naming offers only CLIs configured for the user', async (t) => {

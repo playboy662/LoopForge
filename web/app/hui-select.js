@@ -174,9 +174,10 @@
     }
     function applyFilter() {
       const query = String(search.value || '').trim().toLocaleLowerCase();
+      const index = selectedIndex();
       buttons.forEach(button => {
         const text = (button.textContent + ' ' + (button.searchText || '')).toLocaleLowerCase();
-        button.hidden = !!query && !text.includes(query);
+        button.hidden = query ? !text.includes(query) : button.searchOnly && button.huiIndex !== index;
       });
       headers.forEach(header => { header.hidden = header.huiOptions.every(button => button.hidden); });
       empty.hidden = visibleButtons().length > 0;
@@ -212,6 +213,7 @@
         button.disabled = !!(option.disabled || group?.disabled);
         button.huiIndex = i;
         button.searchText = optionSearch(option);
+        button.searchOnly = option.getAttribute('data-search-only') === 'true';
         const label = el('span', 'hui-select-option-label');
         copyI18nMarks(option, label);
         label.textContent = option.text;
@@ -238,7 +240,7 @@
         nodes.push(button);
       });
       list.replaceChildren(...nodes);
-      searchBar.hidden = buttons.length <= 5;
+      searchBar.hidden = buttons.length <= 5 && !buttons.some(button => button.searchOnly);
       applyFilter();
       hydrate(panel);
       if (!open) return;

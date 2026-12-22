@@ -105,7 +105,7 @@ type assistantBindableSkill struct {
 // settings picker (bindableSkills) and binding validation share this rule,
 // so every listed skill can be bound and every bound skill can load.
 func (h *assistantHandlers) skillBindable(c *gin.Context, skill domain.SkillDefinition, userID int64) bool {
-	if skill.Shared {
+	if skill.Shared && skill.ProjectID == "" {
 		return true
 	}
 	return skill.ProjectID != "" && h.workbenchProjectAllowed(c, skill.ProjectID, userID)

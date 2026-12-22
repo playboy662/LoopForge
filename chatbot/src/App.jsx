@@ -64,7 +64,7 @@ import { CLIInstallAction, displayCLIInstallNotice, isCLIInstallNotice } from ".
 import { credentialFieldForEngine, openCredentialSettings } from "./credentials";
 import { groupSessionHistory, scheduledSession, sessionProjectName } from "./session-history.js";
 import { runSessionState, sessionName, sessionReplyStatus, sessionTooltip, sidebarReplyStatus } from "./session-status.js";
-import { displayCopy, displayProjectName, uiText } from "./display-copy.js";
+import { displayCopy, uiText } from "./display-copy.js";
 import { unreadReply, useReadReplies } from "./session-unread.js";
 import ReferenceInput from "./ReferenceInput";
 import Participants, { Avatar, authorFor } from "./Participants";
@@ -88,7 +88,7 @@ import {
 import { useLocalConversations } from "./useLocalConversations.js";
 import SessionContextMenu from "./SessionContextMenu";
 import { usePanelPresence } from "./usePanelPresence";
-import HomeWelcome from "./HomeWelcome";
+import HomeWelcome, { PersonalOverview } from "./HomeWelcome";
 import ModelPicker from "./ModelPicker";
 import ModelProviderIcon, { hasProviderLogo } from "./ModelProviderIcon";
 import PermissionPicker, { normalizeApprovalMode } from "./PermissionPicker";
@@ -179,37 +179,6 @@ function useTitleReveal(sessionId, title, revealId) {
     ? reveal.timing
     : null;
 }
-
-const homeStarters = [
-  {
-    id: "quick-access",
-    icon: "sparkles",
-    tone: "blue",
-    title: "项目快速接入",
-    description: "打算首次派发时，按需准备项目、仓库和模型，并选择默认流程。",
-    action: "新建或接入项目",
-  },
-  {
-    id: "environment",
-    icon: "terminal",
-    tone: "violet",
-    title: "检查运行环境",
-    description: "需要运行代码时，先检查 Agent 的执行机器、镜像和沙箱。",
-    action: "填入环境检查问题",
-    prompt:
-      "帮我检查当前项目的执行机器、镜像、环境脚本和沙箱，列出缺少的配置，并告诉我在哪里补齐。\n我要运行的仓库和命令：",
-  },
-  {
-    id: "sop",
-    icon: "workflow",
-    tone: "green",
-    title: "选用交付流程（LOOP）",
-    description: "为产品、宣发或研发任务安排角色分工、人工确认和交付产物。",
-    action: "填入流程选择问题",
-    prompt:
-      "结合当前项目，帮我从内置的产品、前端和后端交付流程中选一套。请列出各步怎么分工，以及怎样派发和验收。\n我的需求和验收标准：",
-  },
-];
 
 const readJSON = (key, fallback) => {
   try {
@@ -508,7 +477,6 @@ export default function App() {
     [uploading, setUploading] = useState(false),
     [runsRefresh, setRunsRefresh] = useState(0),
     [starterDraft, setStarterDraft] = useState(null),
-    [completedSetupProject, setCompletedSetupProject] = useState(null),
     [quickAccessOpen, setQuickAccessOpen] = useState(
       () => new URLSearchParams(location.search).get("quickAccess") === "1",
     ),
@@ -701,13 +669,9 @@ export default function App() {
   const currentProject = chat.projects.find((p) => p.id === chat.projectId);
   const projectName =
     currentProject?.name ||
-    (chat.projectId && (displayProjectName(chat.projectId, chat.session?.projectName) || chat.projectId)) ||
     displayCopy("个人对话");
-  const protectsKnowledge = chat.session?.knowledgeRestricted ||
-    chat.session?.knowledgeRefs?.length || chat.knowledgeRefs?.length;
-  const linkViewable = chat.projectId && !chat.session?.runId && !protectsKnowledge;
   const conversationVisibility = chat.projectId
-    ? `有项目访问权的用户可查看会话与已发送的附件。${linkViewable ? "其他登录用户持链接可只读查看。" : ""}`
+    ? "有项目访问权的用户可查看会话与已发送的附件。"
     : "个人对话和已发送的附件仅自己可见。";
   const sessionLoading = !!chat.activeId && chat.session?.id !== chat.activeId;
   const composerLoading = sessionLoading || chat.replyStatePending;
@@ -798,18 +762,6 @@ export default function App() {
       editor.style.height = "auto";
       editor.style.height = `${Math.min(editor.scrollHeight, 220)}px`;
     });
-  }
-  function handleStarter(starter) {
-    if (starter.id === "quick-access") {
-      setQuickAccessOpen(true);
-      return;
-    }
-    if (!chat.projectId) {
-      setMenu({ type: "project" });
-      projectPicker.current?.focus();
-      return;
-    }
-    useStarter(starter);
   }
   function prepareWorkflowDraft({ attachment, workspacePath } = {}) {
     if (!canPrepareWorkflowDraft) return;
@@ -1734,14 +1686,14 @@ export default function App() {
         <button
           className="brand-home"
           onClick={startNewChat}
-          aria-label="LoopForge 首页"
+          aria-label="数字员工 首页"
           inert={!sidebar}
           aria-hidden={!sidebar || undefined}
         >
           <span className="brand-icon">
             <HarnessIcon name="workflow" size={20} />
           </span>
-          <strong>LoopForge</strong>
+          <strong>数字员工</strong>
         </button>
         <IconButton
           className="sidebar-toggle"
@@ -3132,51 +3084,11 @@ export default function App() {
                 </div>
               </>
             )}
+            {!chat.activeId && !chat.local && !chat.user?.isGuest ? (
+              <PersonalOverview key={chat.projectId} projectId={chat.projectId || ""} />
+            ) : null}
           </div>
         </div>
-        {!chat.activeId && !chat.readOnly ? (
-          <section className="home-starters" aria-label="可以这样开始">
-            <div className="home-starter-grid">
-              {homeStarters.map((starter, index) => (
-                <button
-                  type="button"
-                  className={`home-starter home-starter-${starter.tone}`}
-                  data-starter={starter.id}
-                  key={starter.id || starter.title}
-                  style={{ "--card-index": index }}
-                  onClick={() => handleStarter(starter)}
-                >
-                  <span className="home-starter-top">
-                    <span className="home-starter-icon">
-                      <HarnessIcon name={starter.icon} size={21} />
-                    </span>
-                    <HarnessIcon
-                      name="chevron-right"
-                      className="home-starter-arrow"
-                      size={16}
-                      aria-hidden="true"
-                    />
-                  </span>
-                  <strong>{starter.title}</strong>
-                  <span className="home-starter-description">
-                    {starter.description}
-                  </span>
-                  <span className="home-starter-action">
-                    {starter.id === "quick-access" && completedSetupProject && completedSetupProject === chat.projectId
-                      ? "本项目已完成接入 · 查看配置"
-                      : starter.id === "quick-access" && currentProject?.workflowId && currentProject?.defaultRepositoryId
-                        ? "已绑定仓库和流程 · 查看配置"
-                      : currentStarter?.id === starter.id
-                        ? "已填入 · 补充后发送"
-                        : !chat.projectId && starter.id !== "quick-access"
-                          ? "先选择项目"
-                          : starter.action}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-        ) : null}
       </main>
       {artifactPresence.mounted ? (
         <ArtifactPanel
@@ -3415,13 +3327,9 @@ export default function App() {
         sponsoredModels={chat.sponsoredModels}
         onClose={closeQuickAccess}
         onOpenView={(view) => navigate(view)}
-        onCredentialsSaved={chat.refreshCredentials}
         onCompleted={async (nextProjectId) => {
           await chat.refresh();
-          if (nextProjectId) {
-            await chat.selectProject(nextProjectId);
-            setCompletedSetupProject(nextProjectId);
-          }
+          if (nextProjectId) await chat.selectProject(nextProjectId);
         }}
       />
     </div>

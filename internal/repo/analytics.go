@@ -77,7 +77,7 @@ func (r *AnalyticsRepo) analyticsWithRuns(filter domain.AnalyticsFilter, prefetc
 	if filter.Scope == "dashboard" || filter.IncludeDashboard {
 		out.Dashboard = &domain.AnalyticsDashboard{}
 	}
-	defer applyAnalyticsCNY(&out)
+	defer finalizeNativeCosts(&out)
 	trends := map[string]*domain.AnalyticsTrendPoint{}
 	trendIssues := map[string]map[string]struct{}{}
 	weekHourZone := analyticsWeekHourLocation(filter.TimeZone)
@@ -178,7 +178,7 @@ func (r *AnalyticsRepo) analyticsWithRuns(filter domain.AnalyticsFilter, prefetc
 	}
 
 	for i := range runList {
-		runList[i] = analyticsPricedRun(runList[i])
+		runList[i] = AnalyticsPricedRun(runList[i])
 	}
 	platformRuns := runList
 	if err := r.analyticsActivity(filter, issueList, platformRuns, &out); err != nil {
@@ -233,6 +233,7 @@ func (r *AnalyticsRepo) analyticsWithRuns(filter domain.AnalyticsFilter, prefetc
 
 		out.Summary.TotalRuns++
 		out.Summary.TotalTokens += run.Usage.TotalTokens
+		out.Summary.NativeCosts.Add(run.Usage.CostBreakdown())
 		out.Summary.TotalCostUSD += run.Usage.CostUSD
 		out.Summary.InputTokens += run.Usage.InputTokens
 		out.Summary.OutputTokens += run.Usage.OutputTokens
@@ -329,8 +330,11 @@ func (r *AnalyticsRepo) analyticsWithRuns(filter domain.AnalyticsFilter, prefetc
 			RunID: run.ID, TraceID: traceID, Status: run.Status, DurationMs: duration,
 			AwaitingApproval: !isExternal && analyticsWaitsForApproval(run) && analyticsSOPCohortRun(run, filter, issue),
 			Paused:           run.Status == "waiting" && run.PauseRequested,
-			Tokens:           run.Usage.TotalTokens, CostUSD: run.Usage.CostUSD, CostKnown: usageCostKnown(run.Usage),
-			ToolCalls: run.ToolCalls, ErrorNodeID: errorNodeID, ErrorMessage: errorMessage,
+			Tokens:           run.Usage.TotalTokens,
+			NativeCosts:      run.Usage.CostBreakdown(),
+			CostUSD:          run.Usage.CostUSD,
+			CostKnown:        usageCostKnown(run.Usage),
+			ToolCalls:        run.ToolCalls, ErrorNodeID: errorNodeID, ErrorMessage: errorMessage,
 			CreatedAt: run.CreatedAt,
 		}
 		if trace.AwaitingApproval && !overview {
@@ -418,6 +422,7 @@ func (r *AnalyticsRepo) analyticsWithRuns(filter domain.AnalyticsFilter, prefetc
 		}
 		point.Reworks += reworks
 		point.Tokens += run.Usage.TotalTokens
+		point.NativeCosts.Add(run.Usage.CostBreakdown())
 		point.CostUSD += run.Usage.CostUSD
 		point.InputTokens += run.Usage.InputTokens
 		point.OutputTokens += run.Usage.OutputTokens
@@ -437,6 +442,7 @@ func (r *AnalyticsRepo) analyticsWithRuns(filter domain.AnalyticsFilter, prefetc
 		cell := &weekHour[(int(local.Weekday())+6)%7][local.Hour()]
 		cell.Runs++
 		cell.Tokens += run.Usage.TotalTokens
+		cell.NativeCosts.Add(run.Usage.CostBreakdown())
 		cell.CostUSD += run.Usage.CostUSD
 		addAnalyticsTrendIssue(trendIssues, bucket, issueID)
 		accumulateUserUsage(users, analyticsRunUserID(run, issuesByID[issueID]), day, run, duration, complete, execDuration)
@@ -1158,6 +1164,7 @@ func accumulateBreakdownUsage(value *analyticsAccumulator, usage domain.TokenUsa
 		value.item.CostUnknownRuns++
 	}
 	value.item.Tokens += usage.TotalTokens
+	value.item.NativeCosts.Add(usage.CostBreakdown())
 	value.item.CostUSD += usage.CostUSD
 	value.inputTokens += usage.InputTokens
 	value.outputTokens += usage.OutputTokens
@@ -1254,6 +1261,7 @@ func accumulateVersion(values map[string]*analyticsVersionAccumulator, workflowI
 		value.item.CostUnknownRuns++
 	}
 	value.item.Tokens += run.Usage.TotalTokens
+	value.item.NativeCosts.Add(run.Usage.CostBreakdown())
 	value.item.CostUSD += run.Usage.CostUSD
 	if run.Status == "succeeded" {
 		value.item.Succeeded++
@@ -1292,6 +1300,7 @@ func accumulateUserUsage(values map[string]*analyticsUserAccumulator, userID, da
 	value.item.OutputTokens += run.Usage.OutputTokens
 	value.item.CacheReadTokens += run.Usage.CacheReadTokens
 	value.item.CacheWriteTokens += run.Usage.CacheWriteTokens
+	value.item.NativeCosts.Add(run.Usage.CostBreakdown())
 	value.item.CostUSD += run.Usage.CostUSD
 	value.item.ExecutionDurationMs += execDuration
 	if !usageCostKnown(run.Usage) {
@@ -1416,6 +1425,7 @@ func accumulateProjectUsage(values map[string]*analyticsProjectAccumulator, proj
 	value := analyticsProjectEntry(values, projectID)
 	value.item.Runs++
 	value.item.Tokens += run.Usage.TotalTokens
+	value.item.NativeCosts.Add(run.Usage.CostBreakdown())
 	value.item.CostUSD += run.Usage.CostUSD
 	if !usageCostKnown(run.Usage) {
 		value.item.CostKnown = false
@@ -1485,6 +1495,7 @@ func accumulateIssueSource(values map[string]*analyticsAccumulator, source strin
 	value := analyticsSourceEntry(values, source)
 	value.item.Runs++
 	value.item.Tokens += run.Usage.TotalTokens
+	value.item.NativeCosts.Add(run.Usage.CostBreakdown())
 	value.item.CostUSD += run.Usage.CostUSD
 	value.inputTokens += run.Usage.InputTokens
 	value.outputTokens += run.Usage.OutputTokens
@@ -1562,11 +1573,13 @@ func accumulateConversationRun(summary *domain.AnalyticsSummary, issues map[stri
 	issueID := strings.TrimSpace(run.ExecutionContext.IssueID)
 	summary.ConversationWorkspaces++
 	summary.ConversationTokens += usage.TotalTokens
+	summary.ConversationNativeCosts.Add(usage.CostBreakdown())
 	summary.ConversationCostUSD += usage.CostUSD
 	if !known {
 		summary.ConversationCostUnknownWorkspaces++
 	}
 	summary.TotalTokens += usage.TotalTokens
+	summary.NativeCosts.Add(usage.CostBreakdown())
 	summary.TotalCostUSD += usage.CostUSD
 	summary.CostReportedUSD += usage.CostUSD
 	summary.InputTokens += usage.InputTokens
@@ -1583,9 +1596,11 @@ func accumulateConversationRun(summary *domain.AnalyticsSummary, issues map[stri
 	bucket := analyticsTrendBucket(at, grain)
 	point := analyticsTrendEntry(trends, bucket)
 	point.Tokens += usage.TotalTokens
+	point.NativeCosts.Add(usage.CostBreakdown())
 	point.CostUSD += usage.CostUSD
 	point.ConversationWorkspaces++
 	point.ConversationTokens += usage.TotalTokens
+	point.ConversationNativeCosts.Add(usage.CostBreakdown())
 	point.ConversationCostUSD += usage.CostUSD
 	if !known {
 		point.ConversationCostUnknownWorkspaces++
@@ -1604,10 +1619,12 @@ func accumulateConversationRun(summary *domain.AnalyticsSummary, issues map[stri
 	user.item.OutputTokens += usage.OutputTokens
 	user.item.CacheReadTokens += usage.CacheReadTokens
 	user.item.CacheWriteTokens += usage.CacheWriteTokens
+	user.item.NativeCosts.Add(usage.CostBreakdown())
 	user.item.CostUSD += usage.CostUSD
 	user.item.CostKnown = user.item.CostKnown && known
 	project := analyticsProjectEntry(projects, domain.RunProjectID(run, issue.ProjectID))
 	project.item.Tokens += usage.TotalTokens
+	project.item.NativeCosts.Add(usage.CostBreakdown())
 	project.item.CostUSD += usage.CostUSD
 	project.item.CostKnown = project.item.CostKnown && known
 	if issueID == "" {
@@ -1616,6 +1633,7 @@ func accumulateConversationRun(summary *domain.AnalyticsSummary, issues map[stri
 	project.issues[issueID] = struct{}{}
 	value := analyticsSourceEntry(sources, analyticsIssueSource(issue))
 	value.item.Tokens += usage.TotalTokens
+	value.item.NativeCosts.Add(usage.CostBreakdown())
 	value.item.CostUSD += usage.CostUSD
 	if !known {
 		value.item.CostUnknownRuns++

@@ -8,9 +8,10 @@ import (
 )
 
 const (
-	DefaultWorkBranchPrefix = "feature/"
-	WorkBranchNamingPrefix  = "prefix"
-	WorkBranchNamingAI      = "ai"
+	DefaultWorkBranchPrefix  = "feature/"
+	WorkBranchNamingPrefix   = "prefix"
+	WorkBranchNamingAI       = "ai"
+	WorkBranchNamingIssueKey = "issue_key"
 )
 
 // WorkBranchNaming controls how a repository names newly generated work
@@ -26,6 +27,12 @@ type WorkBranchNaming struct {
 
 func (n WorkBranchNaming) Normalize() (WorkBranchNaming, error) {
 	switch n.Mode {
+	case WorkBranchNamingIssueKey:
+		n.Prefix = strings.TrimSpace(n.Prefix)
+		if !ValidNewWorkBranchName(n.Prefix + "ISS-1") {
+			return WorkBranchNaming{}, fmt.Errorf("工作分支前缀不能生成合法的 Git 分支名")
+		}
+		return WorkBranchNaming{Mode: n.Mode, Prefix: n.Prefix}, nil
 	case WorkBranchNamingPrefix:
 		n.Prefix = strings.TrimSpace(n.Prefix)
 		n.ExecutorID, n.Model, n.Prompt = "", "", ""
@@ -50,7 +57,7 @@ func (n WorkBranchNaming) Normalize() (WorkBranchNaming, error) {
 			return WorkBranchNaming{}, fmt.Errorf("分支命名要求最多 2000 个字符")
 		}
 	default:
-		return WorkBranchNaming{}, fmt.Errorf("工作分支命名方式必须是 prefix 或 ai")
+		return WorkBranchNaming{}, fmt.Errorf("工作分支命名方式必须是 prefix、ai 或 issue_key")
 	}
 	return n, nil
 }

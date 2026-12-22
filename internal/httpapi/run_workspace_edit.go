@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -150,8 +149,7 @@ func (h *runsHandlers) workspaceWrite(c *gin.Context) {
 }
 
 // workspaceEditAllowed reports whether userID may edit run's task workspace
-// from the task panel: platform admins, the project owner, anyone on an
-// unowned project without members, and non-viewer project members.
+// from the task panel: platform admins, the project owner and non-viewer members.
 func (h *runsHandlers) workspaceEditAllowed(r *http.Request, run domain.Run, userID int64) bool {
 	if run.IsPersonalWorkspace() {
 		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
@@ -163,15 +161,7 @@ func (h *runsHandlers) workspaceEditAllowed(r *http.Request, run domain.Run, use
 	if !ok {
 		return false
 	}
-	if project.OwnerID == userID || project.OwnerID == 0 && len(project.Members) == 0 {
-		return true
-	}
-	for _, member := range project.Members {
-		if member.UserID == userID && !strings.EqualFold(member.Role, "viewer") {
-			return true
-		}
-	}
-	return false
+	return project.HasWritableMember(userID)
 }
 
 func (h *runsHandlers) workspaceWritable(c *gin.Context, run domain.Run) bool {

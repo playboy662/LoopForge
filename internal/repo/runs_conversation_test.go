@@ -130,8 +130,8 @@ func checkConversationWorkspaceRunsInAnalytics(t *testing.T, s *Store) {
 	if sum.TotalRuns != 1 || sum.SucceededRuns != 1 || sum.WaitingRuns != 0 || sum.QualityRuns != 1 {
 		t.Fatalf("conversation workspaces must not count as LOOP runs: %+v", sum)
 	}
-	if sum.ConversationWorkspaces != 3 || sum.ConversationLinkedWorkspaces != 1 || sum.ConversationIssues != 1 || sum.ConversationTokens != 350 || sum.TotalTokens != 1350 || sum.ConversationCostCNY <= 0 {
-		t.Fatalf("conversation totals = workspaces %d linked %d issues %d tokens %d total %d cost %v", sum.ConversationWorkspaces, sum.ConversationLinkedWorkspaces, sum.ConversationIssues, sum.ConversationTokens, sum.TotalTokens, sum.ConversationCostCNY)
+	if sum.ConversationWorkspaces != 3 || sum.ConversationLinkedWorkspaces != 1 || sum.ConversationIssues != 1 || sum.ConversationTokens != 350 || sum.TotalTokens != 1350 || sum.ConversationCostUSD <= 0 {
+		t.Fatalf("conversation totals = workspaces %d linked %d issues %d tokens %d total %d cost %v", sum.ConversationWorkspaces, sum.ConversationLinkedWorkspaces, sum.ConversationIssues, sum.ConversationTokens, sum.TotalTokens, sum.ConversationCostUSD)
 	}
 	if sum.ConversationIssuesWithMR != 1 || sum.ConversationIssuesDelivered != 1 {
 		t.Fatalf("conversation requirements with MR=%d delivered=%d", sum.ConversationIssuesWithMR, sum.ConversationIssuesDelivered)
@@ -151,7 +151,7 @@ func checkConversationWorkspaceRunsInAnalytics(t *testing.T, s *Store) {
 		trendTokens += point.Tokens
 		trendRuns += point.Runs
 		trendConversation += point.ConversationTokens
-		trendConversationCost += point.ConversationCostCNY
+		trendConversationCost += point.ConversationCostUSD
 		trendIssues += point.Issues
 		trendConversationIssues += point.ConversationIssues
 		trendWorkspaces += point.ConversationWorkspaces

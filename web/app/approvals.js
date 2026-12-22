@@ -103,7 +103,7 @@ function approvalArtifactLinksHTML(run,node) {
     </details>`;
   }).join('');
   return `<div class="callout-section"><strong class="callout-label">待审交付物</strong><div class="approval-artifacts">
-    ${links.map(artifact => `<button type="button" class="button ghost small" data-review-run="${escapeHTML(run.id)}" data-review-artifact="${escapeHTML(artifact.id)}" title="${escapeHTML(artifact.path||artifact.name)}">${huiIcon(isHtml(artifact)?'globe':'doc')}<span data-i18n-data>${escapeHTML(artifactDeliveryName(artifact))}</span>${isHtml(artifact)?'<span class="req-asset-kind-pill" data-kind="html">HTML 原型</span>':''}</button>`).join('')}
+    ${links.map(artifact => `<button type="button" class="button ghost small" data-review-run="${escapeHTML(run.id)}" data-review-artifact="${escapeHTML(artifact.id)}" title="${escapeHTML(artifact.path||artifact.name)}">${huiIcon(isHtml(artifact)?'globe':'doc')}<span data-i18n-data>${escapeHTML(artifactDownloadName(artifact))}</span>${isHtml(artifact)?'<span class="req-asset-kind-pill" data-kind="html">HTML 原型</span>':''}</button>`).join('')}
   </div>${inlineProtos}</div>`;
 }
 function approvalReviewLinksHTML(run,node){
@@ -179,15 +179,16 @@ function approvalQuestionHTML(nr,run,node,nodeId=node?.id){
   const question=exhausted?lfT('是否重试当前节点？','Retry this step?'):requested;
   const summary=String(gate?.summary||'').trim();
   const items=(gate?.findings||[]).map(f=>String(f.title||'').trim()).filter(Boolean);
-  const why=!question&&!summary&&!items.length&&node?.type==='approval'?approvalWaitReason(run,node.id):'';
+  const checklist=!question&&!summary&&!items.length&&node?.type==='approval'
+    ? String(node.taskPrompt||'').split(/\r?\n/).map(line=>line.trim().replace(/^(?:[-*•]\s+|\d+[.)、]\s*)/,'')).filter(Boolean)
+    : [];
   return `<div class="approval-question">
     ${question?`<b data-i18n-data>${lfT('需要你确认','Your decision is needed')}</b><p data-i18n-data>${escapeHTML(question)}</p>`:''}
     ${summary&&summary!==question?`<div class="approval-summary"><b data-i18n-data>${lfT('结果摘要','Result summary')}</b><p data-i18n-data>${escapeHTML(summary)}</p></div>`:''}
     ${items.length?`<div><b data-i18n-data>${lfT('待答事项','Items to answer')}</b><ul class="callout-findings" data-i18n-data>${items.map(item=>`<li>${escapeHTML(item)}</li>`).join('')}</ul></div>`:''}
-    ${why?`<div class="callout-section"><strong class="callout-label" data-i18n-data>${lfT('为什么需要人工确认','Why approval is needed')}</strong><p class="callout-text" data-i18n-data>${escapeHTML(why)}</p></div>`:''}
-    ${!question&&!summary&&!items.length&&!why?`<p data-i18n-data>${lfT('请核对交付物和依据，再决定下一步。','Review the deliverables and evidence before deciding how to continue.')}</p>`:''}
+    ${checklist.length?`<div class="callout-section"><strong class="callout-label" data-i18n-data>${lfT('待确认事项','Review checklist')}</strong><ul class="callout-findings" data-i18n-data>${checklist.map(item=>`<li>${escapeHTML(item)}</li>`).join('')}</ul></div>`:''}
+    ${!question&&!summary&&!items.length&&!checklist.length?`<p data-i18n-data>${lfT('请核对交付物和依据，再决定下一步。','Review the deliverables and evidence before deciding how to continue.')}</p>`:''}
     ${nodeApproversHTML(run,nodeId)}
-    ${clarificationEvidenceHTML(run)}
   </div>`;
 }
 function approvalActionScopeHTML(nr,node){
@@ -220,7 +221,7 @@ function runDecisionBlock(run){
   const projectId=runWriteProjectId(run);
   if(!projectId)return '';
   const project=(state.data?.projects||[]).find(p=>p.id===projectId);
-  if(!project||(!Number(project.ownerId)&&!(project.members||[]).length))return '';
+  if(!project)return 'outsider';
   const uid=Number(user.id);
   if(uid>0&&Number(project.ownerId)===uid)return '';
   const member=(project.members||[]).find(m=>Number(m.userId)===uid);
@@ -764,22 +765,54 @@ function approvalItems(){
   const uid=state.currentUser&&!state.currentUser.isGuest?Number(state.currentUser.id):0;
   // 登录用户只看分派给自己的流程；responsibleUserId 为 0 的历史/无主流程对所有人可见，
   // 避免升级后旧数据被藏没（可用新增的「取消流程」清理）。
+  if(state.authRequired&&!uid)return [];
   if(!uid)return waiting;
   // 指定了确认人的人工门禁只进被指定人的「待我确认」，不再按运行责任人分派。
   return waiting.filter(r=>{
-    const approvers=Object.values(r.nodes||{}).find(n=>n?.status==='waiting_approval')?.approvers;
+    if(state.authRequired&&!canDecideRun(r))return false;
+    const gate=Object.keys(r.nodes||{}).find(id=>r.nodes[id]?.status==='waiting_approval');
+    const approvers=gate&&nodeApprovers(r,gate);
     if(approvers?.userIds?.length||approvers?.roles?.length)return approversAllow(approvers,r,uid);
     const rid=Number(r.executionContext?.responsibleUserId||0);return rid===0||rid===uid;
   });
 }
 // /api/bootstrap 不带 runs，首屏单独拉一次，否则徽标要等进了「待我确认」才出现。
-async function preloadApprovalBadge(){try{const runs=await api('/api/runs',{silent:true});if(Array.isArray(runs)){state.data.runs=runs;updateApprovalBadge()}}catch{}}
+async function preloadApprovalBadge(){try{const runs=await api('/api/runs',{silent:true});if(Array.isArray(runs)&&!state.homeOverview){state.data.runs=runs;updateApprovalBadge()}}catch{}}
 async function cancelRunFlow(runId){
   if(!await afConfirm({title:'取消流程确认',message:'确定取消该流程？取消后将不再出现在待我确认列表，对应需求可重新派发。',confirmText:'确认取消',isDanger:true}))return;
   try{await api(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});toast('流程已取消','ok');await renderApprovals()}catch(e){toast(e.message,'err')}
 }
-async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const run=cachedRun(runId),node=run?.nodes?.[nodeId];if(!runAcceptsApproval(run)||(node&&(node.status!=='waiting_approval'||runRecoveryKind(node)||turnsExhausted(node))))return toast(lfT('当前节点需要恢复或已经处理。请刷新运行。','This step needs recovery or has already been handled. Refresh the run.'),'err');try{await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
-async function rejectRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();if(!target)return toast(lfT('当前节点没有配置上游返工目标','This step has no upstream step to send work back to'),'err');const reason=await afPrompt({title:lfT(`退回上游「${targetName}」重做`,`Send work back to “${targetName}”`),titleData:true,message:lfT(`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,`This resets “${targetName}” and everything after it. Enter the reason:`),messageData:true,defaultValue:lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit')});if(reason===null||reason===undefined)return;try{await api(`/api/runs/${runId}/reject`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,targetId:target,reason,context:readHumanContext(fromEl)}))});toast(lfT(`已退回「${targetName}」，开始重跑后续流程`,`Sent back to “${targetName}”. Rerunning downstream`),'ok',undefined,{data:true});await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+function approvalExpectation(run,nodeId){
+  const node=run?.nodes?.[nodeId];
+  return node?.status?{status:node.status,attempt:node.attempt||0,reworkCount:node.reworkCount||0}:undefined;
+}
+async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const run=cachedRun(runId),node=run?.nodes?.[nodeId];if(!runAcceptsApproval(run)||(node&&(node.status!=='waiting_approval'||runRecoveryKind(node)||turnsExhausted(node))))return toast(lfT('当前节点需要恢复或已经处理。请刷新运行。','This step needs recovery or has already been handled. Refresh the run.'),'err');try{await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,expected:approvalExpectation(run,nodeId),context:readHumanContext(fromEl)}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+async function rejectRun(runId,nodeId,fromEl,submit){
+  if(queuedRunActionBlocked(runId))return;
+  const run=cachedRun(runId),definition=run?.workflowSnapshot?.nodes?.find(n=>n.id===nodeId);
+  const required=!!definition?.requireRejectReason;
+  const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();
+  if(!target)return toast(lfT('当前节点没有配置上游返工目标','This step has no upstream step to send work back to'),'err');
+  const reason=await afPrompt({
+    title:lfT(`退回上游「${targetName}」重做`,`Send work back to “${targetName}”`),
+    titleData:true,
+    message:lfT(`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,`This resets “${targetName}” and everything after it. Enter the reason:`),
+    messageData:true,
+    defaultValue:required?'':lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit'),
+    multiline:required,
+    label:required?lfT('不通过原因（必填）','Rejection reason (required)'):undefined,
+  });
+  if(reason===null||reason===undefined)return;
+  if(required&&!String(reason).trim())return toast(lfT('请填写不通过原因，供开发修改','Enter a rejection reason so development can fix it'),'err');
+  const body=withHumanContext({nodeId,expected:approvalExpectation(run,nodeId),targetId:target,reason,context:readHumanContext(fromEl)});
+  if(submit)return submit(body);
+  try{
+    await api(`/api/runs/${encodeURIComponent(runId)}/reject`,{method:'POST',body:JSON.stringify(body)});
+    toast(lfT(`已退回「${targetName}」，开始重跑后续流程`,`Sent back to “${targetName}”. Rerunning downstream`),'ok',undefined,{data:true});
+    await renderApprovals();
+    if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop');
+  }catch(e){toast(e.message,'err')}
+}
 function approvalStatusBadgeHTML(paused){
   const [tone,icon,label]=paused?['neutral','pause','已暂停']:['warn','pending-review','待确认'];
   return `<span class="hui-badge" data-tone="${tone}" data-stage-icon="${icon}">${huiIcon(icon)}<span class="hui-badge-label">${label}</span></span>`;
@@ -851,7 +884,7 @@ async function batchApproveApprovals(){
   const passed=[],failed=[];
   for(const r of items){
     const nodeId=waitingNodeId(r);
-    try{await api(`/api/runs/${encodeURIComponent(r.id)}/approve`,{method:'POST',body:JSON.stringify({nodeId})});passed.push(approvalKey(r.id,nodeId))}
+    try{await api(`/api/runs/${encodeURIComponent(r.id)}/approve`,{method:'POST',body:JSON.stringify({nodeId,expected:approvalExpectation(r,nodeId)})});passed.push(approvalKey(r.id,nodeId))}
     catch(e){failed.push(approvalFailureLine(r,e))}
   }
   passed.forEach(key=>approvalSelection().delete(key));
@@ -867,12 +900,12 @@ async function batchRejectApprovals(){
   const nodesOf=r=>r.workflowSnapshot?.nodes||[];
   const withTarget=items.map(r=>({run:r,target:reworkTarget(approvalNodeDef(r),nodesOf(r),r.workflowSnapshot)})).filter(x=>x.target);
   if(!withTarget.length)return toast(lfT('选中的运行都没有配置上游返工目标，只能逐条处理','None of the selected runs has an upstream step to send work back to — handle them one by one'),'err');
-  const reason=await afPrompt({title:lfT(`批量退回 ${withTarget.length} 条`,`Send back ${withTarget.length} ${withTarget.length===1?'run':'runs'}`),message:lfT(`将把这些运行分别退回到各自配置的上游节点重做，并重置其下游；未配置返工目标的 ${items.length-withTarget.length} 条会跳过。请输入统一的返工原因：`,`Each run goes back to its own upstream step and has its downstream reset; ${items.length-withTarget.length} without a rework target will be skipped. Enter one reason for all of them:`),messageData:true,defaultValue:lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit'),multiline:true,confirmText:lfT('批量退回','Send back')});
+  const reason=await afPrompt({title:lfT(`批量退回 ${withTarget.length} 条`,`Send back ${withTarget.length} ${withTarget.length===1?'run':'runs'}`),message:lfT(`将把这些运行分别退回到各自配置的上游节点重做，并重置其下游；未配置返工目标的 ${items.length-withTarget.length} 条会跳过。请输入统一的返工原因：`,`Each run goes back to its own upstream step and has its downstream reset; ${items.length-withTarget.length} without a rework target will be skipped. Enter one reason for all of them:`),messageData:true,defaultValue:withTarget.some(x=>approvalNodeDef(x.run)?.requireRejectReason)?'':lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit'),multiline:true,confirmText:lfT('批量退回','Send back')});
   if(reason===null||reason===undefined||!String(reason).trim())return;
   const rejected=[],failed=[];
   for(const {run,target} of withTarget){
     const nodeId=waitingNodeId(run);
-    try{await api(`/api/runs/${encodeURIComponent(run.id)}/reject`,{method:'POST',body:JSON.stringify({nodeId,targetId:target.id,reason:String(reason).trim()})});rejected.push(approvalKey(run.id,nodeId))}
+    try{await api(`/api/runs/${encodeURIComponent(run.id)}/reject`,{method:'POST',body:JSON.stringify({nodeId,expected:approvalExpectation(run,nodeId),targetId:target.id,reason:String(reason).trim()})});rejected.push(approvalKey(run.id,nodeId))}
     catch(e){failed.push(approvalFailureLine(run,e))}
   }
   rejected.forEach(key=>approvalSelection().delete(key));
@@ -949,9 +982,43 @@ function bindApprovalMoreMenus(host){
   });
   document.addEventListener('scroll',e=>{if(!(e.target instanceof Element&&e.target.closest('.ap-more-menu')))closeApprovalMoreMenus()},true);
 }
+let approvalHistoryRequest=0;
+async function renderApprovalHistory(){
+  const host=$('#approvalHistory'),ticket=++approvalHistoryRequest;
+  host.textContent=lfT('正在加载历史记录…','Loading history…');
+  try{
+    const entries=await api('/api/approvals/history',{silent:true});
+    if(ticket!==approvalHistoryRequest)return;
+    const hint=lfT('仅展示能确认由你处理、且你仍有权查看的审批。','Only decisions attributed to you and still accessible to you are shown.');
+    host.innerHTML=`<p class="ap-history-hint">${hint}</p>`+(entries.map(entry=>{
+      const approved=entry.result==='gate.approved';
+      const round=entry.attempt?lfT('第 '+entry.attempt+' 轮','Attempt '+entry.attempt):'';
+      const title=entry.issueTitle||entry.issueId||entry.workflow||entry.runId;
+      const detail=[entry.workflow!==title&&entry.workflow,entry.node,round,entry.runId].filter(Boolean).join(' · ');
+      return `<article class="ap-history-row">
+        <div><strong class="hui-badge" data-tone="${approved?'success':'warning'}">${approved?lfT('已通过','Approved'):lfT('已退回','Sent back')}</strong>
+        <b>${escapeHTML(title)}</b><time>${escapeHTML(new Date(entry.timestamp).toLocaleString())}</time></div>
+        <small>${escapeHTML(detail)}</small>
+        <p>${escapeHTML(entry.note||lfT('未填写意见','No comment'))}</p></article>`;
+    }).join('')||`<div class="approval-empty">${lfT('暂无审批历史','No approval history yet')}</div>`);
+  }catch(error){
+    if(ticket===approvalHistoryRequest)host.textContent=lfT('历史记录加载失败，请点击刷新重试。','Could not load history. Select Refresh to try again.');
+  }
+}
+function selectApprovalView(view,refresh=true){
+  const history=view==='history';
+  ++approvalHistoryRequest;
+  $('#approvalHistory').hidden=!history;
+  $('#approvalsView').classList.toggle('ap-show-history',history);
+  document.querySelectorAll('[data-ap-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.apView===view)));
+  if(refresh)return renderApprovals(false);
+}
 async function renderApprovals(background=false){
+  document.querySelectorAll('[data-ap-view]').forEach(b=>b.onclick=()=>selectApprovalView(b.dataset.apView));
+  if(!background && $('#approvalHistory')?.hidden===false)return renderApprovalHistory();
   if(!background){try{const ticket=issueSnapshotTicket(),[runs,tasks,issues]=await Promise.all([api('/api/runs'),api('/api/tasks'),api('/api/issues')]);applyIssueSnapshot(ticket,{runs,tasks,issues})}catch(e){toast(e.message,'err')}}
-  const items=(await Promise.all(approvalItems().map(async summary=>{
+  const projectId=state.projectFilter,userId=state.currentUser?.id;
+  const loaded=await Promise.all(approvalItems().map(async summary=>{
     const cached=cachedRun(summary.id);
     if(cached?.workflowSnapshot?.id && (cached.artifacts?.length||0)===(summary.artifactCount||0) &&
       (!summary.artifactCount || cached.updatedAt===summary.updatedAt)){
@@ -961,12 +1028,15 @@ async function renderApprovals(background=false){
       const full=await api(`/api/runs/${encodeURIComponent(summary.id)}`,{silent:true});
       if(full?.id){
         const index=(state.data.runs||[]).findIndex(r=>r.id===full.id);
-        if(index>=0)state.data.runs[index]=full;
+        if(index>=0&&state.data.runs[index]===summary)state.data.runs[index]=full;
         return full;
       }
     }catch(e){}
     return summary;
-  }))).filter(r=>r.status==='waiting');
+  }));
+  if(projectId!==state.projectFilter||userId!==state.currentUser?.id)return;
+  const available=new Set(approvalItems().map(run=>run.id));
+  const items=loaded.filter(run=>run.status==='waiting'&&available.has(run.id));
   $('#approvalLiveState').classList.toggle('active',items.length>0);
   const updated=$('#approvalLiveState [data-updated]');if(updated)updated.textContent=`更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`;
   updateApprovalBadge();

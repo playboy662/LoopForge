@@ -102,7 +102,10 @@ class FakeSelect extends FakeNode {
     this._index = -1;
   }
   setOptions(list, value = '') {
-    this.options = list.map(([v, text, meta, search]) => ({ value: v, text, disabled: false, getAttribute: n => (n === 'data-meta' ? meta || null : n === 'data-search' ? search || null : null) }));
+    this.options = list.map(([v, text, meta, search, searchOnly]) => ({
+      value: v, text, disabled: false,
+      getAttribute: name => ({'data-meta': meta, 'data-search': search, 'data-search-only': searchOnly ? 'true' : null}[name] || null),
+    }));
     this._index = this.options.findIndex(o => o.value === value);
     observers.filter(o => o.target === this).forEach(o => o.callback([]));
   }
@@ -306,6 +309,24 @@ assert.deepStrictEqual(buttons.filter(b => !b.hidden).map(b => find(b, 'hui-sele
 ownerSearch.value = '示例甲';
 ownerSearch.dispatchEvent(new FakeEvent('input'));
 assert.deepStrictEqual(buttons.filter(b => !b.hidden).map(b => find(b, 'hui-select-option-label').textContent), ['example-owner(示例甲)']);
+
+const workflow = makeSelect([
+  ['', '使用来源默认流程'], ['repair', '缺陷修复'],
+  ['selected', '已选旧流程', '', '', true], ['archived', '旧版审核', '', 'review-v2', true],
+], 'selected');
+const workflowApi = ctx.enhanceSelect(workflow);
+workflowApi.trigger.click();
+const workflowSearchBar = find(workflowApi.panel, 'hui-select-search');
+assert.ok(!workflowSearchBar.hidden, 'search remains accessible when only a few options are listed');
+const workflowSearch = workflowSearchBar.children.find(c => c.tagName === 'INPUT');
+const visibleWorkflows = () => optionButtons(workflowApi).filter(b => !b.hidden).map(b => find(b, 'hui-select-option-label').textContent);
+assert.deepStrictEqual(visibleWorkflows(), ['使用来源默认流程', '缺陷修复', '已选旧流程']);
+workflowSearch.value = 'review-v2';
+workflowSearch.dispatchEvent(new FakeEvent('input'));
+assert.deepStrictEqual(visibleWorkflows(), ['旧版审核']);
+workflowApi.panel.dispatchEvent(new FakeEvent('keydown', {key: 'Enter', bubbles: true}));
+assert.strictEqual(workflow.value, 'archived');
+workflowApi.dispose();
 
 const listeners = () => [(document.listeners.pointerdown || []).length, (windowListeners.resize || []).length, (windowListeners.scroll || []).length];
 const [pointerBefore, resizeBefore, scrollBefore] = listeners();

@@ -1,12 +1,12 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { projectPickerOptions, UNJOINED_PROJECTS_SECTION } from "../src/api.js";
+import { projectPickerOptions } from "../src/api.js";
 
 const user = { id: 7 };
 const joined = (id) => ({ id, name: id.toUpperCase(), ownerId: 7 });
 const unjoined = (id) => ({ id, name: id.toUpperCase(), ownerId: 1 });
 
-test("available projects come first, unjoined ones last, each in API order", () => {
+test("only visible projects appear in API order", () => {
   const options = projectPickerOptions(
     [joined("a"), unjoined("b"), joined("c"), unjoined("d")],
     user,
@@ -14,32 +14,24 @@ test("available projects come first, unjoined ones last, each in API order", () 
   );
   assert.deepEqual(
     options.map((o) => o.id),
-    ["", "a", "c", "b", "d"],
+    ["", "a", "c"],
   );
   assert.equal(options[0].label, "个人对话");
 });
 
-test("unjoined projects carry the section and no description", () => {
-  const options = projectPickerOptions(
-    [joined("a"), unjoined("b")],
-    user,
-    null,
-  );
-  const b = options.find((o) => o.id === "b");
-  assert.equal(b.section, UNJOINED_PROJECTS_SECTION);
-  assert.equal(b.section, "未加入的项目");
-  assert.equal(b.unavailable, true);
-  assert.equal(b.description, undefined);
-  assert.equal(b.label, "B");
-  const a = options.find((o) => o.id === "a");
-  assert.equal(a.section, undefined);
-  assert.equal(a.unavailable, undefined);
+test("hide unjoined, empty and stale restricted projects, retain viewers", () => {
+  const options = projectPickerOptions([
+    unjoined("b"), { id: "empty", name: "Empty" },
+    { ...joined("legacy"), restricted: true },
+    { id: "viewer", name: "Visible", members: [{ userId: 7, role: "viewer" }] }
+  ], user, null);
+  assert.deepEqual(options.map(o => o.id), ["", "viewer"]);
 });
 
 test("only a selected project the user can access is pinned above other options", () => {
   const projects = [joined("a"), unjoined("b"), joined("c")];
-  assert.deepEqual(projectPickerOptions(projects, user, null, "c").map(option => option.id), ["c", "", "a", "b"]);
-  assert.deepEqual(projectPickerOptions(projects, user, null, "b").map(option => option.id), ["", "a", "c", "b"]);
+  assert.deepEqual(projectPickerOptions(projects, user, null, "c").map(option => option.id), ["c", "", "a"]);
+  assert.deepEqual(projectPickerOptions(projects, user, null, "b").map(option => option.id), ["", "a", "c"]);
 });
 
 test("platform admins see no unjoined section", () => {
@@ -66,20 +58,9 @@ test("no projects leaves only personal chat", () => {
   );
 });
 
-test("all unjoined, or user not loaded, puts every project in the section", () => {
+test("unjoined or loading returns only personal chat", () => {
   for (const u of [user, null]) {
-    const options = projectPickerOptions(
-      [unjoined("a"), unjoined("b")],
-      u,
-      null,
-    );
-    assert.deepEqual(
-      options.map((o) => o.id),
-      ["", "a", "b"],
-    );
-    assert.ok(
-      options.slice(1).every((o) => o.section === UNJOINED_PROJECTS_SECTION),
-    );
+    assert.deepEqual(projectPickerOptions([unjoined("a"), unjoined("b")], u, null).map(o => o.id), [""]);
   }
 });
 
@@ -90,7 +71,7 @@ test("available projects offer binding an unbound session", () => {
     unbound.find((o) => o.id === "a").description,
     "绑定当前会话到此项目",
   );
-  assert.equal(unbound.find((o) => o.id === "b").description, undefined);
+  assert.equal(unbound.find((o) => o.id === "b"), undefined);
   const bound = projectPickerOptions(projects, user, {
     id: "s",
     projectId: "a",

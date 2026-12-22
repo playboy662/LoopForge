@@ -232,6 +232,8 @@ func SummarizeDeliveries(items []AnalyticsDelivery) AnalyticsDeliverySummary {
 		}
 		out.TotalTokens += item.Tokens
 		out.TotalCostUSD += item.CostUSD
+		out.NativeCosts.Add(item.NativeCosts)
+		out.TotalCostCNY += item.NativeCosts.CNY
 		if item.DurationMs > 0 {
 			durationSum += item.DurationMs
 			durationN++

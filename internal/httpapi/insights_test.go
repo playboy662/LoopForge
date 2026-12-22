@@ -156,6 +156,12 @@ func TestInsightUsageContract(t *testing.T) {
 	}{
 		{"unknown", func(v *domain.InsightExecution) {}, true},
 		{"zero is known", func(v *domain.InsightExecution) { v.Usage[0].CostStatus = "reported"; v.Usage[0].CostUSD = &zero }, true},
+		{"CNY zero", func(v *domain.InsightExecution) { v.Usage[0].CostStatus = "reported"; v.Usage[0].CostCNY = &zero }, true},
+		{"ambiguous price", func(v *domain.InsightExecution) {
+			v.Usage[0].CostStatus = "reported"
+			v.Usage[0].CostCNY = &zero
+			v.Usage[0].CostUSD = &zero
+		}, false},
 		{"unknown amount", func(v *domain.InsightExecution) { v.Usage[0].CostUSD = &zero }, false},
 		{"known missing", func(v *domain.InsightExecution) { v.Usage[0].CostStatus = "reported" }, false},
 		{"negative cost", func(v *domain.InsightExecution) { v.Usage[0].CostStatus = "estimated"; v.Usage[0].CostUSD = &negative }, false},

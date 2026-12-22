@@ -40,6 +40,19 @@ func (e *Engine) assignSOPWorkBranches(ctx context.Context, ec domain.TelemetryC
 		}
 		return defaultWorkBranch(ec.IssueNumber, issueID, now)
 	})
+	requirementKey := sync.OnceValue(func() string {
+		issue, found := getIssue()
+		if !found || issue.Number <= 0 || (issue.Source != "local" && issue.Source != "") ||
+			(issue.Kind != "requirement" && issue.Kind != "") {
+			return ""
+		}
+		project, _ := e.repo.Project(issue.ProjectID)
+		key := project.Key
+		if key == "" {
+			key = "ISS"
+		}
+		return fmt.Sprintf("%s-%d", key, issue.Number)
+	})
 	for i := range repositories {
 		repository := &repositories[i]
 		if repository.ReadOnly || repository.AlignOnly || repository.RequireExistingWorkBranch ||
@@ -55,7 +68,18 @@ func (e *Engine) assignSOPWorkBranches(ctx context.Context, ec domain.TelemetryC
 			return fmt.Errorf("仓库 %q 的工作分支命名配置无效：%w", definition.Name, err)
 		}
 		branch := naming.Prefix + strings.TrimPrefix(generateDefault(), domain.DefaultWorkBranchPrefix)
-		if naming.Mode == domain.WorkBranchNamingAI {
+		switch naming.Mode {
+		case domain.WorkBranchNamingIssueKey:
+			branch = requirementKey()
+			if branch == "" {
+				continue
+			}
+			branch = naming.Prefix + branch
+			err = validateSOPWorkBranch(branch, *repository, definition)
+			if err == nil {
+				err = e.checkSOPWorkBranchCollision(ctx, ec.ResponsibleUserID, *repository, branch)
+			}
+		case domain.WorkBranchNamingAI:
 			executor, _ := repo.BuiltInExecutor(naming.ExecutorID)
 			task := input
 			if issue, found := getIssue(); found {
@@ -71,14 +95,14 @@ func (e *Engine) assignSOPWorkBranches(ctx context.Context, ec domain.TelemetryC
 				}
 				return e.checkSOPWorkBranchCollision(ctx, ec.ResponsibleUserID, *repository, branch)
 			})
-		} else {
+		default:
 			err = validateSOPWorkBranch(branch, *repository, definition)
 		}
 		if err != nil {
 			return fmt.Errorf("仓库 %q 的工作分支生成失败：%w", definition.Name, err)
 		}
 		repository.WorkBranch = branch
-		repository.CreateNewWorkBranch = naming.Mode == domain.WorkBranchNamingAI || naming.Prefix != domain.DefaultWorkBranchPrefix
+		repository.CreateNewWorkBranch = naming.Mode != domain.WorkBranchNamingPrefix || naming.Prefix != domain.DefaultWorkBranchPrefix
 	}
 	assignWorkBranches(repositories, generateDefault)
 	return nil

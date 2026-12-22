@@ -363,6 +363,48 @@ test('run detail node topology renders an icon glyph instead of undefined', asyn
   assert.doesNotMatch(graph.textContent, /undefined/);
 });
 
+test('run topology keeps a parallel test approval connected to the design join only', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const workflow = {
+    ...app.evaluate('structuredClone(state.data.workflows[0])'),
+    nodes: [
+      { id: 'freeze', name: '保存批准产品', type: 'script' },
+      { id: 'database-lock', name: '锁定 DBA 表设计版本', type: 'script' },
+      { id: 'test-approval', name: '测试负责人审批用例', type: 'approval' },
+      { id: 'technical', name: '全栈技术与接口方案', type: 'agent' },
+      { id: 'join', name: '汇合已审批的设计与测试用例', type: 'script' },
+    ],
+    edges: [
+      { source: 'freeze', target: 'database-lock' },
+      { source: 'freeze', target: 'test-approval' },
+      { source: 'database-lock', target: 'technical' },
+      { source: 'technical', target: 'join' },
+      { source: 'test-approval', target: 'join' },
+    ],
+  };
+  const run = {
+    ...app.evaluate('structuredClone(state.data.runs[0])'),
+    workflowSnapshot: workflow,
+    nodes: Object.fromEntries(workflow.nodes.map(node => [node.id, { status: 'pending' }])),
+  };
+  app.router.get('/api/runs/run-1', run);
+  app.evaluate(`state.data.runs=[${JSON.stringify(run)}];state.selectedRun='run-1';state.activeRun=state.data.runs[0]`);
+  app.evaluate("switchView('runs');showRunDetail('run-1')");
+  await settle(6);
+
+  const graph = app.document.querySelector('#runsView .run-graph');
+  const database = graph.querySelector('[data-run-node="database-lock"]');
+  const approval = graph.querySelector('[data-run-node="test-approval"]');
+  assert.equal(database.style.left, approval.style.left, 'parallel nodes share a column');
+  assert.notEqual(database.style.top, approval.style.top, 'parallel nodes occupy separate lanes');
+  const paths = [...graph.querySelectorAll('.run-graph-edge')];
+  assert.deepEqual(paths.map(path => [path.dataset.runEdgeSource, path.dataset.runEdgeTarget]),
+    workflow.edges.map(edge => [edge.source, edge.target]));
+  assert.match(graph.querySelector('[data-run-node="technical"]').title, /上游 锁定 DBA 表设计版本/);
+  assert.match(graph.querySelector('[data-run-node="join"]').title, /测试负责人审批用例/);
+});
+
 test('run filtering, paging, status actions, and list/detail transitions remain interactive', async (t) => {
   const app = await loadApp();
   t.after(app.close);

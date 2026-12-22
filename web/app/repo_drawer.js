@@ -10,10 +10,26 @@ function repoDrawerError(show){
   f.elements.repoUrl.classList.toggle('bad',!!show);
   $('#repoDrawerUrlError').hidden=!show;
 }
+// Match the GitLab token dialog's supported transports without implying that
+// the current user has a token or that the host has been authorized.
+function projectGitLabRepository(raw){
+  const address=String(raw||'').trim().replace(/^git clone +/i,'');
+  if(!/^https?:\/\/[^/]+\//i.test(address)||/[@?#%\\\s\x00-\x1f]/.test(address))return null;
+  const parts=address.replace(/\/$/,'').split('/').slice(3);
+  if(parts.length<2||parts.some(part=>!/^[a-z0-9_][a-z0-9_.-]*$/i.test(part)||part.includes('..')))return null;
+  const repo=globalThis.LoopForgeGitHTTPRepository(address);
+  return repo&&globalThis.LoopForgeGitLabInstance({host:repo.host,platform:'gitlab'})?repo:null;
+}
+function repoDrawerReference(raw){
+  // Keep existing repositories editable in their original transport.
+  if(repoDrawerState.repoId)return parseGongfengRepoURL(raw);
+  return projectGitLabRepository(raw)||globalThis.LoopForgeGitSSH?.(raw);
+}
 function syncRepoDrawerDetect(){
   const f=$('#repoDrawerForm');if(!f)return;
-  const info=parseGongfengRepoURL(f.elements.repoUrl.value),box=$('#repoDrawerDetect');
+  const info=repoDrawerReference(f.elements.repoUrl.value),box=$('#repoDrawerDetect');
   $('#repoDrawerSSH').hidden=info?.provider!=='ssh';
+  $('#repoDrawerGitLabToken').hidden=!state.currentUser?.id||state.currentUser.isGuest||!!(info&&!['http','https'].includes(info.provider));
   renderGitSSHMissingHint($('#repoDrawerSSHMissing'),info);
   if(!info){box.hidden=true;return}
   repoDrawerError(false);
@@ -24,9 +40,9 @@ function syncRepoDrawerDetect(){
 }
 function fillRepoBranchNaming(form,naming){
   const fields=form.elements;
-  const prefix=naming?.mode==='prefix'?(naming.prefix??''):'feature/';
+  const prefix=['prefix','issue_key'].includes(naming?.mode)?(naming.prefix??''):'feature/';
   const preset=Array.from(fields.workBranchPrefix.options).some(option=>option.value===prefix&&option.value!=='custom');
-  fields.workBranchNamingMode.value=naming?.mode==='ai'?'ai':'prefix';
+  fields.workBranchNamingMode.value=['ai','issue_key'].includes(naming?.mode)?naming.mode:'prefix';
   fields.workBranchPrefix.value=preset?prefix:'custom';
   fields.workBranchCustomPrefix.value=preset?'':prefix;
   fields.workBranchPrompt.value=naming?.prompt||'';
@@ -81,7 +97,7 @@ function repoBranchModel(form){
   return choice===AGENT_CUSTOM_MODEL?fields.workBranchCustomModel.value.trim():choice;
 }
 function syncRepoBranchNaming(form){
-  const isAI=form.elements.workBranchNamingMode.value==='ai';
+  const mode=form.elements.workBranchNamingMode.value,isAI=mode==='ai';
   form.querySelector('[data-work-branch-prefix]').hidden=isAI;
   form.querySelector('[data-work-branch-prompt]').hidden=!isAI;
   form.querySelector('[data-work-branch-custom-prefix]').hidden=form.elements.workBranchPrefix.value!=='custom';
@@ -107,7 +123,7 @@ function repoBranchNamingPayload(form){
     return {mode:'ai',executorId:fields.workBranchExecutorId.value,model:repoBranchModel(form),prompt:fields.workBranchPrompt.value.trim()};
   }
   const prefix=fields.workBranchPrefix.value;
-  return {mode:'prefix',prefix:prefix==='custom'?fields.workBranchCustomPrefix.value.trim():prefix};
+  return {mode:fields.workBranchNamingMode.value,prefix:prefix==='custom'?fields.workBranchCustomPrefix.value.trim():prefix};
 }
 function openRepoDrawer(repoId=''){
   const projectId=state.projectAdminDetailId;
@@ -145,11 +161,6 @@ function openRepoDrawer(repoId=''){
   drawer.inert=false;drawer.setAttribute('aria-hidden','false');
   setRepoDrawerCaptions();
   drawer.classList.add('open');$('#repoDrawerScrim').classList.add('open');
-  if(typeof mountGitHubRepoPicker==='function')mountGitHubRepoPicker(drawer.querySelector('[data-github-repositories]'),repository=>{
-    f.elements.repoUrl.value=repository.html_url;
-    f.elements.defaultBranch.value=repository.default_branch||'main';
-    syncRepoDrawerDetect();
-  });
   setTimeout(()=>f.elements.repoUrl.focus(),120);
 }
 function closeRepoDrawer(opt){
@@ -182,7 +193,7 @@ async function saveProjectDefaultRepository(project,repoId){
 async function saveRepoDrawer(e){
   e.preventDefault();
   if(repoDrawerState.saving)return;
-  const f=e.currentTarget,info=parseGongfengRepoURL(f.elements.repoUrl.value);
+  const f=e.currentTarget,info=repoDrawerReference(f.elements.repoUrl.value);
   if(!info){repoDrawerError(true);f.elements.repoUrl.focus();return}
   const projectId=repoDrawerState.projectId,project=(state.data.projects||[]).find(p=>p.id===projectId);
   if(!project)return toast('请先保存项目','warn');
@@ -221,6 +232,7 @@ async function saveRepoDrawer(e){
 function bindRepoDrawer(){
   const f=$('#repoDrawerForm');if(!f||f.dataset.bound)return;f.dataset.bound='true';
   f.onsubmit=saveRepoDrawer;
+  $('#repoDrawerGitLabToken').onclick=()=>openGitHTTPCredentials({quickAccess:true});
   f.elements.repoUrl.addEventListener('input',syncRepoDrawerDetect);
   f.elements.name.addEventListener('input',()=>{repoDrawerState.nameTouched=!!f.elements.name.value.trim();syncRepoDrawerDetect()});
   f.elements.workBranchNamingMode.addEventListener('change',()=>syncRepoBranchNaming(f));
@@ -236,7 +248,7 @@ function bindRepoDrawer(){
   $$('[data-repo-drawer-close]').forEach(b=>b.onclick=closeRepoDrawer);
   $('#repoDrawerScrim').onclick=closeRepoDrawer;
   document.addEventListener('keydown',e=>{
-    if(e.key!=='Escape'||!repoDrawerOpen()||$('#gitSSHKeyDialog')?.open||$('#confirmModal')?.classList.contains('open'))return;
+    if(e.key!=='Escape'||!repoDrawerOpen()||$('#gitHTTPCredentialDialog')?.open||$('#gitSSHKeyDialog')?.open||$('#confirmModal')?.classList.contains('open'))return;
     e.preventDefault();e.stopImmediatePropagation();closeRepoDrawer();
   },true);
 }

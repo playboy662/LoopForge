@@ -29,7 +29,9 @@ test('project wizard creates a project, binds a repository, skips optional steps
   assert.equal(host().querySelector('.pw-dialog').dataset.pwStep, 'repos');
   assert.equal(app.router.calls.find(c => c.method === 'POST' && c.path === '/api/projects').body.name, 'Web Console');
 
-  input('repoUrl', 'https://github.com/example/web-console');
+  assert.doesNotMatch(host().innerHTML,/github/i);
+  assert.equal(app.router.calls.some(c=>c.path.startsWith('/api/auth/github')),false);
+  input('repoUrl', 'http://gitlab.internal:8080/example/web-console.git');
   input('repoBranch', 'main');
   input('repoIntegrate', 'develop');
   assert.match(host().querySelector('[data-pw-repo-hint]').textContent, /web-console/i);
@@ -39,9 +41,10 @@ test('project wizard creates a project, binds a repository, skips optional steps
   const repoCall = app.router.calls.find(c => c.method === 'POST' && c.path === '/api/repositories');
   assert.deepEqual(
     { branch: repoCall.body.defaultBranch, integrate: repoCall.body.integrateBranch, provider: repoCall.body.provider, project: repoCall.body.gongfengProjectId },
-    { branch: 'main', integrate: 'develop', provider: 'github', project: 'github:example/web-console' },
+    { branch: 'main', integrate: 'develop', provider: 'http', project: '' },
   );
 
+  assert.equal(repoCall.body.cloneUrl,'http://gitlab.internal:8080/example/web-console.git');
   await app.evaluate(`projectWizardNext()`);
   assert.equal(host().querySelector('.pw-dialog').dataset.pwStep, 'members');
   await app.evaluate(`projectWizardSkip()`);
@@ -126,4 +129,21 @@ test('a hidden project ID collision is retried with a free ID', async (t) => {
   assert.ok(created.every(c => c.body.createOnly && c.body.name === '财务交班 Ops'));
   assert.equal(created[1].body.key, 'OPSB');
   assert.equal(app.document.querySelector('#projectWizard .pw-dialog').dataset.pwStep, 'repos');
+});
+
+test('GitLab bindings keep the scheme, reject credentials in URLs and do not start OAuth', async t=>{
+  const app=await loadApp({lang:'en'});
+  t.after(app.close);
+  app.evaluate("openProjectWizard();projectWizard.step='repos';projectWizard.projectId='project-1';renderProjectWizard()");
+  const host=app.document.querySelector('#projectWizard');
+  assert.doesNotMatch(host.innerHTML,/github/i);
+  for(const url of ['https://gitlab.example.org/team/app.git','http://10.1.2.3:8080/group/subgroup/repo.git']){
+    assert.equal(app.evaluate(`projectGitLabRepository('${url}').cloneUrl`),url);
+  }
+  for(const url of ['https://github.com/team/app','https://user@gitlab.example.org/team/app','http://gitlab.com/group/repo','https://gitlab.example.org/group/../app','https://gitlab.example.org/group/app?token=test']){
+    assert.equal(app.evaluate(`projectGitLabRepository('${url}')`),null);
+  }
+  app.evaluate("state.projectAdminDetailId='project-1';openRepoDrawer()");
+  assert.doesNotMatch(app.document.querySelector('#repoDrawerForm').innerHTML,/github/i);
+  assert.equal(app.router.calls.some(c=>c.path.startsWith('/api/auth/github')),false);
 });

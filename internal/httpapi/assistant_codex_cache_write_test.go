@@ -76,7 +76,7 @@ done
 					t.Fatalf("out=%+v err=%v", out, err)
 				}
 				e, ok := h.repo.ScheduleJobExecution(domain.ScheduleJobExecutionID(out.LastTraceID))
-				if !ok || e.Usage == nil || e.Usage.TotalTokens != 135000 || e.Usage.CacheWriteTokens != 35000 || e.Usage.CacheReadTokens != 25000 || e.CostCNY == nil || math.Abs(*e.CostCNY-5.075) > 1e-9 {
+				if !ok || e.Usage == nil || e.Usage.TotalTokens != 135000 || e.Usage.CacheWriteTokens != 35000 || e.Usage.CacheReadTokens != 25000 || e.CostUSD == nil || math.Abs(*e.CostUSD-.725) > 1e-9 {
 					t.Fatalf("record=%+v usage=%+v", e, e.Usage)
 				}
 				if sessionID == "" {
@@ -86,7 +86,7 @@ done
 				}
 			}
 			current, _ := h.repo.ScheduleJobExecutionOverview([]string{job.ID}, time.Now())
-			if current.Total != 2 || current.Success != 1 || current.Failed != 1 || current.Metered != 2 || current.Priced != 2 || current.Tokens.Total != 270000 || current.Tokens.CacheWrite != 70000 || math.Abs(current.CostCNY-10.15) > 1e-9 {
+			if current.Total != 2 || current.Success != 1 || current.Failed != 1 || current.Metered != 2 || current.Priced != 2 || current.Tokens.Total != 270000 || current.Tokens.CacheWrite != 70000 || math.Abs(current.CostUSD-1.45) > 1e-9 {
 				t.Fatalf("overview=%+v", current)
 			}
 		})
@@ -111,7 +111,7 @@ func TestCodexCacheWriteProtocolFields(t *testing.T) {
 	e := domain.ScheduleJobExecution{}
 	u := runtime.ParseTokenUsage(s.usage)
 	e.RecordUsage("codex:gpt-5.6-sol", &u)
-	if e.CostCNY == nil || math.Abs(*e.CostCNY-5.075) > 1e-9 {
+	if e.CostUSD == nil || math.Abs(*e.CostUSD-.725) > 1e-9 {
 		t.Fatalf("priced usage=%+v", e.Usage)
 	}
 }

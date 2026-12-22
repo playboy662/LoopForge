@@ -75,7 +75,7 @@ func TestProjectJoinRequests(t *testing.T) {
 
 	session("admin")
 	owner, maint, member := session("owner"), session("maint"), session("member")
-	alice, bob, carol, other := session("alice"), session("bob"), session("carol"), session("other")
+	alice, bob, _, other := session("alice"), session("bob"), session("carol"), session("other")
 	if err := s.PutProject(domain.Project{ID: "p1", Name: "P1", OwnerID: user("owner"), Members: []domain.ProjectMember{
 		{UserID: user("maint"), Role: "maintainer"}, {UserID: user("member"), Role: "member"},
 	}}); err != nil {
@@ -85,19 +85,29 @@ func TestProjectJoinRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := expect(call(alice, "POST", "/api/projects/p1/join-requests", `{"reason":"想参与登录模块"}`), 200, "alice applies")
+	// Pending records from before directory restrictions remain reviewable.
+	legacy := func(login, role string) domain.ProjectJoinRequest {
+		t.Helper()
+		v, err := s.CreateProjectJoinRequest("p1", user(login), role, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	expect(call(alice, "POST", "/api/projects/p1/join-requests", `{}`), 404, "hidden project")
+	req := legacy("alice", "member")
 	if req.Status != domain.JoinRequestPending || req.Role != domain.ProjectRoleMember || req.UserID != user("alice") {
 		t.Fatalf("unexpected request: %+v", req)
 	}
-	expect(call(alice, "POST", "/api/projects/p1/join-requests", `{}`), 409, "duplicate pending request")
+	expect(call(alice, "POST", "/api/projects/p1/join-requests", `{}`), 404, "hidden pending project")
 	expect(call(owner, "POST", "/api/projects/p1/join-requests", `{}`), 409, "owner applies")
 	expect(call(member, "POST", "/api/projects/p1/join-requests", `{}`), 409, "member applies")
-	expect(call(bob, "POST", "/api/projects/p1/join-requests", `{"role":"maintainer"}`), 400, "applicant asks for maintainer")
-	expect(call(bob, "POST", "/api/projects/open/join-requests", `{}`), 400, "open projects need no request")
+	expect(call(bob, "POST", "/api/projects/p1/join-requests", `{"role":"maintainer"}`), 404, "hidden role request")
+	expect(call(bob, "POST", "/api/projects/open/join-requests", `{}`), 404, "empty project is hidden")
 	expect(call(bob, "POST", "/api/projects/missing/join-requests", `{}`), 404, "missing project")
 
-	if got := list(alice, ""); len(got) != 1 || got[0].ID != req.ID {
-		t.Fatalf("applicant sees own request: %+v", got)
+	if got := list(alice, ""); len(got) != 0 {
+		t.Fatalf("pending project leaked: %+v", got)
 	}
 	if got := list(maint, "?status=pending"); len(got) != 1 {
 		t.Fatalf("maintainer sees pending requests: %+v", got)
@@ -124,7 +134,10 @@ func TestProjectJoinRequests(t *testing.T) {
 	assertAliceMembership := func(want bool) {
 		t.Helper()
 		rows := list(alice, "?status=approved")
-		if len(rows) != 1 || rows[0].ID != req.ID || rows[0].ViewerIsProjectMember == nil || *rows[0].ViewerIsProjectMember != want {
+		if !want && len(rows) == 0 {
+			return
+		}
+		if !want || len(rows) != 1 || rows[0].ID != req.ID || rows[0].ViewerIsProjectMember == nil || *rows[0].ViewerIsProjectMember != want {
 			t.Fatalf("expected approved history to report current membership %v: %+v", want, rows)
 		}
 	}
@@ -142,13 +155,16 @@ func TestProjectJoinRequests(t *testing.T) {
 	}
 	expect(call(owner, "POST", approve, ""), 409, "approve twice")
 
-	bobReq := expect(call(bob, "POST", "/api/projects/p1/join-requests", `{"role":"viewer"}`), 200, "bob applies")
+	bobReq := legacy("bob", "viewer")
 	withdraw := fmt.Sprintf("/api/project-join-requests/%d/withdraw", bobReq.ID)
-	expect(call(other, "POST", withdraw, ""), 404, "others cannot withdraw")
-	expect(call(bob, "POST", withdraw, ""), 200, "bob withdraws")
+	expect(call(other, "POST", withdraw, ""), 403, "hidden project")
+	expect(call(bob, "POST", withdraw, ""), 403, "hidden project")
+	if _, err := s.WithdrawProjectJoinRequest(bobReq.ID, user("bob")); err != nil {
+		t.Fatal(err)
+	}
 	expect(call(owner, "POST", fmt.Sprintf("/api/project-join-requests/%d/approve", bobReq.ID), ""), 409, "approve withdrawn")
 
-	carolReq := expect(call(carol, "POST", "/api/projects/p1/join-requests", `{}`), 200, "carol applies")
+	carolReq := legacy("carol", "member")
 	rejected := expect(call(owner, "POST", fmt.Sprintf("/api/project-join-requests/%d/reject", carolReq.ID), ""), 200, "owner rejects")
 	if rejected.Status != domain.JoinRequestRejected {
 		t.Fatalf("rejected request: %+v", rejected)
@@ -156,14 +172,14 @@ func TestProjectJoinRequests(t *testing.T) {
 	if p, _ := s.Project("p1"); domain.ProjectMemberRole(p, user("carol")) != "" {
 		t.Fatal("rejected applicant was added")
 	}
-	again := expect(call(carol, "POST", "/api/projects/p1/join-requests", `{}`), 200, "carol applies again after rejection")
+	again := legacy("carol", "member")
 	expect(call(owner, "POST", fmt.Sprintf("/api/project-join-requests/%d/approve", again.ID), `{"role":"maintainer"}`), 200, "owner grants maintainer")
 	if p, _ := s.Project("p1"); domain.ProjectMemberRole(p, user("carol")) != domain.ProjectRoleMaintainer {
 		t.Fatalf("owner-granted maintainer missing: %+v", p.Members)
 	}
 
 	// Another session may add a pending applicant directly before review.
-	bobReq = expect(call(bob, "POST", "/api/projects/p1/join-requests", `{}`), 200, "bob reapplies")
+	bobReq = legacy("bob", "member")
 	p, _ := s.Project("p1")
 	p.Members = append(p.Members, domain.ProjectMember{UserID: user("bob"), Role: "viewer"})
 	body, err = json.Marshal(p)
@@ -191,8 +207,16 @@ func TestProjectJoinRequests(t *testing.T) {
 	}
 	expect(call(owner, "PUT", "/api/projects", string(body)), 200, "owner removes former applicant")
 	assertAliceMembership(false)
+	for _, cookie := range []*http.Cookie{alice, other} {
+		for _, path := range []string{"/api/projects", "/api/projects?scope=all", "/api/bootstrap"} {
+			if w := call(cookie, "GET", path, ""); w.Code != 200 || bytes.Contains(w.Body.Bytes(), []byte(`"p1"`)) {
+				t.Fatalf("hidden project exposed in %s", path)
+			}
+		}
+		expect(call(cookie, "GET", "/api/projects/p1", ""), 403, "hidden project detail")
+	}
 
-	otherReq := expect(call(other, "POST", "/api/projects/p1/join-requests", `{}`), 200, "other applies before archive")
+	otherReq := legacy("other", "member")
 	expect(call(owner, "DELETE", "/api/projects/p1", ""), 200, "owner archives project")
 	for _, action := range []string{"approve", "reject"} {
 		expect(call(owner, "POST", fmt.Sprintf("/api/project-join-requests/%d/%s", otherReq.ID, action), ""), 404, "archived project cannot be reviewed")

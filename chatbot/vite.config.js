@@ -1,12 +1,15 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 const api = process.env.LOOPFORGE_API || "http://127.0.0.1:8080";
+// The platform serves the same image for login and the embedded workbench.
+const loginLandscape = "/app/login-lake.webp";
 export default defineConfig({
   base: "/chatbot/",
   plugins: [react()],
   build: {
     outDir: "../web/native-chat", emptyOutDir: true,
     rollupOptions: {
+      external: [loginLandscape],
       input: {
         main: new URL("./index.html", import.meta.url).pathname,
         "prompt-editor": new URL("./src/prompt-editor-entry.jsx", import.meta.url).pathname,
@@ -19,6 +22,7 @@ export default defineConfig({
     proxy: {
       "/api": api,
       "/boot.js": api,
+      [loginLandscape]: api,
       "/i18n.js": api,
       "/i18n-en.js": api,
       "/mcp": api,

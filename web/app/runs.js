@@ -1275,7 +1275,7 @@ function bindRunScrollLocks(host,runId,nodeId){
 }
 function liveUsageHTML(r){
   const usage=r.usage||{};
-  return `<span>资源消耗</span><b>${formatTokens(usage.totalTokens)} tokens · ${r.toolCalls||0} tools</b><small>${formatTokens(usage.inputTokens)} 输入 / ${formatTokens(usage.outputTokens)} 输出 · cache ${formatTokens(usage.cacheReadTokens)} 命中 / ${formatTokens(usage.cacheWriteTokens)} 写入 · $${Number(usage.costUsd||0).toFixed(4)}</small><small class="usage-source">实时 stream-json · Hook / OTEL 只进轨迹</small>`;
+  return `<span>资源消耗</span><b>${formatTokens(usage.totalTokens)} tokens · ${r.toolCalls||0} tools</b><small>${formatTokens(usage.inputTokens)} 输入 / ${formatTokens(usage.outputTokens)} 输出 · cache ${formatTokens(usage.cacheReadTokens)} 命中 / ${formatTokens(usage.cacheWriteTokens)} 写入 · ${obsCurrencyLabel({nativeCosts:usage.nativeCosts||(usage.costStatus==='reported'?{USD:usage.costUsd,reported:true}:null)},usage.costStatus==='reported'||usage.costStatus==='estimated')}</small><small class="usage-source">实时 stream-json · Hook / OTEL 只进轨迹</small>`;
 }
 function skipReasonText(nr,wf,node){
   const raw=String(nr?.skipReason||'上游分支未被选中');

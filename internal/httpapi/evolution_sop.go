@@ -46,7 +46,7 @@ func (h *evolutionHandlers) requireProjectManager(c *gin.Context, projectID stri
 		c.JSON(http.StatusNotFound, gin.H{"error": "项目不存在"})
 		return false
 	}
-	if project.OwnerID == 0 || project.OwnerID == user.ID {
+	if project.OwnerID == user.ID {
 		return true
 	}
 	for _, m := range project.Members {

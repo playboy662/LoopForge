@@ -39,8 +39,7 @@ type workbenchAttachmentRecord struct {
 	ProjectID string `json:"projectId"`
 }
 
-// Open legacy projects retain the room membership policy. Private projects
-// require an explicit member or owner; a reference never grants access.
+// Project references require current membership.
 func (h *assistantHandlers) workbenchProjectAllowed(c *gin.Context, projectID string, userID int64) bool {
 	if projectID == "" {
 		return true
@@ -53,15 +52,7 @@ func (h *assistantHandlers) workbenchProjectAllowed(c *gin.Context, projectID st
 }
 
 func workbenchProjectAllowsUser(p domain.Project, userID int64, platformAdmin bool) bool {
-	if platformAdmin || p.OwnerID == userID || (p.OwnerID == 0 && len(p.Members) == 0) {
-		return true
-	}
-	for _, m := range p.Members {
-		if m.UserID == userID {
-			return true
-		}
-	}
-	return false
+	return platformAdmin || p.HasMember(userID)
 }
 
 func (h *assistantHandlers) workbenchReference(ref domain.AssistantReference, project string, languages ...locale.Language) (domain.AssistantReference, string, error) {
@@ -754,6 +745,9 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 	}
 	add := func(kind, id, name, objectProject string, shared bool) {
 
+		if objectProject != "" && !allowedProjects[objectProject] {
+			return
+		}
 		if task != nil && !h.taskReferenceAllowed(*task, kind, id) {
 			return
 		}

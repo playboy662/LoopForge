@@ -53,8 +53,11 @@ func checkAnalyticsPublicPrices(t *testing.T, s *Store) {
 	}
 	for _, scope := range []string{"", "overview"} {
 		got := s.Analytics(domain.AnalyticsFilter{Scope: scope, ProjectID: id})
-		want := 3.6 + 30*7
-		if math.Abs(got.Summary.TotalCostCNY-want) > 1e-8 || got.Summary.CostUnknownRuns != 0 || got.Summary.CostCurrency != "CNY" {
+		want := 3.6
+		if costs := got.Summary.NativeCosts; costs.CNY != 3.6 || costs.USD != 30 || !costs.Estimated || len(got.Trend) != 1 || got.Trend[0].NativeCosts != costs {
+			t.Fatalf("native prices: %+v %+v", costs, got.Trend)
+		}
+		if math.Abs(got.Summary.TotalCostCNY-want) > 1e-8 || got.Summary.CostUnknownRuns != 0 || got.Summary.CostCurrency != "mixed" || got.Summary.TotalCostUSD != 30 || got.Summary.USDToCNY != 0 {
 			t.Fatalf("scope %s: %+v", scope, got.Summary)
 		}
 		if len(got.Models) != 2 || math.Abs(got.Models[0].CostCNY+got.Models[1].CostCNY-want) > 1e-8 || got.RunTraces[0].CostCNY != got.Summary.TotalCostCNY {
@@ -67,8 +70,8 @@ func checkAnalyticsPublicPrices(t *testing.T, s *Store) {
 	}
 	partial := run
 	partial.Nodes = map[string]*domain.NodeRun{"cn": run.Nodes["cn"], "unknown": {Model: "unknown", Usage: run.Nodes["usd"].Usage}}
-	priced := analyticsPricedRun(partial)
-	if usageCostKnown(priced.Usage) || math.Abs(priced.Usage.CostUSD*7-3.6) > 1e-8 {
+	priced := AnalyticsPricedRun(partial)
+	if usageCostKnown(priced.Usage) || math.Abs(priced.Usage.NativeCosts.CNY-3.6) > 1e-8 {
 		t.Fatalf("partial recognized amount must survive with incomplete coverage: %+v", priced.Usage)
 	}
 }
@@ -94,15 +97,15 @@ func TestAnalyticsReportedCostsAndFallbackReconcile(t *testing.T) {
 	}
 	for _, scope := range []string{"", "overview"} {
 		out := s.Analytics(domain.AnalyticsFilter{ProjectID: "reported-priority", Scope: scope})
-		want := (.25 + 30) * 7
-		if math.Abs(out.Summary.TotalCostCNY-want) > 1e-9 || out.Summary.CostUnknownRuns != 0 {
+		want := .25 + 30
+		if math.Abs(out.Summary.TotalCostUSD-want) > 1e-9 || out.Summary.CostUnknownRuns != 0 {
 			t.Fatalf("scope %q: %+v", scope, out.Summary)
 		}
 		modelCost := 0.0
 		for _, model := range out.Models {
-			modelCost += model.CostCNY
+			modelCost += model.CostUSD
 		}
-		if math.Abs(modelCost-want) > 1e-9 || out.RunTraces[0].CostCNY != out.Summary.TotalCostCNY || out.ProjectUsage[0].CostCNY != out.Summary.TotalCostCNY {
+		if math.Abs(modelCost-want) > 1e-9 || out.RunTraces[0].CostUSD != out.Summary.TotalCostUSD || out.ProjectUsage[0].CostUSD != out.Summary.TotalCostUSD {
 			t.Fatalf("reported and estimated parts do not reconcile: %+v", out)
 		}
 	}
@@ -115,8 +118,8 @@ func TestAnalyticsReportedCostsAndFallbackReconcile(t *testing.T) {
 func TestAnalyticsCodeBuddyPlaceholderZeroFallsBack(t *testing.T) {
 	u := domain.TokenUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CostStatus: "reported"}
 	run := domain.Run{Usage: u, Nodes: map[string]*domain.NodeRun{"work": {Provider: "codebuddy", Model: "claude-sonnet-4-6", Usage: u}}}
-	got := analyticsPricedRun(run)
-	if got.Usage.CostStatus != "estimated" || math.Abs(got.Usage.CostUSD*7-.00315) > 1e-10 {
+	got := AnalyticsPricedRun(run)
+	if got.Usage.CostStatus != "estimated" || math.Abs(got.Usage.CostUSD-.00045) > 1e-10 {
 		t.Fatalf("historical compatibility zero was treated as free: %+v", got.Usage)
 	}
 	if run.Nodes["work"].Usage.CostStatus != "reported" {
@@ -129,15 +132,33 @@ func TestAnalyticsCodeBuddyInputIncludesCache(t *testing.T) {
 	// so the 5.04M cache reads must not be charged again at the input rate.
 	cb := domain.TokenUsage{InputTokens: 5290722, OutputTokens: 82925, CacheReadTokens: 5037440, TotalTokens: 5373647, CostStatus: "reported"}
 	run := domain.Run{Usage: cb, Nodes: map[string]*domain.NodeRun{"work": {Provider: "codebuddy", Model: "deepseek-v4.1-flash", Usage: cb}}}
-	got := analyticsPricedRun(run)
+	got := AnalyticsPricedRun(run)
 	want := (float64(5290722-5037440)*2 + 82925*8 + 5037440*.04) / 1e6
-	if got.Usage.CostStatus != "estimated" || math.Abs(got.Usage.CostUSD*domain.AnalyticsUSDToCNY-want) > 1e-9 {
+	if got.Usage.CostStatus != "estimated" || math.Abs(got.Usage.NativeCosts.CNY-want) > 1e-9 {
 		t.Fatalf("CodeBuddy cache reads were charged twice: %+v, want CNY %g", got.Usage, want)
 	}
 	// Claude Code reports uncached input even when its endpoint serves a GPT model.
 	cc := domain.TokenUsage{InputTokens: 100000, OutputTokens: 10000, CacheReadTokens: 40000, TotalTokens: 110000}
 	run = domain.Run{Usage: cc, Nodes: map[string]*domain.NodeRun{"work": {Provider: "claude-code", Model: "gpt-5.5", Usage: cc}}}
-	if got := analyticsPricedRun(run); math.Abs(got.Usage.CostUSD*domain.AnalyticsUSDToCNY-5.74) > 1e-9 {
+	if got := AnalyticsPricedRun(run); math.Abs(got.Usage.CostUSD-.82) > 1e-9 {
 		t.Fatalf("Claude Code input was treated as cache-inclusive: %+v", got.Usage)
+	}
+}
+
+func TestNativeAmountsRemainSeparateInDeliveryAndLegacyWorkspace(t *testing.T) {
+	cny, usd := 3.25, 0.75
+	a := analyticsInsightPricedUsage(domain.InsightUsage{CostCNY: &cny, CostStatus: "reported", Model: "gpt-5.5", InputTokens: 1000000})
+	b := analyticsInsightPricedUsage(domain.InsightUsage{CostUSD: &usd, CostStatus: "reported", Model: "glm-5.3", InputTokens: 1000000})
+	if a.CostUSD != 0 || a.NativeCosts.CNY != cny || b.CostUSD != usd || b.NativeCosts.CNY != 0 {
+		t.Fatalf("changed bills %+v %+v", a, b)
+	}
+	legacy := domain.Run{Kind: domain.RunKindWorkspace, Usage: domain.TokenUsage{TotalTokens: 100, CostUSD: 2, CostStatus: "estimated", CostPricingVersion: "reported-first-2026-11-22"}}
+	priced := AnalyticsPricedRun(legacy)
+	if priced.Usage.CostUSD != 0 || priced.Usage.NativeCosts.ConvertedUSD != 2 || legacy.Usage.CostUSD != 2 || usageCostKnown(priced.Usage) {
+		t.Fatalf("legacy %+v", priced.Usage)
+	}
+	sum := domain.SummarizeDeliveries([]domain.AnalyticsDelivery{{IssueID: "a", NativeCosts: a.NativeCosts}, {IssueID: "b", CostUSD: b.CostUSD, NativeCosts: b.NativeCosts}})
+	if sum.TotalCostUSD != usd || sum.TotalCostCNY != cny {
+		t.Fatalf("delivery %+v", sum)
 	}
 }

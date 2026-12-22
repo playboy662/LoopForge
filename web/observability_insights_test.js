@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ctx = {
   URL, window: {location: {origin: 'https://example.com'}},
-  lfT: zh => zh,
+  lfT: zh => zh, projectDisplayName: project => project.name || project.id,
   formatTokens: x => String(x),
   state: {obsScope:'project',obsTrendGrain:'all',obsOriginFilter:'external',data:{users:[]}},
   projectQuery:()=>'?projectId=p',currentProject:()=>({id:'p',ownerId:7,members:[{userId:8,role:'maintainer'}]}),
@@ -122,8 +122,8 @@ assert.equal(ctx.obsPlain(ctx.costLabel(0,true)),'¥0.00');
 const enReport=ctx.buildObsReportHTML();
 assert.match(enReport,/<html lang="en">/);
 assert.match(enReport,/Usage report/);
-assert.doesNotMatch(enReport,/成功率|返工率|各模型用量|交付明细|已交付|暂无数据|未识别/);
-assert.doesNotMatch(enReport,/[一-龥]/);
+assert.doesNotMatch(enReport.replaceAll("数字员工", ""),/成功率|返工率|各模型用量|交付明细|已交付|暂无数据|未识别/);
+assert.doesNotMatch(enReport.replaceAll("数字员工", ""),/[一-龥]/);
 ctx.lfT=zh=>zh;
 assert.equal(ctx.obsDeliveryStatusText({runStatus:'succeeded'}),'已完成');
 assert.match(ctx.costLabel(0,false),/未识别/);

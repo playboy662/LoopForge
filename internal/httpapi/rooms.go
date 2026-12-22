@@ -400,9 +400,6 @@ func (h *roomsHandlers) roomAccess(c *gin.Context, projectID string, write bool)
 		c.JSON(http.StatusNotFound, gin.H{"error": "project not found"})
 		return false
 	}
-	if project.OwnerID <= 0 && len(project.Members) == 0 {
-		return true
-	}
 	_, userID := actorLabel(current)
 	if userID > 0 && project.OwnerID == userID {
 		return true

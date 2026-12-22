@@ -34,8 +34,8 @@ func TestScheduledNativeUsageReproduction(t *testing.T) {
 		cost         float64
 	}{
 		{name: "codex_two_calls", events: `{"method":"thread/tokenUsage/updated","params":{"threadId":"native-thread","turnId":"native-turn","tokenUsage":{"last":{"inputTokens":100000,"cachedInputTokens":40000,"outputTokens":10000,"totalTokens":110000},"total":{"inputTokens":100000,"cachedInputTokens":40000,"outputTokens":10000,"totalTokens":110000}}}}
-{"method":"thread/tokenUsage/updated","params":{"threadId":"native-thread","turnId":"native-turn","tokenUsage":{"last":{"inputTokens":20000,"outputTokens":10000,"totalTokens":30000},"total":{"inputTokens":120000,"cachedInputTokens":40000,"outputTokens":20000,"totalTokens":140000}}}}`, total: 140000, cost: 7.14},
-		{name: "codex_fixed_failed", events: `{"method":"thread/tokenUsage/updated","params":{"threadId":"native-thread","turnId":"native-turn","tokenUsage":{"last":{"inputTokens":100000,"cachedInputTokens":40000,"outputTokens":10000,"totalTokens":110000},"total":{"inputTokens":220000,"cachedInputTokens":80000,"outputTokens":30000,"totalTokens":250000}}}}`, failed: true, total: 110000, cost: 4.34},
+{"method":"thread/tokenUsage/updated","params":{"threadId":"native-thread","turnId":"native-turn","tokenUsage":{"last":{"inputTokens":20000,"outputTokens":10000,"totalTokens":30000},"total":{"inputTokens":120000,"cachedInputTokens":40000,"outputTokens":20000,"totalTokens":140000}}}}`, total: 140000, cost: 1.02},
+		{name: "codex_fixed_failed", events: `{"method":"thread/tokenUsage/updated","params":{"threadId":"native-thread","turnId":"native-turn","tokenUsage":{"last":{"inputTokens":100000,"cachedInputTokens":40000,"outputTokens":10000,"totalTokens":110000},"total":{"inputTokens":220000,"cachedInputTokens":80000,"outputTokens":30000,"totalTokens":250000}}}}`, failed: true, total: 110000, cost: .62},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			end := `{"method":"item/completed","params":{"threadId":"native-thread","turnId":"native-turn","item":{"type":"agentMessage","id":"answer","text":"检查结果正常。"}}}
@@ -66,7 +66,7 @@ done
 				t.Fatalf("out=%+v err=%v", out, err)
 			}
 			e, ok := h.repo.ScheduleJobExecution(domain.ScheduleJobExecutionID(out.LastTraceID))
-			if !ok || e.Usage == nil || e.ExecutionTotalTokens() != tc.total || e.CostCNY == nil || math.Abs(*e.CostCNY-tc.cost) > 1e-9 {
+			if !ok || e.Usage == nil || e.ExecutionTotalTokens() != tc.total || e.CostUSD == nil || math.Abs(*e.CostUSD-tc.cost) > 1e-9 {
 				t.Fatalf("record=%+v usage=%+v", e, e.Usage)
 			}
 			if session == "" {
@@ -94,11 +94,11 @@ done
 		t.Fatal("expected CodeBuddy failure")
 	}
 	e, ok := h.repo.ScheduleJobExecution(domain.ScheduleJobExecutionID(out.LastTraceID))
-	if !ok || e.Usage == nil || e.Usage.CacheReadTokens != 40000 || e.CostCNY == nil {
+	if !ok || e.Usage == nil || e.Usage.CacheReadTokens != 40000 || e.CostUSD == nil {
 		t.Fatalf("cache record=%+v usage=%+v", e, e.Usage)
 	}
 	current, _ := h.repo.ScheduleJobExecutionOverview([]string{"native-usage-job", job.ID}, time.Now())
-	if current.Total != 3 || current.Metered != 3 || current.Priced != 3 || current.Tokens.Total != 250000 || current.Tokens.CacheRead != 120000 || math.Abs(current.CostCNY-11.56) > 1e-9 {
+	if current.Total != 3 || current.Metered != 3 || current.Priced != 3 || current.Tokens.Total != 250000 || current.Tokens.CacheRead != 120000 || math.Abs(current.CostUSD-1.652) > 1e-9 {
 		t.Fatalf("overview=%+v", current)
 	}
 }

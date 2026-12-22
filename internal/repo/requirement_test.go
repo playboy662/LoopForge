@@ -69,7 +69,7 @@ func TestBuildRequirementSnapshotNestsChildSOPRuns(t *testing.T) {
 			ID: "run-child", WorkflowID: child.ID, WorkflowSnapshot: child, Status: "running",
 			ExecutionContext: domain.TelemetryContext{IssueID: issue.ID, ParentRunID: "run-parent", ParentNodeID: "mcp1"},
 			Usage:            domain.TokenUsage{TotalTokens: 7},
-			Nodes:            map[string]*domain.NodeRun{"probe": {NodeID: "probe", Status: "succeeded"}, "report": {NodeID: "report", Status: "running"}},
+			Nodes:            map[string]*domain.NodeRun{"probe": {NodeID: "probe", Status: "succeeded"}, "report": {NodeID: "report", Status: "running", Attempt: 3}},
 			CreatedAt:        now.Add(time.Second),
 		},
 	}
@@ -86,7 +86,7 @@ func TestBuildRequirementSnapshotNestsChildSOPRuns(t *testing.T) {
 		t.Fatalf("stages=%#v", stages)
 	}
 	first := stages[0]
-	if first.ChildRunID != "run-child" || len(first.Children) != 2 || first.Children[0].Status != "succeeded" || first.Children[1].Status != "running" {
+	if first.ChildRunID != "run-child" || len(first.Children) != 2 || first.Children[0].Status != "succeeded" || first.Children[1].Status != "running" || first.Children[1].Attempt != 3 {
 		t.Fatalf("running LOOP node must carry its child run stages: %#v", first)
 	}
 	if snap.Lanes[0].Status != "active" {

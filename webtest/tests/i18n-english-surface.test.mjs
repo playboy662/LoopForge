@@ -21,7 +21,7 @@ test('built-in project names and new role presets render in English before editi
     openAgentWizard();
   `);
   const options = [...app.document.querySelectorAll('#projectSwitcher option')];
-  assert.equal(options[0].textContent, 'LOOP · LoopForge demo project');
+  assert.equal(options[0].textContent, 'LOOP · 数字员工 demo project');
   assert.equal(options[1].textContent, 'QA · 交班项目');
   const grid = app.document.querySelector('#agentPresetHost');
   assert.doesNotMatch(grid.textContent, HAN);
@@ -95,18 +95,18 @@ function leftover(document) {
     if (node.nodeType === 3) {
       const parent = node.parentElement;
       if (!parent || parent.closest(skip)) return;
-      if (CJK.test(node.nodeValue || '')) left.push(node.nodeValue.trim());
+      if (CJK.test((node.nodeValue || '').replaceAll('数字员工', ''))) left.push(node.nodeValue.trim());
       return;
     }
     if (node.nodeType !== 1 || node.closest?.(skip)) return;
     for (const name of ATTRS) {
       const value = node.getAttribute(name);
-      if (value && CJK.test(value)) left.push(`${name}=${value.trim()}`);
+      if (value && CJK.test((value).replaceAll('数字员工', ''))) left.push(`${name}=${value.trim()}`);
     }
     for (const child of node.childNodes) walk(child);
   };
   walk(document.body);
-  if (CJK.test(document.title || '')) left.push(`title=${document.title}`);
+  if (CJK.test((document.title || '').replaceAll('数字员工', ''))) left.push(`title=${document.title}`);
   return left;
 }
 
@@ -519,7 +519,7 @@ test('English project cards and default LOOP options localize the built-in demo 
     return projectCardHTML(seed) + projectCardHTML(user) + projectDefaultSOPField(seed);
   })()`);
   const [demo, user] = panel.querySelectorAll('.pa-card');
-  assert.equal(demo.getAttribute('aria-label'), 'Open project LoopForge demo project');
+  assert.equal(demo.getAttribute('aria-label'), 'Open project 数字员工 demo project');
   assert.equal(user.querySelector('h3 [data-i18n-skip]').textContent, '新建项目');
   assert.equal(panel.querySelector('option:checked').textContent, 'Platform check · script & approval');
 });
@@ -755,11 +755,11 @@ test('rendered English views leave no Chinese product copy', async (t) => {
     for (const el of document.querySelectorAll('body *')) {
       if (!(el instanceof Element) || el.closest(skip)) continue;
       for (const node of el.childNodes) {
-        if (node.nodeType === 3 && HAN.test(node.nodeValue || '') && HAN.test(translate(node.nodeValue))) left.push(node.nodeValue.trim());
+        if (node.nodeType === 3 && HAN.test(node.nodeValue || '') && HAN.test((translate(node.nodeValue)).replaceAll('数字员工', ''))) left.push(node.nodeValue.trim());
       }
       for (const name of ['placeholder','title','aria-label','data-tip','data-tooltip']) {
         const value = el.getAttribute(name);
-        if (value && HAN.test(value) && HAN.test(translate(value))) left.push(name + '=' + value.trim());
+        if (value && HAN.test(value) && HAN.test((translate(value)).replaceAll('数字员工', ''))) left.push(name + '=' + value.trim());
       }
     }
     return [...new Set(left)];

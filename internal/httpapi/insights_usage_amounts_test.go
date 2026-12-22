@@ -15,7 +15,7 @@ func TestValidateInsightUsageAmounts(t *testing.T) {
 		tokenRange = "Token 数须在 0–10^12 之间"
 		inclusion  = "缓存 Token 必须包含在输入中，推理 Token 必须包含在输出中"
 		unknownSet = "未知成本必须为 null"
-		knownCost  = "已知成本须为 0–10^9 USD"
+		knownCost  = "已知成本须为 0–10^9 USD 或 CNY"
 		badStatus  = "costStatus 必须为 reported、estimated 或 unknown"
 	)
 	cases := []struct {

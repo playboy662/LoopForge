@@ -1,0 +1,32 @@
+package engine
+
+import (
+	"agentflow/internal/apperr"
+	"agentflow/internal/domain"
+	"strings"
+)
+
+func validateRejectionReason(wf domain.WorkflowDefinition, req domain.RejectRequest) error {
+	for _, node := range wf.Nodes {
+		if node.ID == req.NodeID && node.RequireRejectReason && strings.TrimSpace(req.Reason) == "" {
+			return apperr.New(apperr.Invalid, "请填写不通过原因，供开发修改")
+		}
+	}
+	return nil
+}
+
+// Attach identity to the same revision-guarded event as the gate transition.
+// Automated decisions and unauthenticated service actions have no personal history.
+func recordGateActor(r *domain.Run, wf domain.WorkflowDefinition, nodeID string, actorID int64, note string) {
+	if actorID <= 0 {
+		return
+	}
+	name := nodeID
+	for _, node := range wf.Nodes {
+		if node.ID == nodeID && node.Name != "" {
+			name = node.Name
+			break
+		}
+	}
+	r.Events[len(r.Events)-1].Decision = &domain.GateDecision{ActorID: actorID, Workflow: wf.Name, Node: name, Attempt: r.Nodes[nodeID].Attempt, Note: strings.TrimSpace(note)}
+}

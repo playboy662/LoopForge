@@ -48,7 +48,11 @@ func BuildRequirementSnapshot(issue domain.Issue, project domain.Project, runs [
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	top, nested := splitNestedRuns(runs)
+	priced := make([]domain.Run, len(runs))
+	for i, run := range runs {
+		priced[i] = AnalyticsPricedRun(run)
+	}
+	top, nested := splitNestedRuns(priced)
 	lanes := buildRequirementLanes(issue, project, top, nested, tasks, workflows, now)
 	overall := requirementOverall(issue, lanes, top, nested, now)
 	return domain.RequirementSnapshot{
@@ -109,16 +113,17 @@ func splitNestedRuns(runs []domain.Run) ([]domain.Run, map[string][]domain.Run) 
 	return top, nested
 }
 
-func nestedRunUsage(runID string, nested map[string][]domain.Run, depth int) (int64, float64) {
+func nestedRunUsage(runID string, nested map[string][]domain.Run, depth int) (int64, domain.NativeCosts) {
 	if depth > maxNestedStageDepth {
-		return 0, 0
+		return 0, domain.NativeCosts{}
 	}
 	var tokens int64
-	var cost float64
+	var cost domain.NativeCosts
 	for _, child := range nested[runID] {
 		t, c := nestedRunUsage(child.ID, nested, depth+1)
 		tokens += child.Usage.TotalTokens + t
-		cost += child.Usage.CostUSD + c
+		cost.Add(child.Usage.CostBreakdown())
+		cost.Add(c)
 	}
 	return tokens, cost
 }
@@ -169,7 +174,9 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 		acc.lane.RunCount++
 		childTokens, childCost := nestedRunUsage(run.ID, nested, 0)
 		acc.lane.Tokens += run.Usage.TotalTokens + childTokens
-		acc.lane.CostUSD += run.Usage.CostUSD + childCost
+		acc.lane.NativeCosts.Add(run.Usage.CostBreakdown())
+		acc.lane.NativeCosts.Add(childCost)
+		acc.lane.CostUSD, acc.lane.CostCNY = acc.lane.NativeCosts.USD, acc.lane.NativeCosts.CNY
 		acc.lane.ExecutionDurationMs += runExecutionDuration(run)
 		if run.Status == "failed" {
 			acc.lane.FailedRuns++
@@ -506,6 +513,7 @@ func laneNodeStages(run domain.Run, workflows map[string]domain.WorkflowDefiniti
 		}
 		if nr := run.Nodes[node.ID]; nr != nil {
 			item.Status = stageStatus(nr)
+			item.Attempt = nr.Attempt
 			if !nr.StartedAt.IsZero() && !nr.FinishedAt.IsZero() && nr.FinishedAt.After(nr.StartedAt) {
 				item.DurationMs = nr.FinishedAt.Sub(nr.StartedAt).Milliseconds()
 			} else if !nr.StartedAt.IsZero() && nr.Status == "running" && now.After(nr.StartedAt) {
@@ -525,7 +533,7 @@ func laneNodeStages(run domain.Run, workflows map[string]domain.WorkflowDefiniti
 			if nr == nil {
 				continue
 			}
-			out = append(out, withChild(domain.RequirementNodeStage{NodeID: id, Name: id, Status: stageStatus(nr)}, domain.WorkflowNode{}))
+			out = append(out, withChild(domain.RequirementNodeStage{NodeID: id, Name: id, Status: stageStatus(nr), Attempt: nr.Attempt}, domain.WorkflowNode{}))
 		}
 	}
 	return out
@@ -538,7 +546,7 @@ func requirementOverall(issue domain.Issue, lanes []domain.RequirementLane, runs
 	for _, children := range nested {
 		for _, child := range children {
 			out.Tokens += child.Usage.TotalTokens
-			out.CostUSD += child.Usage.CostUSD
+			out.NativeCosts.Add(child.Usage.CostBreakdown())
 			if usageCostKnown(child.Usage) {
 				out.CostKnown = true
 			}
@@ -548,7 +556,7 @@ func requirementOverall(issue domain.Issue, lanes []domain.RequirementLane, runs
 	for _, run := range runs {
 		out.RunCount++
 		out.Tokens += run.Usage.TotalTokens
-		out.CostUSD += run.Usage.CostUSD
+		out.NativeCosts.Add(run.Usage.CostBreakdown())
 		if usageCostKnown(run.Usage) {
 			out.CostKnown = true
 		}
@@ -564,6 +572,7 @@ func requirementOverall(issue domain.Issue, lanes []domain.RequirementLane, runs
 			last = ended
 		}
 	}
+	out.CostUSD, out.CostCNY = out.NativeCosts.USD, out.NativeCosts.CNY
 	out.FirstRunAt = first
 	out.LastRunAt = last
 	if !first.IsZero() && last.After(first) {

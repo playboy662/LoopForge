@@ -144,7 +144,7 @@ function projectCountsHTML(counts,projectId=''){
 
 function projectDisplayName(project){
   const name=project.name||project.id;
-  return project.id==='welcome'&&name==='LoopForge 体验项目'?lfT(name,'LoopForge demo project'):name;
+  return project.id==='welcome'&&name==='LoopForge 体验项目'?lfT('数字员工体验项目','数字员工 demo project'):name;
 }
 
 function projectCardHTML(p,ctx={}){
@@ -180,24 +180,10 @@ function defaultProjectAdminFilter(){
   if(isPlatformAdmin())return 'all';
   return state.currentUser?.id&&!state.currentUser?.isGuest?'mine':'all';
 }
-let projectDirectoryRefresh=null;
-async function loadProjectDirectory(force){
-  if(!state.authRequired||isPlatformAdmin()||!state.currentUser||state.currentUser.isGuest)return;
-  if(!force&&state.projectDirectoryLoadedAt&&Date.now()-state.projectDirectoryLoadedAt<30000)return;
-  state.projectDirectoryLoadedAt=Date.now();
-  const refresh={};projectDirectoryRefresh=refresh;
-  try{
-    const list=await api('/api/projects?scope=all',{silent:true})||[];
-    if(projectDirectoryRefresh!==refresh)return;
-    state.projectDirectory=Array.isArray(list)?list:[];
-  }catch{return}finally{if(projectDirectoryRefresh===refresh)projectDirectoryRefresh=null}
-  if(activeViewName()==='projects'&&!state.projectAdminDetailId)renderProjectList();
-}
 function renderProjectList(){
   const host=$('#projectAdminList');if(!host)return;
   const filter=state.projectAdminFilter||defaultProjectAdminFilter(),query=state.projectAdminQuery||'';
-  if(filter==='all')loadProjectDirectory();
-  const projects=filter==='all'&&Array.isArray(state.projectDirectory)?state.projectDirectory:(state.data.projects||[]);
+  const projects=(state.data.projects||[]).filter(p=>!p.restricted);
   const repos=state.data.repositories||[];
   const current=(state.data.projects||[]).find(project=>project.id===state.projectFilter&&!project.restricted);
   const shortcut=$('#currentProjectSettings');
@@ -213,7 +199,7 @@ function renderProjectList(){
   $$('#projectAdminFilters [data-project-filter]').forEach(b=>{const on=b.dataset.projectFilter===filter;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on))});
   const search=$('#projectAdminSearch');if(search&&document.activeElement!==search&&search.value!==query)search.value=query;
   if(!projects.length&&filter!=='mine')host.innerHTML=projectAdminEmptyHTML('repo','还没有项目','项目是需求、仓库与团队的统一边界，先创建第一个项目。','<button type="button" class="button primary" data-project-new>＋ 新建项目</button>');
-  else if(!list.length&&filter==='mine'&&!query)host.innerHTML=projectAdminEmptyHTML('repo','还没有加入任何项目','你可以新建一个项目，或切换到「全部」申请加入已有项目。','<div style="display:flex;gap:8px;justify-content:center"><button type="button" class="button primary" data-project-new>＋ 新建项目</button><button type="button" class="button ghost" data-project-browse-all>浏览全部项目</button></div>');
+  else if(!list.length&&filter==='mine'&&!query)host.innerHTML=projectAdminEmptyHTML('repo','还没有加入任何项目','你可以新建项目，或请项目负责人将你添加为成员。','<div style="display:flex;gap:8px;justify-content:center"><button type="button" class="button primary" data-project-new>＋ 新建项目</button></div>');
   else if(!list.length)host.innerHTML=projectAdminEmptyHTML('search','没有匹配的项目','换个关键词试试，或者新建一个项目。','<button type="button" class="button ghost" data-project-clear>清除筛选</button>');
   else host.innerHTML=`<div class="pa-grid">${list.map(p=>projectCardHTML(p,{repos,issues:state.issueSnapshotReady?state.data.issues:undefined,runs:state.issueSnapshotReady?state.data.runs:undefined,currentId:state.projectFilter,workflowName:projectWorkflowName})).join('')}</div>`;
   host.querySelectorAll('[data-project-open]').forEach(card=>{card.onclick=()=>openProjectAdminDetail(card.dataset.projectOpen);card.onkeydown=e=>{if(e.target===card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openProjectAdminDetail(card.dataset.projectOpen)}}});
@@ -246,7 +232,7 @@ function repoCardHTML(r,isDefault){
   </article>`;
 }
 function projectRepoListHTML(repos,defaultId){
-  if(!repos.length)return projectAdminEmptyHTML('repo','还没有绑定代码仓库','绑定后，Agent 执行 LOOP 时会自动克隆仓库并在工作分支上提交。第一个仓库会自动设为默认。',`<ol class="pa-steps"><li><span>1</span>粘贴 Git HTTP(S) 链接或 Git SSH 地址</li><li><span>2</span>确认分支</li><li><span>3</span>保存即生效</li></ol><button type="button" class="button primary" data-repo-add>＋ 添加第一个仓库</button>`);
+  if(!repos.length)return projectAdminEmptyHTML('repo','还没有绑定代码仓库','绑定后，Agent 执行 LOOP 时会自动克隆仓库并在工作分支上提交。第一个仓库会自动设为默认。',`<ol class="pa-steps"><li><span>1</span>粘贴 GitLab HTTP(S) 仓库地址</li><li><span>2</span>确认分支</li><li><span>3</span>保存即生效</li></ol><button type="button" class="button primary" data-repo-add>＋ 添加第一个仓库</button>`);
   return `<div class="pa-rgrid">${repos.map(r=>repoCardHTML(r,r.id===defaultId)).join('')}<button type="button" class="pa-rc-add" data-repo-add><i>${paIcon('plus',14)}</i><b>添加仓库</b></button></div>`;
 }
 function projectMembersPanelHTML(d,saved){
@@ -614,7 +600,7 @@ async function loadProjectJoinRequests(force){
     // list (the read is refused), so it must not reload the shell on every visit.
     const listed=new Set((state.data.projects||[]).map(p=>p.id));
     if([...approved].some(id=>!projects.has(id)&&listed.has(id)))await reloadMembershipScopedData();
-    if(approved.size){state.projectDirectoryLoadedAt=0;renderProjectSwitcher()}
+    if(approved.size)renderProjectSwitcher();
     if(projectJoinRequestsRefresh!==refresh)return;
     if(refresh.stale)return loadProjectJoinRequests(true);
     state.projectJoinRequests=requests;
@@ -624,7 +610,7 @@ async function loadProjectJoinRequests(force){
   if(state.projectAdminDetailId)syncProjectJoinBox();else renderProjectList();
 }
 async function applyProjectJoin(projectId){
-  const p=(state.projectDirectory||[]).find(x=>x.id===projectId)||(state.data.projects||[]).find(x=>x.id===projectId);if(!p)return;
+  const p=(state.data.projects||[]).find(x=>x.id===projectId);if(!p)return;
   const name=projectDisplayName(p);
   const title=lfT(`申请加入「${name}」`,`Request to join “${name}”`);
   const message=lfT('申请通过后，你将按审批人授予的角色访问该项目。','After approval, you’ll have the project access granted by the reviewer.');

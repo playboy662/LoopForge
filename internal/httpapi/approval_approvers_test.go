@@ -206,3 +206,41 @@ func TestWorkflowSaveValidatesApprovers(t *testing.T) {
 		t.Fatalf("saved role approvers = %+v", got)
 	}
 }
+
+func TestApprovalHistoryPersonalRounds(t *testing.T) {
+	f := newApproverFixture(t)
+	run := f.waitingRun(t, "history-run")
+	history := func(user domain.User) []repo.ApprovalEntry {
+		return requestJSONAuthed[[]repo.ApprovalEntry](t, f.api, user, http.MethodGet, "/api/approvals/history?actorId=1", nil, http.StatusOK)
+	}
+	if len(history(f.designated)) != 0 {
+		t.Fatal("pending gate in history")
+	}
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, "/api/runs/history-run/reject", map[string]any{"nodeId": "gate", "reason": "补充材料"}, http.StatusOK)
+	run, _ = f.store.RunState(run.ID)
+	run.Status = "waiting"
+	run.Nodes["build"].Status = "succeeded"
+	run.Nodes["gate"].Status = "waiting_approval"
+	run.Nodes["gate"].Attempt++
+	if err := f.store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, "/api/runs/history-run/approve", map[string]any{"nodeId": "gate", "context": "审核完成"}, http.StatusOK)
+	for range 2 {
+		got := history(f.designated)
+		if len(got) != 2 || got[0].Result != "gate.approved" || got[0].Note != "审核完成" || got[0].Attempt != 2 || got[1].Result != "gate.rejected" || got[1].Note != "补充材料" || got[1].Attempt != 1 {
+			t.Fatalf("history %+v", got)
+		}
+	}
+	if len(history(f.owner)) != 0 {
+		t.Fatal("owner saw another user's decisions")
+	}
+	project, _ := f.store.Project("approver-project")
+	project.Members = []domain.ProjectMember{}
+	if err := f.store.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	if len(history(f.designated)) != 0 {
+		t.Fatal("removed member still sees history")
+	}
+}

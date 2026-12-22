@@ -34,11 +34,12 @@ type ScheduleJobExecution struct {
 	DurationMs int64                     `json:"durationMs,omitempty"`
 	// Model and Usage cover this execution's generation, including retries
 	// and usage reported before failure, but not prior turns in a fixed session.
-	// Usage.CostUSD/CostStatus are the analytics estimate; CostCNY is set only
+	// CostUSD and CostCNY carry independent native amounts, set only
 	// when that estimate is known. Unreported executions and LOOP triggers have
 	// no usage.
 	Model   string      `json:"model,omitempty"`
 	Usage   *TokenUsage `json:"usage,omitempty"`
+	CostUSD *float64    `json:"costUsd,omitempty"`
 	CostCNY *float64    `json:"costCny,omitempty"`
 }
 
@@ -49,10 +50,29 @@ func (e *ScheduleJobExecution) RecordUsage(model string, usage *TokenUsage) {
 		return
 	}
 	priced := PriceScheduleExecutionUsage(model, *usage)
-	e.Model, e.Usage, e.CostCNY = strings.TrimSpace(model), &priced, nil
-	if priced.CostStatus == "estimated" || priced.CostStatus == "reported" {
-		cny := priced.CostUSD * AnalyticsUSDToCNY
-		e.CostCNY = &cny
+	e.Model, e.Usage = strings.TrimSpace(model), &priced
+	e.NormalizeCosts()
+}
+
+// NormalizeCosts projects old execution payloads without rewriting their bills.
+func (e *ScheduleJobExecution) NormalizeCosts() {
+	e.CostUSD, e.CostCNY = nil, nil
+	if e.Usage == nil {
+		return
+	}
+	u := *e.Usage
+	c := u.CostBreakdown()
+	u.NativeCosts = c
+	u.CostUSD = c.USD
+	if c.ConvertedUSD > 0 {
+		u.CostStatus = "unknown"
+	}
+	e.Usage = &u
+	if c.USD > 0 || c.Reported {
+		e.CostUSD = &c.USD
+	}
+	if c.CNY > 0 {
+		e.CostCNY = &c.CNY
 	}
 }
 
@@ -133,12 +153,14 @@ type ScheduleExecutionWindow struct {
 	// Metered counts the finished executions that recorded token usage;
 	// AvgTokens averages Tokens.Total over them, so runs that failed before
 	// reaching a model do not pull the average down. Priced counts those
-	// whose cost could be estimated; CostCNY sums their estimates.
-	Metered   int                     `json:"metered"`
-	Tokens    ScheduleExecutionTokens `json:"tokens"`
-	AvgTokens int64                   `json:"avgTokens"`
-	Priced    int                     `json:"priced"`
-	CostCNY   float64                 `json:"costCny"`
+	// whose cost could be estimated; legacy hourly totals remain separate.
+	Metered      int                     `json:"metered"`
+	Tokens       ScheduleExecutionTokens `json:"tokens"`
+	AvgTokens    int64                   `json:"avgTokens"`
+	Priced       int                     `json:"priced"`
+	CostUSD      float64                 `json:"costUsd"`
+	LegacyPriced int                     `json:"legacyPriced"`
+	CostCNY      float64                 `json:"costCny"`
 }
 
 // ScheduleExecutionTokens sums token usage. Total is the billed total; the

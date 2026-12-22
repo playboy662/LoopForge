@@ -43,8 +43,8 @@ func TestConversationReportedCostsFallbackAndCoverage(t *testing.T) {
 	}
 	for _, scope := range []string{"", "overview"} {
 		out := s.Analytics(domain.AnalyticsFilter{ProjectID: "chat-costs", Scope: scope})
-		want := .7 + .00434 + .0021
-		if math.Abs(out.Summary.TotalCostCNY-want) > 1e-10 || out.Summary.ConversationCostUnknownWorkspaces != 1 || out.Summary.CostUnknownRuns != 0 {
+		want := .1 + .00062 + .0003
+		if math.Abs(out.Summary.TotalCostUSD-want) > 1e-10 || out.Summary.ConversationCostUnknownWorkspaces != 1 || out.Summary.CostUnknownRuns != 0 {
 			t.Fatalf("scope %q: %+v", scope, out.Summary)
 		}
 		if out.ProjectUsage[0].CostKnown || out.UserUsage[0].CostKnown || out.Trend[0].ConversationCostUnknownWorkspaces != 1 || math.Abs(out.Summary.CostCoveragePct-200.0/3) > 1e-9 {

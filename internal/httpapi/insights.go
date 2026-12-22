@@ -269,14 +269,21 @@ func validateInsightUsageAmounts(u domain.InsightUsage) string {
 	if u.CacheReadTokens+u.CacheWriteTokens > u.InputTokens || u.ReasoningTokens > u.OutputTokens {
 		return "缓存 Token 必须包含在输入中，推理 Token 必须包含在输出中"
 	}
+	amount := u.CostUSD
+	if u.CostCNY != nil {
+		if amount != nil {
+			return "每条用量只能上报一种币种"
+		}
+		amount = u.CostCNY
+	}
 	switch u.CostStatus {
 	case "unknown":
-		if u.CostUSD != nil {
+		if amount != nil {
 			return "未知成本必须为 null"
 		}
 	case "reported", "estimated":
-		if u.CostUSD == nil || math.IsNaN(*u.CostUSD) || math.IsInf(*u.CostUSD, 0) || *u.CostUSD < 0 || *u.CostUSD > 1e9 {
-			return "已知成本须为 0–10^9 USD"
+		if amount == nil || math.IsNaN(*amount) || math.IsInf(*amount, 0) || *amount < 0 || *amount > 1e9 {
+			return "已知成本须为 0–10^9 USD 或 CNY"
 		}
 	default:
 		return "costStatus 必须为 reported、estimated 或 unknown"

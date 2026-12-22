@@ -16,6 +16,7 @@ html[data-theme="dark"]{--v4-canvas:var(--bg);--v4-navy:var(--panel);--v4-shadow
   --rail-surface: #fff;
   --rail-hover: #ededed;
   --rail-active: #eaeaea;
+  --rail-active-ink: #4258cc;
   --rail-ink: #18181b;
   --rail-muted: #66666f;
 }
@@ -24,6 +25,7 @@ html[data-theme="dark"] {
   --rail-surface: #0a0a0b;
   --rail-hover: #202025;
   --rail-active: #26262c;
+  --rail-active-ink: #a2b5ff;
   --rail-ink: #ededf0;
   --rail-muted: #a1a1aa;
 }
@@ -170,7 +172,7 @@ body.no-sidebar .platform-sidebar {
 /* 选中背景留在原位，只有 Harness 图标内部播放动效。 */
 .platform-rail .rail-btn.active {
   background: var(--rail-active) !important;
-  color: var(--rail-ink) !important;
+  color: var(--rail-active-ink) !important;
   box-shadow: none !important;
 }
 .platform-rail .rail-btn.active svg {

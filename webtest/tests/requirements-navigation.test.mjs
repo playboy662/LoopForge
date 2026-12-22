@@ -265,7 +265,7 @@ test('the selected workflow previews declared artifacts and asks the server abou
   await settle();
   assert.match(preview.textContent, /Implement/);
   assert.match(preview.textContent, /Delivery notes/);
-  assert.match(preview.textContent, /当前缺少执行器配置/);
+  assert.match(app.document.querySelector('#reqReadiness').textContent, /当前缺少执行器配置/);
   assert.deepEqual(app.router.calls.find(call => call.path === '/api/runs/preflight').body,
     { workflowId: 'flow-1', projectId: 'project-1', repositoryId: 'repo-1' });
   assert.equal(app.router.calls.some(call => call.method === 'POST' && call.path === '/api/runs'), false);
@@ -387,4 +387,71 @@ test('the first-delivery guide only counts a default LOOP the new requirement wi
   app.evaluate("state.data.workflows=state.data.workflows.map(w=>({...w,status:'archived'}));renderIssues()");
   assert.equal(loop().className, 'is-todo');
   assert.match(loop().textContent, /还没有可运行的 LOOP/);
+});
+
+test('personal overview uses the destination filters, designated gates and current project access', async t => {
+  const app=await loadApp({hash:'/issues'});
+  t.after(app.close);
+  const counts=()=>JSON.parse(app.evaluate('JSON.stringify(homeOverviewCounts(approvalItems().length))'));
+  app.evaluate(`
+    state.currentUser={id:7};state.authRequired=true;state.projectFilter='a';
+    state.data.projects=[{id:'a',ownerId:9,members:[{userId:7,role:'member'}]},{id:'b',ownerId:7}];
+    state.data.issues=['running','failed','other','cancelled','different'].map(id=>({
+      id,projectId:id==='different'?'b':'a',assigneeUserId:id==='other'||id==='failed'?9:7,
+      sopBindings:id==='failed'?[{assigneeUserId:7}]:[],status:'in_progress',workflowId:'flow-1'
+    }));
+    state.data.tasks=[];
+    state.data.runs=[
+      ...['running','failed','cancelled'].map(id=>({id,status:id,executionContext:{projectId:'a',issueId:id}})),
+      ...[7,9].map(user=>({id:'gate'+user,status:'waiting',executionContext:{projectId:'a',responsibleUserId:9},
+        nodes:{step:{status:'waiting_approval'}},workflowSnapshot:{nodes:[{id:'step',type:'approval',approvers:{userIds:[user]}}]}}))
+    ];
+    state.issueSnapshotReady=true;state.issueSnapshotError='';
+    state.issueAssigneeFilter='mine';state.issueStatusFilter='';state.sourceFilter='';state.issueQuery='';
+    updateApprovalBadge();
+  `);
+  assert.deepEqual(counts(),{mine:3,running:1,failed:1,pending:1});
+  for (const key of ['mine','failed','running']) {
+    assert.equal(app.evaluate(`state.issueRunFilter='${key==='mine'?'':key}';filteredIssues().length`),counts()[key]);
+  }
+  assert.equal(app.document.querySelector('#approvalNavBadge').textContent,'1');
+  app.evaluate("state.data.projects[0].members[0].role='viewer';updateApprovalBadge()");
+  assert.equal(counts().pending,0);
+  assert.equal(app.document.querySelector('#approvalNavBadge').hidden,true);
+  app.evaluate("state.projectFilter='b'");
+  assert.deepEqual(counts(),{mine:1,running:0,failed:0,pending:0});
+  app.evaluate("state.data.projects.pop()");
+  assert.equal(counts(),null);
+  app.evaluate("state.projectFilter='a';state.issueSnapshotError='offline'");
+  assert.equal(counts(),null);
+});
+
+test('composer checks selected repositories before expanding details and never dispatches on create only', async t=>{
+  const shell=sampleBootstrap();
+  shell.repositories.push({...shell.repositories[0],id:'repo-2',name:'atlas-api'});
+  const app=await loadApp({hash:'/issues',routes:[
+    {path:'/api/bootstrap',body:shell},
+    {path:'/api/runs/preflight',method:'POST',body:{workflowId:'flow-1',blocker:'Missing executor',executors:[{configured:false}]}}
+  ]});
+  t.after(app.close);
+  const $=s=>app.document.querySelector(s);
+  $('#newIssue').click();
+  await settle();
+  assert.equal($('#reqAdvanced').open,false);
+  assert.equal($('#reqWorkflowPreview').open,false);
+  assert.match($('#reqReadiness').textContent,/Missing executor/);
+  assert.match($('#reqReadiness a').href,/settings\/executors/);
+  assert.deepEqual(app.router.calls.filter(c=>c.path==='/api/runs/preflight').map(c=>c.body.repositoryId),['repo-1','repo-2']);
+  $('[data-req-delivery="none"]').click();
+  assert.equal($('#reqReadiness').hidden,true);
+  assert.equal(app.router.calls.some(c=>c.method==='POST'&&c.path==='/api/runs'),false);
+});
+
+test('analytics only rebrands the original welcome label', async t=>{
+  const app=await loadApp();
+  t.after(app.close);
+  app.evaluate("state.data.projects=[{id:'welcome',name:'LoopForge 体验项目'},{id:'real',name:'LoopForge 体验项目'}]");
+  assert.equal(app.evaluate("obsProjectName('welcome')"),'数字员工体验项目');
+  assert.equal(app.evaluate("obsProjectName('real')"),'LoopForge 体验项目');
+  assert.equal(app.evaluate("state.data.projects[0].name='Atlas';obsProjectName('welcome')"),'Atlas');
 });

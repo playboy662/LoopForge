@@ -1126,6 +1126,7 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 		}
 		// 需求维度的 Token/成本累计其全部关联执行，包含失败与返工。
 		acc.item.Tokens += run.Usage.TotalTokens
+		acc.item.NativeCosts.Add(run.Usage.CostBreakdown())
 		acc.item.CostUSD += run.Usage.CostUSD
 		acc.costKnown = acc.costKnown && usageCostKnown(run.Usage)
 		// A child LOOP run lies inside its parent's LOOP node: its usage, phases

@@ -84,6 +84,7 @@ func addBusinessDomainProjectUsage(g *domain.BusinessDomainUsage, u domain.Analy
 	g.Success += u.Success
 	g.Failed += u.Failed
 	g.Tokens += u.Tokens
+	g.NativeCosts.Add(u.NativeCosts)
 	g.CostUSD += u.CostUSD
 	g.CostCNY += u.CostCNY
 	g.UniqueIssues += u.UniqueIssues

@@ -245,6 +245,10 @@ func (h *runnersHandlers) runners(c *gin.Context) {
 	if mine {
 		projectID = ""
 	}
+	if !h.requireProjectReader(c, projectID) {
+		return
+	}
+	allowed, restricted := h.visibleProjectIDSet(c.Request)
 	list := h.repo.RunnersForUser(user.ID, projectID)
 	var loads map[string]domain.RunnerLoad
 	if mine || projectID != "" {
@@ -261,6 +265,15 @@ func (h *runnersHandlers) runners(c *gin.Context) {
 	}
 	for i := range list {
 		list[i].Runner = runnerViewForUser(list[i].Runner, user.ID)
+		if restricted {
+			var visible []string
+			for _, id := range list[i].SharedProjectIDs {
+				if allowed[id] {
+					visible = append(visible, id)
+				}
+			}
+			list[i].SharedProjectIDs = visible
+		}
 		if load, ok := loads[list[i].ID]; ok {
 			list[i].Load = &load
 		}

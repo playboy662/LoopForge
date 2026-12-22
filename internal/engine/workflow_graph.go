@@ -220,7 +220,7 @@ func validateWithStore(st *repo.Store, wf domain.WorkflowDefinition) error {
 // workflowID guards sop nodes against referencing their own workflow.
 func validateNode(workflowID string, n domain.WorkflowNode) error {
 	switch n.Type {
-	case "agent", "approval":
+	case "agent", "approval", domain.WorkflowNodeDefectIssue:
 	case "sop":
 		if strings.TrimSpace(n.SOPWorkflowID) == "" {
 			return fmt.Errorf("node %s sopWorkflowId is required", n.ID)

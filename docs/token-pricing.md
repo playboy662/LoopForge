@@ -1,16 +1,16 @@
-# Token 成本统计（人民币）
+# Token 成本统计（按原币）
 
-业务领域、研发效能和项目统计使用同一套只读计费投影：**有效上报费用优先，未上报时才按公开标准价估算**。原始 Run、节点和外部工作流上报金额不被覆盖，不需要数据库迁移；LOOP 历史节点按保留的上报事实使用新口径展示。旧对话工作区只有已累计的金额时，不能凭汇总恢复丢失的原始上报费用。
+业务领域、研发效能和项目统计使用同一套只读计费投影：**有效上报费用优先，未上报时才按公开标准价估算**。原始 Run、节点和外部工作流上报金额不被覆盖，定时任务小时统计由 AutoMigrate 补充原币列；LOOP 历史节点按保留的上报事实使用新口径展示。旧对话工作区只有已累计的金额时，不能凭汇总恢复丢失的原始上报费用。
 
 ## 计费规则
 
-- `costStatus=reported` 且金额是有限、非负值时，保留上报金额，包括明确上报的 **0 美元**；不因公开价较高而覆盖。此时无需模型价目表或 Token 分项。美元按 **1 USD = 7 CNY** 换算。
+- `costStatus=reported` 且金额是有限、非负值时，保留上报金额，包括明确上报的 **0 美元**；不因公开价较高而覆盖。此时无需模型价目表或 Token 分项。外部工作流也可明确上报人民币。
 - CodeBuddy 的兼容字段 `total_cost_usd: 0` 不能作为真实免费凭据：本机核查的官方发布包 `@tencent-ai/codebuddy-code@2.132.0` 将它硬编码为 0，积分在独立字段中上报。CodeBuddy 的占位美元 0 归一化为未上报费用，按下条规则回退；非零有效美元上报则保留。其他来源明确上报的 0 仍按 0 统计。
-- 没有有效上报费用时，才按已核实的公开标准 Token 价格估算。优先使用人民币单价；只有美元单价的模型按 **1 USD = 7 CNY** 换算。缺少上报的 Hy / Hunyuan 系列（含 `hy3-ioa`、`hy4std`、`hy4-preview-ioa`）采用平台免费价。
+- 没有有效上报费用时，才按已核实的公开标准 Token 价格估算。按价目表币种计价。缺少上报的 Hy / Hunyuan 系列（含 `hy3-ioa`、`hy4std`、`hy4-preview-ioa`）采用平台免费价。
 - 输入、输出、缓存读取和缓存创建分别计费；推理 Token 已包含在输出中，不再额外收费。Anthropic 原生（Claude Code）输入不含缓存分项；Codex/OpenAI、CodeBuddy 及外部上报的输入包含缓存，计算普通输入时先扣除缓存分项。CodeBuddy stream-json 的 `input_tokens` 是整个提示词（等于 `codebuddy.ai/contextUsed`，`modelUsage.inputTokens` 为其减去 `cache_read_input_tokens`）；未带 CLI 前缀的助手模型在 CodeBuddy 上运行，按同一口径计价。包含缓存的用量只上报缓存、未上报输入时，只按缓存分项计价；输入小于缓存分项则视为数据矛盾，费用记为未知。
 - 没有上报费用且缺少模型、公开价或 Token 分项时，不能推算完整费用；保留可识别部分的金额并显示覆盖率，不把未知显示成免费。
-- 一个 Run 包含多个模型时，分别计价后求和；统计页总额、趋势、项目、责任人、LOOP、模型和需求明细使用同一个投影。零用量的脚本节点不产生 Token 费用。
-- 小额费用在求和前不取整。新字段 `costCny` / `totalCostCny` / `costReportedCny` 的单位是人民币；兼容字段 `costUsd` 等表示该统计金额按 7 折算的美元等值，不能再当成原始账单金额。
+- 一个 Run 包含多个模型时，分别计价后按币种汇总；统计页总额、趋势、项目、责任人、LOOP、模型和需求明细使用同一个投影。零用量的脚本节点不产生 Token 费用。
+- 小额费用在求和前不取整。新字段 `costCny` / `totalCostCny` / `costReportedCny` 的单位是人民币；兼容字段 `costUsd` 等只统计美元。`nativeCosts` 分列 USD 和 CNY。历史折算数单列为 `convertedUsd`，定时任务旧小时汇总按 `legacyPriced` 标明条数，不反算原币。
 
 ### CodeBuddy 的会话累计与本轮用量
 
@@ -34,13 +34,13 @@ Claude Code 的 `usage` 是本轮 Token，`total_cost_usd` 则包含续接会话
 
 | 模型 | 公开价格来源 | 采用币种 |
 | --- | --- | --- |
-| OpenAI GPT-6 / GPT-5.6 / Codex | [OpenAI API Pricing](https://developers.openai.com/api/docs/pricing)，[GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra)，[GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | USD × 7 |
-| GPT-5.5 / GPT-5.4 / GPT-5.3 Codex / GPT-5.2 | [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5)，[GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4)，[API Pricing](https://developers.openai.com/api/docs/pricing)，[GPT-5.2](https://developers.openai.com/api/docs/models/gpt-5.2) | USD × 7 |
-| Claude | [Anthropic Pricing](https://platform.claude.com/docs/en/about-claude/pricing) | USD × 7 |
+| OpenAI GPT-6 / GPT-5.6 / Codex | [OpenAI API Pricing](https://developers.openai.com/api/docs/pricing)，[GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra)，[GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | USD |
+| GPT-5.5 / GPT-5.4 / GPT-5.3 Codex / GPT-5.2 | [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5)，[GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4)，[API Pricing](https://developers.openai.com/api/docs/pricing)，[GPT-5.2](https://developers.openai.com/api/docs/models/gpt-5.2) | USD |
+| Claude | [Anthropic Pricing](https://platform.claude.com/docs/en/about-claude/pricing) | USD |
 | DeepSeek Flash / V4 Pro | [DeepSeek 中文价格表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) | CNY |
 | GLM 5.3 / Flash / FlashX / 5.2 | [智谱官方价格页](https://bigmodel.cn/pricing)，该页需 JavaScript；已核对输入、输出、缓存命中人民币价格 | CNY |
 | GLM 5V Turbo / Kimi（含 K3.1 Pro）/ MiniMax / MiMo | [腾讯云 TokenHub 国内在线推理价格表](https://cloud.tencent.com/document/product/1823/130055)（广州，2026-11-04 版），[MiniMax 价格表](https://platform.minimax.cn/docs/pricing/overview)，[小米 MiMo-V2.6-Pro](https://mimo.mi.com/models/zh-CN/mimo-v2.6-pro) | CNY |
 | 千问 | [阿里云百炼华北2标准价格](https://help.aliyun.com/zh/model-studio/model-pricing) | CNY |
-| Gemini 文本模型 | [Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) | USD × 7 |
+| Gemini 文本模型 | [Gemini API Pricing](https://ai.google.dev/gemini-api/docs/pricing) | USD |
 
 未上报费用时的回退校验例（输入、输出各 100 万 Token，不含缓存）：GLM-5.3-Flash 为 **3.6 元**；Claude Opus 4.6 为 **210 元**。Hy 系列缺少上报时按免费价；任何模型明确上报费用时均优先保留上报金额。

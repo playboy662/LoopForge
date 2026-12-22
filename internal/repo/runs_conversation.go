@@ -113,7 +113,7 @@ func (r *RunsRepo) updateConversationWorkspaceRun(runID string, mutate func(row 
 // requirement is never cleared.
 func keepConversationRunFields(run *domain.Run, current runRow) {
 	var stored domain.TokenUsage
-	if len(current.UsageJSON) > 0 && json.Unmarshal(current.UsageJSON, &stored) == nil && (stored.TotalTokens > run.Usage.TotalTokens || stored.InputTokens > run.Usage.InputTokens || stored.OutputTokens > run.Usage.OutputTokens || stored.CacheReadTokens > run.Usage.CacheReadTokens || stored.CacheWriteTokens > run.Usage.CacheWriteTokens || stored.ReasoningTokens > run.Usage.ReasoningTokens || stored.CostUSD > run.Usage.CostUSD) {
+	if len(current.UsageJSON) > 0 && json.Unmarshal(current.UsageJSON, &stored) == nil && (stored.TotalTokens > run.Usage.TotalTokens || stored.InputTokens > run.Usage.InputTokens || stored.OutputTokens > run.Usage.OutputTokens || stored.CacheReadTokens > run.Usage.CacheReadTokens || stored.CacheWriteTokens > run.Usage.CacheWriteTokens || stored.ReasoningTokens > run.Usage.ReasoningTokens || stored.NativeCosts.CNY > run.Usage.NativeCosts.CNY || stored.NativeCosts.USD > run.Usage.NativeCosts.USD || stored.CostUSD > run.Usage.CostUSD) {
 		run.Usage = stored
 	}
 	if strings.TrimSpace(run.ExecutionContext.IssueID) != "" {
@@ -140,18 +140,16 @@ func (r *RunsRepo) AddConversationRunUsage(runID, model string, usage domain.Tok
 			_ = json.Unmarshal(row.UsageJSON, &total)
 		}
 		first := total.TotalTokens == 0 && total.InputTokens == 0 && total.OutputTokens == 0 && total.CacheReadTokens == 0 && total.CacheWriteTokens == 0 && total.ReasoningTokens == 0 && total.CostUSD == 0
-		if first {
-			total.CostPricingVersion = usage.CostPricingVersion
-		} else if total.CostPricingVersion != usage.CostPricingVersion {
-			total.CostPricingVersion = ""
-		}
 		total.InputTokens += usage.InputTokens
 		total.OutputTokens += usage.OutputTokens
 		total.CacheReadTokens += usage.CacheReadTokens
 		total.CacheWriteTokens += usage.CacheWriteTokens
 		total.ReasoningTokens += usage.ReasoningTokens
 		total.TotalTokens += usage.TotalTokens
-		total.CostUSD += usage.CostUSD
+		total.NativeCosts = total.CostBreakdown()
+		total.NativeCosts.Add(usage.CostBreakdown())
+		total.CostUSD = total.NativeCosts.USD
+		total.CostPricingVersion = domain.AnalyticsPricingVersion
 		// The total is only as known as its least known turn.
 		switch {
 		case first || usage.CostStatus == "unknown" || total.CostStatus == "":

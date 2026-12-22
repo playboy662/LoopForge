@@ -4,17 +4,23 @@ import (
 	"agentflow/internal/domain"
 )
 
-// Reprice a copy for analytics; raw adapter amounts and persisted Run/Node rows
+// AnalyticsPricedRun prices a copy for analytics; raw adapter amounts and persisted Run/Node rows
 // remain intact. Missing model/token splits make fallback estimates incomplete.
-func analyticsPricedRun(run domain.Run) domain.Run {
+func AnalyticsPricedRun(run domain.Run) domain.Run {
 	if run.IsWorkspace() {
 		// Conversation workspaces have no nodes; AddConversationRunUsage
 		// prices each turn with its model when it is recorded.
+		run.Usage.NativeCosts = run.Usage.CostBreakdown()
+		run.Usage.CostUSD = run.Usage.NativeCosts.USD
+		if run.Usage.NativeCosts.ConvertedUSD > 0 {
+			run.Usage.CostStatus = "unknown"
+		}
 		return run
 	}
 	nodes := make(map[string]*domain.NodeRun, len(run.Nodes))
 	var input, output, read, write, total int64
-	var cost float64
+
+	var native domain.NativeCosts
 	known, reported := true, true
 	for id, original := range run.Nodes {
 		if original == nil {
@@ -32,7 +38,7 @@ func analyticsPricedRun(run domain.Run) domain.Run {
 		read += node.Usage.CacheReadTokens
 		write += node.Usage.CacheWriteTokens
 		total += node.Usage.TotalTokens
-		cost += node.Usage.CostUSD
+		native.Add(node.Usage.CostBreakdown())
 		known = known && usageCostKnown(node.Usage)
 		reported = reported && node.Usage.CostStatus == "reported"
 	}
@@ -40,7 +46,7 @@ func analyticsPricedRun(run domain.Run) domain.Run {
 	if len(nodes) == 0 {
 		// A run-level bill remains usable without per-node attribution.
 		// Missing attribution prevents estimation, not recognition of a bill.
-		if priced := domain.AnalyticsPricedUsage("", u, false); priced.CostStatus == "reported" {
+		if priced := domain.AnalyticsPricedUsage("", u, false); priced.CostStatus == "reported" || u.CostPricingVersion != "" {
 			run.Nodes, run.Usage = nodes, priced
 			return run
 		}
@@ -52,7 +58,8 @@ func analyticsPricedRun(run domain.Run) domain.Run {
 		known = false
 	}
 	run.Nodes = nodes
-	run.Usage.CostUSD, run.Usage.CostStatus = cost, "unknown"
+	run.Usage.NativeCosts = native
+	run.Usage.CostUSD, run.Usage.CostStatus = native.USD, "unknown"
 	run.Usage.CostPricingVersion = domain.AnalyticsPricingVersion
 	if known {
 		run.Usage.CostStatus = "estimated"
@@ -65,45 +72,82 @@ func analyticsPricedRun(run domain.Run) domain.Run {
 
 func analyticsInsightPricedUsage(u domain.InsightUsage) domain.TokenUsage {
 	usage := domain.TokenUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.InputTokens + u.OutputTokens, CacheReadTokens: u.CacheReadTokens, CacheWriteTokens: u.CacheWriteTokens, ReasoningTokens: u.ReasoningTokens, CostStatus: u.CostStatus}
+	if u.CostCNY != nil {
+		usage.NativeCosts = domain.NativeCosts{CNY: *u.CostCNY, ReportedCNY: u.CostStatus == "reported", Estimated: u.CostStatus == "estimated"}
+		usage.CostPricingVersion = domain.AnalyticsPricingVersion
+		return usage
+	}
 	if u.CostUSD != nil {
 		usage.CostUSD = *u.CostUSD
+		if u.CostStatus == "estimated" {
+			usage.NativeCosts = domain.NativeCosts{USD: *u.CostUSD, Estimated: true}
+			usage.CostPricingVersion = domain.AnalyticsPricingVersion
+		}
 	}
 	return domain.AnalyticsPricedUsage(u.Model, usage, true)
 }
 
-// The legacy USD fields remain USD equivalents; CNY is the reporting currency.
-func applyAnalyticsCNY(out *domain.AnalyticsSnapshot) {
-	fx := domain.AnalyticsUSDToCNY
-	out.Summary.CostCurrency, out.Summary.USDToCNY, out.Summary.CostPricingVersion = "CNY", fx, domain.AnalyticsPricingVersion
-	out.Summary.TotalCostCNY = out.Summary.TotalCostUSD * fx
-	out.Summary.CostReportedCNY = out.Summary.CostReportedUSD * fx
-	out.Summary.ConversationCostCNY = out.Summary.ConversationCostUSD * fx
-	out.Delivery.TotalCostCNY = out.Delivery.TotalCostUSD * fx
-	for i := range out.Trend {
-		out.Trend[i].CostCNY = out.Trend[i].CostUSD * fx
-		out.Trend[i].ConversationCostCNY = out.Trend[i].ConversationCostUSD * fx
+// Keep the legacy scalar fields currency-specific, including in partial views.
+func finalizeNativeCosts(out *domain.AnalyticsSnapshot) {
+	s := &out.Summary
+	s.CostPricingVersion = domain.AnalyticsPricingVersion
+	switch {
+	case (s.NativeCosts.CNY > 0 || s.NativeCosts.ReportedCNY) && (s.NativeCosts.USD > 0 || s.NativeCosts.Reported):
+		s.CostCurrency = "mixed"
+	case s.NativeCosts.CNY > 0 || s.NativeCosts.ReportedCNY:
+		s.CostCurrency = "CNY"
+	case s.NativeCosts.USD > 0 || s.NativeCosts.Reported:
+		s.CostCurrency = "USD"
+	default:
+		s.CostCurrency = "unknown"
 	}
-	for i := range out.WeekHour {
-		out.WeekHour[i].CostCNY = out.WeekHour[i].CostUSD * fx
+	s.TotalCostUSD, s.TotalCostCNY = s.NativeCosts.USD, s.NativeCosts.CNY
+	s.ConversationCostUSD, s.ConversationCostCNY = s.ConversationNativeCosts.USD, s.ConversationNativeCosts.CNY
+	s.CostReportedCNY = s.TotalCostCNY
+	for i := range out.Trend {
+		p := &out.Trend[i]
+		p.CostCNY = p.NativeCosts.CNY
+		p.ConversationCostCNY = p.ConversationNativeCosts.CNY
 	}
 	for _, list := range [][]domain.AnalyticsBreakdown{out.Workflows, out.Agents, out.Executors, out.Models, out.Nodes, out.IssueSources, out.Categories} {
 		for i := range list {
-			list[i].CostCNY = list[i].CostUSD * fx
+			b := &list[i]
+			b.CostCNY = b.NativeCosts.CNY
+			if s.TotalCostUSD > 0 {
+				b.CostSharePctUSD = b.CostUSD * 100 / s.TotalCostUSD
+			}
+			if s.TotalCostCNY > 0 {
+				b.CostSharePctCNY = b.CostCNY * 100 / s.TotalCostCNY
+			}
+			if s.CostCurrency == "mixed" {
+				b.CostSharePct = 0
+			} else if s.CostCurrency == "CNY" {
+				b.CostSharePct = b.CostSharePctCNY
+			}
 		}
 	}
+	for i := range out.WeekHour {
+		row := &out.WeekHour[i]
+		row.CostCNY = row.NativeCosts.CNY
+	}
 	for i := range out.Deliveries {
-		out.Deliveries[i].CostCNY = out.Deliveries[i].CostUSD * fx
+		row := &out.Deliveries[i]
+		row.CostCNY = row.NativeCosts.CNY
 	}
 	for i := range out.WorkflowVersions {
-		out.WorkflowVersions[i].CostCNY = out.WorkflowVersions[i].CostUSD * fx
+		row := &out.WorkflowVersions[i]
+		row.CostCNY = row.NativeCosts.CNY
 	}
 	for i := range out.UserUsage {
-		out.UserUsage[i].CostCNY = out.UserUsage[i].CostUSD * fx
+		row := &out.UserUsage[i]
+		row.CostCNY = row.NativeCosts.CNY
 	}
 	for i := range out.ProjectUsage {
-		out.ProjectUsage[i].CostCNY = out.ProjectUsage[i].CostUSD * fx
+		row := &out.ProjectUsage[i]
+		row.CostCNY = row.NativeCosts.CNY
 	}
 	for i := range out.RunTraces {
-		out.RunTraces[i].CostCNY = out.RunTraces[i].CostUSD * fx
+		row := &out.RunTraces[i]
+		row.CostCNY = row.NativeCosts.CNY
 	}
 }

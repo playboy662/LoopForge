@@ -9,13 +9,13 @@ func TestScheduleUsagePricesRoutedModels(t *testing.T) {
 	for _, tc := range []struct {
 		model                string
 		input, output, cache int64
-		wantCNY              float64
+		wantCNY, wantUSD     float64
 	}{
-		{model: "codex:gpt-5.5", input: 100000, output: 10000, cache: 40000, wantCNY: 4.34},
-		{model: " CODEX:gpt-5.5 ", input: 100000, output: 10000, cache: 40000, wantCNY: 4.34},
-		{model: "gpt-5.5", input: 100000, output: 10000, cache: 40000, wantCNY: 4.34},
-		{model: "claude-code:claude-sonnet-4-6", input: 100000, output: 10000, cache: 40000, wantCNY: 3.234},
-		{model: "claude-code:gpt-5.5", input: 100000, output: 10000, cache: 40000, wantCNY: 5.74},
+		{model: "codex:gpt-5.5", input: 100000, output: 10000, cache: 40000, wantUSD: .62},
+		{model: " CODEX:gpt-5.5 ", input: 100000, output: 10000, cache: 40000, wantUSD: .62},
+		{model: "gpt-5.5", input: 100000, output: 10000, cache: 40000, wantUSD: .62},
+		{model: "claude-code:claude-sonnet-4-6", input: 100000, output: 10000, cache: 40000, wantUSD: .462},
+		{model: "claude-code:gpt-5.5", input: 100000, output: 10000, cache: 40000, wantUSD: .82},
 		// CodeBuddy input_tokens is the whole prompt, cache reads included
 		// (real CodeBuddy 2.x result for deepseek-v4.1-flash: 597 uncached).
 		{model: "deepseek-v4.1-flash", input: 77653, output: 246, cache: 77056, wantCNY: .00624424},
@@ -26,7 +26,7 @@ func TestScheduleUsagePricesRoutedModels(t *testing.T) {
 			u := TokenUsage{InputTokens: tc.input, OutputTokens: tc.output, CacheReadTokens: tc.cache, TotalTokens: tc.input + tc.output}
 			e := ScheduleJobExecution{}
 			e.RecordUsage(tc.model, &u)
-			if e.Usage == nil || e.Usage.CostStatus != "estimated" || e.CostCNY == nil || math.Abs(*e.CostCNY-tc.wantCNY) > 1e-9 {
+			if e.Usage == nil || e.Usage.CostStatus != "estimated" || math.Abs(e.Usage.NativeCosts.CNY-tc.wantCNY) > 1e-9 || math.Abs(e.Usage.CostUSD-tc.wantUSD) > 1e-9 {
 				t.Fatalf("usage=%+v cost=%v want=%f", e.Usage, e.CostCNY, tc.wantCNY)
 			}
 			if u.CostStatus != "" || u.CostUSD != 0 {
@@ -58,7 +58,7 @@ func TestScheduleUsagePrefersReportedAmount(t *testing.T) {
 		u := TokenUsage{InputTokens: 100000, OutputTokens: 10000, CostUSD: amount, CostStatus: "reported"}
 		e := ScheduleJobExecution{}
 		e.RecordUsage("unrecognized-model", &u)
-		if e.CostCNY == nil || math.Abs(*e.CostCNY-amount*AnalyticsUSDToCNY) > 1e-10 || e.Usage.CostStatus != "reported" {
+		if e.CostCNY != nil || e.CostUSD == nil || math.Abs(*e.CostUSD-amount) > 1e-10 || e.Usage.CostStatus != "reported" {
 			t.Fatalf("explicit report must survive without a model tariff: %+v", e)
 		}
 	}

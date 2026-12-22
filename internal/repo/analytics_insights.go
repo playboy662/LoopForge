@@ -40,6 +40,7 @@ func (r *AnalyticsRepo) analyticsInsightRuns(filter domain.AnalyticsFilter) ([]d
 			run.Usage.CacheReadTokens += u.CacheReadTokens
 			run.Usage.CacheWriteTokens += u.CacheWriteTokens
 			run.Usage.ReasoningTokens += u.ReasoningTokens
+			run.Usage.NativeCosts.Add(priced.CostBreakdown())
 			run.Usage.CostUSD += priced.CostUSD
 			if priced.CostStatus == "unknown" {
 				run.Usage.CostStatus = "unknown"

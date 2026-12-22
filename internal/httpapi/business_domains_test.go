@@ -215,7 +215,10 @@ func TestBusinessDomainsPermissionsAndCurrentAttribution(t *testing.T) {
 		t.Helper()
 		return requestJSONAuthed[domain.BusinessDomainReport](t, h, user, http.MethodGet, "/api/business-domain-report?businessDomainId="+id+"&from=2025-01-01T00:00:00Z&to=2025-12-31T23:59:59Z", nil, 200)
 	}
-	got := report(viewer, a.ID)
+	if hidden := report(viewer, a.ID); hidden.Summary.TotalRuns != 0 || len(hidden.Projects) != 0 {
+		t.Fatal("domain role granted project visibility")
+	}
+	got := report(admin, a.ID)
 	if got.Summary.TotalRuns != 3 || got.Summary.TotalTokens != 60 || got.Summary.UniqueIssues != 3 || got.Summary.SuccessRate < 66 || got.Summary.SuccessRate > 67 {
 		t.Fatalf("bad unified aggregates: %+v", got)
 	}
@@ -240,10 +243,10 @@ func TestBusinessDomainsPermissionsAndCurrentAttribution(t *testing.T) {
 	if p.BusinessDomainID != b.ID {
 		t.Fatalf("stale save reset domain: %+v", p)
 	}
-	if got := report(viewer, a.ID); got.Summary.TotalRuns != 1 || got.Summary.TotalTokens != 30 {
+	if got := report(admin, a.ID); got.Summary.TotalRuns != 1 || got.Summary.TotalTokens != 30 {
 		t.Fatalf("old domain kept history: %+v", got)
 	}
-	if got := report(manager, b.ID); got.Summary.TotalRuns != 2 || got.Summary.TotalTokens != 30 {
+	if got := report(admin, b.ID); got.Summary.TotalRuns != 2 || got.Summary.TotalTokens != 30 {
 		t.Fatalf("new domain missed history/legacy fallback: %+v", got)
 	}
 	if got := report(admin, "all"); got.Summary.TotalRuns != 3 || got.Summary.TotalTokens != 60 {
@@ -263,7 +266,7 @@ func TestBusinessDomainsPermissionsAndCurrentAttribution(t *testing.T) {
 	b.Active = false
 	requestJSONAuthed[domain.BusinessDomain](t, h, admin, http.MethodPut, "/api/business-domains", b, 200)
 	assign(admin, "business-p2", a.ID, b.ID, 400)
-	if got := report(manager, b.ID); got.Summary.TotalRuns != 2 {
+	if got := report(admin, b.ID); got.Summary.TotalRuns != 2 {
 		t.Fatal("disabled business lost its existing data")
 	}
 	requestJSONAuthed[map[string]any](t, h, admin, http.MethodGet, "/api/business-domain-report?from=2025-12-01T00:00:00Z&to=2025-01-01T00:00:00Z", nil, 400)

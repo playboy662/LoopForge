@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -152,6 +153,10 @@ func (e *Engine) Pause(runID string) error {
 }
 
 func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+	return e.ApproveBy(0, runID, nodeID, humanContext, expected...)
+}
+
+func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -216,6 +221,7 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
 	approvedMsg := lang.Text("人工门禁已通过", "Human approval passed")
 	e.event(&r, nodeID, "gate.approved", approvedMsg)
+	recordGateActor(&r, wf, nodeID, actorID, humanContext)
 	appendControlTelemetry(&r, nodeID, "gate.approved", approvedMsg)
 	if routeDecision != nil {
 		e.event(&r, nodeID, "route.decided", fmt.Sprintf(lang.Text("人工批准路由：%v", "Approved route: %v"), routeDecision.Values))
@@ -324,6 +330,10 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 }
 
 func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
+	return e.RejectBy(0, runID, req, expected...)
+}
+
+func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -347,6 +357,15 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 		return err
 	}
 	wf := workflowForRun(e.repo, r)
+	if actorID > 0 {
+		n := r.Nodes[req.NodeID]
+		if n == nil || n.Status != "waiting_approval" || (!r.AcceptsApproval() && !stalePauseAtGate(r, n)) {
+			return fmt.Errorf("node is not waiting for approval")
+		}
+	}
+	if err := validateRejectionReason(wf, req); err != nil {
+		return err
+	}
 	target := req.TargetID
 	if target == "" {
 		for _, n := range wf.Nodes {
@@ -411,10 +430,11 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 		}
 	}
 	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, req.Reason))
+	recordGateActor(&r, wf, req.NodeID, actorID, composeHumanFeedback(req.Reason, req.Context))
 	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, req.Reason))
 	r.Status = "running"
 	e.cancelLiveChildRuns(stale)
-	if err := e.persistControlDecision(runID, r, len(expected) > 0); err != nil {
+	if err := e.persistControlDecision(runID, r, actorID > 0 || len(expected) > 0); err != nil {
 		return err
 	}
 	e.cancelNodeExecutions(runID, interrupted)
@@ -956,7 +976,7 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	// graph while preserving completed nodes could activate the wrong branch.
 	for _, nr := range r.Nodes {
 		if nr != nil && nr.RouteDecision != nil {
-			return fmt.Errorf("cannot refresh SOP after a routing decision; start a new run")
+			return e.refreshUnexecutedScripts(r, latest)
 		}
 	}
 	// An Agent can be waiting for approval after it has submitted a route value
@@ -1048,6 +1068,61 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 		return err
 	}
 	e.publish(runID)
+	return nil
+}
+
+// A routing decision freezes the graph and completed definitions, not a broken
+// downstream script forever. Only script bodies and pending approval retention
+// can change here; contracts, execution scope and selected branches stay frozen.
+func (e *Engine) refreshUnexecutedScripts(run domain.Run, latest domain.WorkflowDefinition) error {
+	if !reflect.DeepEqual(run.WorkflowSnapshot.Edges, latest.Edges) || len(run.WorkflowSnapshot.Nodes) != len(latest.Nodes) {
+		return fmt.Errorf("cannot refresh SOP after a routing decision: graph changed; start a new run")
+	}
+	byID := make(map[string]domain.WorkflowNode, len(latest.Nodes))
+	for _, node := range latest.Nodes {
+		byID[node.ID] = node
+	}
+	updated := append([]domain.WorkflowNode(nil), run.WorkflowSnapshot.Nodes...)
+	changed := false
+	for i, old := range updated {
+		node, exists := byID[old.ID]
+		if !exists || node.Type != old.Type {
+			return fmt.Errorf("cannot refresh SOP after a routing decision: node %s changed", old.ID)
+		}
+		state := run.Nodes[old.ID]
+		if state == nil || state.Status != "pending" && state.Status != "failed" && state.Status != "cancelled" || state.RouteDecision != nil {
+			continue
+		}
+		comparison := node
+		comparison.MaxAttempts = old.MaxAttempts
+		if isScriptNode(old) {
+			comparison.Script, comparison.Command = old.Script, old.Command
+			comparison.RunOnWorkspaceRebuild = old.RunOnWorkspaceRebuild
+		}
+		if old.Type == "approval" {
+			comparison.RetainEnvironment = old.RetainEnvironment
+		}
+		if !reflect.DeepEqual(old, comparison) {
+			return fmt.Errorf("cannot refresh SOP after a routing decision: node %s changes its frozen contract or binding", old.ID)
+		}
+		if isScriptNode(old) {
+			updated[i].Script, updated[i].Command = node.Script, node.Command
+			updated[i].RunOnWorkspaceRebuild = node.RunOnWorkspaceRebuild
+		}
+		if old.Type == "approval" {
+			updated[i].RetainEnvironment = node.RetainEnvironment
+		}
+		changed = changed || !reflect.DeepEqual(old, updated[i])
+	}
+	if !changed {
+		return nil
+	}
+	run.WorkflowSnapshot.Nodes = updated
+	e.event(&run, "", "run.workflow_refreshed", "已同步未完成脚本及验收环境保留设置；已选分支、完成结果和其他配置保持冻结")
+	if err := e.repo.PutRunAtRevision(run, run.Revision); err != nil {
+		return err
+	}
+	e.publish(run.ID)
 	return nil
 }
 

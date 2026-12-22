@@ -7,17 +7,13 @@ import {signInUnconfigured, appReady, switchProject, chat, openHome, openExecuto
 // Do not record the authentication request or settings form in trace artifacts.
 test.use({trace:'off',screenshot:'off'});
 
-function loopStarter(frame){
-  return frame.locator('[data-starter="sop"]').or(frame.locator('.home-starter').filter({hasText:'选用 LOOP 与角色'}));
-}
-
 for(const variant of [
   {name:'desktop',width:1600,height:1000,lang:'zh',theme:'light'},
   {name:'laptop',width:1280,height:720,lang:'zh',theme:'light'},
   {name:'mobile-English-dark',width:390,height:844,lang:'en',theme:'dark'},
   {name:'small-mobile',width:320,height:700,lang:'zh',theme:'light'},
 ]){
-  test(`home explains the missing key, offers starters and keeps the composer reachable: ${variant.name}`,async({page},info)=>{
+  test(`home explains the missing key, omits starter cards and keeps the composer reachable: ${variant.name}`,async({page},info)=>{
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.setViewportSize({width:variant.width,height:variant.height});
     await page.addInitScript(({lang,theme})=>{
@@ -40,10 +36,9 @@ for(const variant of [
     for(const control of await frame.locator('.composer-toolbar > :not(input):not(.toolbar-spacer)').all())await expect.poll(()=>fitsFrame(control)).toBe(true);
     // A first conversation is personal until a project is picked.
     await expect(frame.locator('.project-picker')).toHaveClass(/is-unset/);
-    const starters=frame.locator('.home-starter');
-    // The pinned release that first-run installs still has the one-click demo starter.
-    await expect.poll(()=>starters.count()).toBeGreaterThanOrEqual(3);
-    for(let i=0;i<await starters.count();i++){await starters.nth(i).scrollIntoViewIfNeeded();await expect(starters.nth(i)).toBeInViewport()}
+    await expect(frame.locator('.home-welcome')).toBeVisible();
+    await expect(frame.locator('.home-starters, .home-starter-grid, .home-starter, [data-starter]')).toHaveCount(0);
+    await expect(frame.locator('.empty-conversation > .composer-region:last-child')).toBeVisible();
     expect(await frame.locator('html').evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.screenshot({path:info.outputPath(`home-${variant.name}.png`)});
@@ -56,34 +51,20 @@ for(const variant of [
   });
 }
 
-test('home starters prepare a question or open quick access without calling a model',async({page})=>{
+test('the project picker still opens quick access without changing the draft or calling a model',async({page})=>{
   let generations=0;
   page.on('request',r=>{if(r.method()==='POST'&&new URL(r.url()).pathname==='/api/assistant/generations')generations++});
   await signInUnconfigured(page);
   const input=await openHome(page);
   const frame=chat(page);
-  const starter=loopStarter(frame);
-  await expect(starter).toBeVisible();
-  const requiresProject=await starter.getAttribute('data-starter')==='sop';
-  if(requiresProject){
-    const project=frame.locator('.project-picker');
-    await expect(project).toHaveClass(/is-unset/);
-    await starter.click();
-    await expect(project).toHaveAttribute('aria-expanded','true');
-    await expect(input).toHaveValue('');
-    await frame.getByRole('listbox',{name:'项目'}).getByRole('option',{name:/LoopForge 体验项目/}).click();
-    await expect(project).not.toHaveClass(/is-unset/);
-  }
-  await starter.click();
-  await expect(input).toHaveValue(/LOOP|交付流程/);
-  await expect(input).toBeFocused();
-  await expect(frame.locator('.home-starter-guidance')).toHaveCount(0);
-  await input.fill('');
-  await frame.locator('.home-starter').filter({hasText:'快速接入'}).click();
+  await input.fill('Pending draft');
+  await frame.locator('.project-picker').click();
+  await frame.getByText('新建或接入项目',{exact:true}).click();
   const wizard=frame.getByRole('dialog',{name:'快速接入'});
   await expect(wizard).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(wizard).toBeHidden();
+  await expect(input).toHaveValue('Pending draft');
   expect(generations).toBe(0);
 });
 
@@ -113,7 +94,7 @@ test('sending without a model key is refused before any request, with a way to c
   await page.keyboard.press('Escape');
 });
 
-test('the home composer asks a real model with one click',async({page})=>{
+test('the home composer sends a typed question to a real model',async({page})=>{
   test.skip(process.env.AGENTFLOW_E2E_MODEL!=='1','Requires a configured model key and AGENTFLOW_E2E_MODEL=1');
   test.setTimeout(300_000);
   const {password}=await import('./helpers.mjs');
@@ -127,8 +108,7 @@ test('the home composer asks a real model with one click',async({page})=>{
   const frame=chat(page);
   const sessionId=()=>new URL(page.frames().find(f=>f.url().includes('/chatbot/'))?.url()||'http://x/').searchParams.get('session')||'';
   try{
-    await loopStarter(frame).click();
-    await input.press('End');await input.pressSequentially('只介绍，不要创建或修改任何数据。');
+    await input.fill('请介绍如何为项目选择交付流程（LOOP），不要创建或修改任何数据。');
     await frame.locator('.send-button').click();
     await expect(frame.locator('.message.user').last()).toContainText(/LOOP|交付流程/);
     const reply=frame.locator('.message.assistant').last();

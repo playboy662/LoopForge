@@ -67,8 +67,10 @@ func (codexProvider) Prepare(in providerInvocation) (CommandSpec, error) {
 		Provider:           "codex",
 		CredentialBindings: []CredentialBinding{BindCodex, BindGit, BindMCP},
 		PrivateHome:        true,
-		environment:        in.Compiled.codexMCPHeaderEnv,
-		credentialEnvKeys:  slices.Sorted(maps.Keys(in.Compiled.codexMCPHeaderEnv)),
+		environment: mergeEnvironmentMaps(in.Compiled.codexMCPHeaderEnv, map[string]string{
+			"AGENTFLOW_RUN_ID": in.Options.RunID, "AGENTFLOW_NODE_ID": in.Options.NodeID,
+		}),
+		credentialEnvKeys: slices.Sorted(maps.Keys(in.Compiled.codexMCPHeaderEnv)),
 	}
 	if in.Driver == "seatbelt" && in.SOP {
 		return prepareCodexSOP(command, in.Options.ResumeSessionID)
@@ -181,7 +183,7 @@ func codexHasReasoningEffort(argv []string) bool {
 }
 
 // withCodexToolEnvironment lets tool shells inherit only explicitly bound
-// credentials and Git's command-scoped relay. Values stay in the process
+// credentials, public invocation identity and Git's command-scoped relay. Values stay in the process
 // environment, never in argv or persisted Codex configuration.
 func withCodexToolEnvironment(command CommandSpec, projectEnv map[string]string) CommandSpec {
 	if slices.Contains(command.CredentialBindings, BindGit) {
@@ -190,6 +192,16 @@ func withCodexToolEnvironment(command CommandSpec, projectEnv map[string]string)
 	if command.Provider != "codex" || command.NetworkIsolated || len(command.Argv) < 2 {
 		return command
 	}
+	bindings := maps.Clone(projectEnv)
+	for _, name := range []string{"AGENTFLOW_RUN_ID", "AGENTFLOW_NODE_ID"} {
+		if command.environment[name] != "" {
+			if bindings == nil {
+				bindings = make(map[string]string)
+			}
+			bindings[name] = ""
+		}
+	}
+	projectEnv = bindings
 	relay := command.environment[SessionGatewayEnv] != "" || command.environment["GIT_SSH_COMMAND"] != ""
 	if relay {
 		bindings := make(map[string]string, len(projectEnv)+20)
@@ -251,6 +263,11 @@ func WithCodexShellCredentials(command CommandSpec) CommandSpec {
 		return command
 	}
 	names := slices.Collect(maps.Keys(command.projectCredentialEnv))
+	for _, name := range []string{"AGENTFLOW_RUN_ID", "AGENTFLOW_NODE_ID"} {
+		if command.environment[name] != "" {
+			names = append(names, name)
+		}
+	}
 	if slices.Contains(command.CredentialBindings, BindGit) {
 		names = append(names, codexGitShellNames(command.environment)...)
 	}

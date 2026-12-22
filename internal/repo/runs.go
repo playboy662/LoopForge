@@ -1246,7 +1246,7 @@ func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error
 	var cur struct {
 		logs      int64
 		telemetry int64
-		events    int64
+		Events    int64
 	}
 	if current.ID != "" {
 		if err := tx.Raw(`SELECT
@@ -1294,15 +1294,18 @@ func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error
 		}
 	}
 	// Events: append-only by index.
-	if int64(len(run.Events)) > cur.events {
-		for i := cur.events; i < int64(len(run.Events)); i++ {
+	if int64(len(run.Events)) > cur.Events {
+		for i := cur.Events; i < int64(len(run.Events)); i++ {
 			ev := run.Events[i]
 			if err := r.notifications.enqueueRunNotifications(tx, run, ev, i); err != nil {
 				return err
 			}
 			if err := upsert(tx, "run_events", map[string]any{
 				"run_id": run.ID, "seq": i, "event_id": ev.ID, "node_id": ev.NodeID,
-				"type": ev.Type, "message": ev.Message, "payload": mustJSON(ev), "ts": timePtr(ev.Timestamp),
+				"type": ev.Type, "message": ev.Message, "payload": mustJSON(struct {
+					domain.RunEvent
+					Decision *domain.GateDecision `json:"decision,omitempty"`
+				}{ev, ev.Decision}), "ts": timePtr(ev.Timestamp),
 			}); err != nil {
 				return err
 			}
@@ -1621,6 +1624,11 @@ func (r *RunsRepo) WorkflowMetrics() []domain.WorkflowMetrics {
 }
 
 func (r *RunsRepo) WorkflowMetricsFor(projectID string) []domain.WorkflowMetrics {
+	return r.WorkflowMetricsFiltered(domain.AnalyticsFilter{ProjectID: projectID})
+}
+
+// WorkflowMetricsFiltered scopes runs before aggregating shared workflow counters.
+func (r *RunsRepo) WorkflowMetricsFiltered(filter domain.AnalyticsFilter) []domain.WorkflowMetrics {
 	metrics := map[string]*domain.WorkflowMetrics{}
 	nodeDurations := map[string]map[string]int64{}
 	workflowDefs := map[string]domain.WorkflowDefinition{}
@@ -1629,7 +1637,7 @@ func (r *RunsRepo) WorkflowMetricsFor(projectID string) []domain.WorkflowMetrics
 		metrics[workflow.ID] = &domain.WorkflowMetrics{WorkflowID: workflow.ID}
 		nodeDurations[workflow.ID] = map[string]int64{}
 	}
-	runs, _ := r.RunSummariesFor(domain.AnalyticsFilter{ProjectID: projectID}, "")
+	runs, _ := r.RunSummariesFor(filter, "")
 	sort.Slice(runs, func(i, j int) bool { return runs[i].CreatedAt.After(runs[j].CreatedAt) })
 	durations := map[string]int64{}
 	terminal := map[string]int{}
@@ -2364,4 +2372,60 @@ func (r *RunsRepo) putGuardedRun(v domain.Run, guard runWriteGuard) error {
 	v.UpdatedAt = time.Now().UTC()
 	v.Revision++
 	return r.writeRun(v, guard)
+}
+
+// ApprovalHistory reads only attributable events. Check current membership, not
+// the membership or designated approvers at the time of the decision.
+func (r *RunsRepo) ApprovalHistory(actorID int64, allowed map[string]bool, restricted bool) ([]ApprovalEntry, error) {
+	out := []ApprovalEntry{}
+	if actorID <= 0 {
+		return out, nil
+	}
+	var rows []struct {
+		Payload                                      []byte
+		ProjectID, IssueProject, IssueTitle, IssueID string
+		OwnerID                                      int64
+	}
+	project, issue, owner := r.sqlExecutionContextJSONText("projectId"), r.sqlExecutionContextJSONText("issueId"), r.sqlExecutionContextJSONText("responsibleUserId")
+	actor := "json_extract(e.payload, '$.decision.actorId')"
+	if r.isMySQL() {
+		actor = "JSON_EXTRACT(e.payload, '$.decision.actorId')"
+	}
+	err := r.DB.Table("run_events AS e").Select("e.payload, "+project+" AS project_id, "+issue+" AS issue_id, "+owner+" AS owner_id, i.project_id AS issue_project, i.title AS issue_title").
+		Joins("JOIN runs AS r ON r.id=e.run_id").Joins("LEFT JOIN issues AS i ON i.id="+issue).
+		Where("e.type IN ? AND "+actor+" = ?", []string{"gate.approved", "gate.rejected"}, actorID).
+		Order("e.ts DESC, e.run_id, e.seq DESC").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		projectID := row.ProjectID
+		if projectID == "" {
+			projectID = row.IssueProject
+		}
+		if restricted && ((projectID == "" && row.OwnerID != actorID) || (projectID != "" && !allowed[projectID]) || (row.IssueProject != "" && !allowed[row.IssueProject])) {
+			continue
+		}
+		var ev struct {
+			domain.RunEvent
+			Decision *domain.GateDecision `json:"decision"`
+		}
+		if err := json.Unmarshal(row.Payload, &ev); err != nil {
+			return nil, err
+		}
+		if ev.Decision == nil || ev.Decision.ActorID != actorID {
+			continue
+		}
+		out = append(out, ApprovalEntry{RunID: ev.RunID, IssueID: row.IssueID, IssueTitle: row.IssueTitle, Result: ev.Type, Timestamp: ev.Timestamp, GateDecision: *ev.Decision})
+	}
+	return out, nil
+}
+
+type ApprovalEntry struct {
+	domain.GateDecision
+	RunID      string    `json:"runId"`
+	IssueID    string    `json:"issueId,omitempty"`
+	IssueTitle string    `json:"issueTitle,omitempty"`
+	Result     string    `json:"result"`
+	Timestamp  time.Time `json:"timestamp"`
 }

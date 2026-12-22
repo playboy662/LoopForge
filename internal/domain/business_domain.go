@@ -31,6 +31,7 @@ type BusinessDomainProjectUsage struct {
 	DeliveryMetrics  BusinessDeliveryMetrics `json:"deliveryMetrics"`
 }
 type BusinessDomainUsage struct {
+	NativeCosts     NativeCosts             `json:"nativeCosts,omitzero"`
 	ID              string                  `json:"id"`
 	Name            string                  `json:"name"`
 	Active          bool                    `json:"active"`

@@ -20,18 +20,6 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 	r := c.Request
 	if r.Method == http.MethodGet {
 		all := h.repo.Projects()
-		if strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all") {
-			out := make([]domain.Project, 0, len(all))
-			for _, p := range all {
-				if h.projectReadAllowed(r, p) {
-					out = append(out, domain.PublicProject(p))
-				} else {
-					out = append(out, domain.PublicProjectSummary(p))
-				}
-			}
-			c.JSON(200, out)
-			return
-		}
 		c.JSON(200, domain.PublicProjects(h.filterVisibleProjects(r, all)))
 		return
 	}
@@ -62,6 +50,9 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 		}
 		if exists {
 			v.BusinessDomainID = existing.BusinessDomainID
+		}
+		if exists && !body.CreateOnly && !h.requireProjectReader(c, v.ID) {
+			return
 		}
 		if exists && existing.ArchivedAt != nil && !body.CreateOnly {
 			c.JSON(http.StatusConflict, gin.H{"error": "项目「" + existing.Name + "」已删除，标识 " + existing.ID + " 仍被占用；请换一个标识，或先恢复该项目"})

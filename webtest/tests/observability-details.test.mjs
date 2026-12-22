@@ -213,14 +213,14 @@ test('conversation workspaces and costs appear once in the compact overview and 
   const label = (mrs, delivered) => app.evaluate(`obsDirectDeliveryText(${JSON.stringify({ directDelivery: true, delivered, mrs })})`);
   const url = 'https://git.example.com/team/app/-/merge_requests/';
   assert.equal(label([], false), '对话改代码中');
-  assert.equal(label([{ project: 'team/app', iid: 1, url: url + 1, state: 'opened' }], false), '对话 · PR 待合入');
-  assert.equal(label([{ project: 'team/app', iid: 2, url: url + 2, state: 'closed' }], false), '对话 · PR 已关闭');
-  assert.equal(label([{ project: 'team/app', iid: 3, url: url + 3, state: 'merged' }], false), '对话 · PR 已合入');
-  assert.equal(label([{ project: 'team/app', iid: 4, url: url + 4, state: 'closed' }, { project: 'team/app', iid: 5, url: url + 5, state: 'opened' }], false), '对话 · PR 待合入');
+  assert.equal(label([{ project: 'team/app', iid: 1, url: url + 1, state: 'opened' }], false), '对话 · MR 待合入');
+  assert.equal(label([{ project: 'team/app', iid: 2, url: url + 2, state: 'closed' }], false), '对话 · MR 已关闭');
+  assert.equal(label([{ project: 'team/app', iid: 3, url: url + 3, state: 'merged' }], false), '对话 · MR 已合入');
+  assert.equal(label([{ project: 'team/app', iid: 4, url: url + 4, state: 'closed' }, { project: 'team/app', iid: 5, url: url + 5, state: 'opened' }], false), '对话 · MR 待合入');
   assert.equal(label([{ project: 'team/app', iid: 6, url: url + 6, state: 'merged' }], true), '对话直接交付');
   // The funnel counts conversation work as executed once it has a PR.
   const stages = JSON.parse(app.evaluate(`JSON.stringify(obsDeliveryStages())`));
-  assert.deepEqual(stages.slice(0, 2).map(s => [s.name, s.value]), [['有执行的单', 2], ['LOOP 成功 / 对话已提 PR', 2]]);
+  assert.deepEqual(stages.slice(0, 2).map(s => [s.name, s.value]), [['有执行的单', 2], ['LOOP 成功 / 对话已提 MR', 2]]);
   assert.equal(app.evaluate(`state.analytics.deliveries.filter(it=>obsDeliveryMatches(it,'done')).length`), 2);
   assert.equal(app.evaluate(`obsOwnerRows()[0].delivered`), 1);
   const report = app.evaluate(`buildObsReportHTML()`);

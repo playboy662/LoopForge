@@ -2,13 +2,16 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
+	"agentflow/internal/repo"
 )
 
 // newBranchRemote builds a bare remote whose master branch has one commit and
@@ -33,6 +36,58 @@ func newBranchRemote(t *testing.T) string {
 	mustGit(t, source, "commit", "--allow-empty", "-qm", "next base")
 	mustGit(t, "", "clone", "--bare", source, remote)
 	return remote
+}
+
+func TestRequirementNumberWorkBranch(t *testing.T) {
+	ctx := context.Background()
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	project := domain.Project{ID: "wms-test", Key: "WMST", Name: "WMS Test", OwnerID: 1}
+	if err := store.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	issue := domain.Issue{ID: "requirement-8", ProjectID: project.ID, Number: 8, Kind: "requirement", Source: "local", Title: "Dictionary"}
+	if err := store.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
+	var repositories []domain.RepositoryContext
+	for _, id := range []string{"backend", "frontend"} {
+		remote := newBranchRemote(t)
+		if err := store.PutRepository(domain.Repository{
+			ID: id, Name: id, ProjectID: project.ID, DefaultBranch: "master", CloneURL: remote,
+			WorkBranchNaming: &domain.WorkBranchNaming{Mode: domain.WorkBranchNamingIssueKey, Prefix: "feature/"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		repositories = append(repositories, domain.RepositoryContext{RepositoryID: id, CloneURL: remote, BaseBranch: "master"})
+	}
+	engine := &Engine{repo: store}
+	ec := domain.TelemetryContext{IssueID: issue.ID, ProjectID: project.ID}
+	now := time.Now()
+	if err := engine.assignSOPWorkBranches(ctx, ec, repositories, "", now, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, repository := range repositories {
+		if repository.WorkBranch != "feature/WMST-8" || !repository.CreateNewWorkBranch {
+			t.Fatalf("%s: expected a new feature/WMST-8 branch, got %+v", repository.RepositoryID, repository)
+		}
+	}
+	backend := repositories[0]
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	if err := prepareRepository(ctx, workspace, backend); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, workspace, "push", "origin", "feature/WMST-8")
+	if err := prepareRepository(ctx, workspace, backend); err != nil {
+		t.Fatalf("retry should keep the branch in the same checkout: %v", err)
+	}
+	backend.WorkBranch, backend.CreateNewWorkBranch = "", false
+	if err := engine.assignSOPWorkBranches(ctx, ec, []domain.RepositoryContext{backend}, "", now, nil); !errors.Is(err, gitwork.ErrWorkBranchExists) {
+		t.Fatalf("a fresh dispatch must reject an occupied remote branch: %v", err)
+	}
 }
 
 func TestPrepareRepositoryCreatesCallerNamedBranchOnly(t *testing.T) {

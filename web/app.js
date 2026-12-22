@@ -98,6 +98,7 @@ async function api(path, options={}) {
     const res = await fetch(path, request);
     const body = await res.json().catch(()=>({}));
     if (!res.ok) {
+      if(res.status===403 && path!=='/api/projects')void checkProjectAccess();
       const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';
       if(body.code==='repository_required'&&body.error)toastActions.set(body.error,{label:lfT('绑定仓库','Add repository'),run:()=>typeof openRepositoryModal==='function'&&openRepositoryModal()});
       throw err;
@@ -110,6 +111,42 @@ async function api(path, options={}) {
     }
   }
 }
+// A revoked project can remain in drawers, the chat iframe and cached counts.
+// Discard the old document on revocation so late responses cannot repopulate it.
+let checkingProjectAccess=false;
+async function checkProjectAccess(){
+  const previous=state.data?.projects;
+  if(checkingProjectAccess||!state.authRequired||!previous?.length||document.hidden)return;
+  checkingProjectAccess=true;
+  try{
+    const projects=await api('/api/projects',{silent:true,cache:'no-store'});
+    if(!Array.isArray(projects))return;
+    const visible=new Set(projects.map(p=>p.id));
+    if(previous.some(p=>!visible.has(p.id))){
+      rememberActiveProject('');
+      document.body.replaceChildren();
+      location.replace(location.pathname);
+      return;
+    }
+    // Roles can change without the project disappearing from the list.
+    const uid=Number(state.currentUser?.id);
+    const role=p=>Number(p?.ownerId)===uid?'owner':p?.members?.find(m=>Number(m.userId)===uid)?.role;
+    if(previous!==state.data.projects)return;
+    for(const project of previous){
+      const fresh=projects.find(p=>p.id===project.id);
+      if(fresh&&role(project)!==role(fresh)){
+        project.ownerId=fresh.ownerId;
+        project.members=fresh.members;
+        updateApprovalBadge();
+        if(activeViewName()==='approvals')renderApprovals(true);
+      }
+    }
+    refreshHomeOverview();
+  }catch{}finally{checkingProjectAccess=false}
+}
+window.addEventListener('focus',checkProjectAccess);
+document.addEventListener('visibilitychange',checkProjectAccess);
+window.setInterval(checkProjectAccess,30000);
 const toastActions=new Map();
 // opts.data: the message already quotes user data (a step or LOOP name) in the
 // current language, so English mode must not re-translate pieces of it.
@@ -1189,7 +1226,7 @@ async function boot(){
   else if(view==='settings'&&routePart(1)==='executors')gotoCredential('executors');
   else switchView(view);
   settleBootLoader();
-  if(!['approvals','issues','runs','sops'].includes(state.currentView))preloadApprovalBadge();
+  if(!state.homeOverview&&!['approvals','issues','runs','sops'].includes(state.currentView))preloadApprovalBadge();
   restoreRequirementComposer();
 }
 const BOOT_LOADER_CHAT_TIMEOUT_MS=8000;
@@ -1478,7 +1515,6 @@ function bind(){
   $('#revisionClose2')&&($('#revisionClose2').onclick=closeRevisionHistory);
   $('#revisionRestore')&&($('#revisionRestore').onclick=restoreSelectedRevision);
   $('#newIssue').onclick=openRequirementWizard;
-  $('#importGitHubIssues').onclick=syncNow;
   $('#importTAPDIssue')&&($('#importTAPDIssue').onclick=openImportTAPDModal);
   $$('.import-tapd-close').forEach(b=>b.onclick=()=>$('#importTAPDModal').classList.remove('open'));
   $('#importTAPDForm')&&($('#importTAPDForm').onsubmit=importTAPDStory);
@@ -1501,7 +1537,7 @@ function bind(){
   $$('#reqTitle, #chatInput').forEach(input=>input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();createIssueFromChat(undefined,'chat')}
   }));
-  $('#reqWorkflow')&&($('#reqWorkflow').onchange=()=>{renderReqWorkflowPreview();renderReqFooter();persistRequirementComposer()});
+  $('#reqWorkflow')&&($('#reqWorkflow').onchange=()=>{renderReqWorkflowPreview();renderReqReadiness();renderReqFooter();persistRequirementComposer()});
   $('#reqWorkflowPreview')?.addEventListener('toggle',renderReqWorkflowPreview);
   $('#reqBaseBranch')?.addEventListener('input',onReqBaseBranchInput);
   $('#reqTitle').addEventListener('input',onReqTitleInput);
@@ -1555,8 +1591,6 @@ function bind(){
   bindScheduleModelPicker();
   $('#pushToGongfeng').onclick=()=>pushIssue('gongfeng');
   $('#pushToTAPD').onclick=()=>pushIssue('tapd');
-  $('#openSyncModal').onclick=()=>{$('#syncModal').classList.add('open');refreshSyncStatus()};
-  bindIssueHeadingMenu();
   enhanceIssueFilters();
   $$('.sync-close').forEach(b=>b.onclick=()=>$('#syncModal').classList.remove('open'));
   $$('.schedule-close').forEach(b=>b.onclick=closeScheduleJobModal);
@@ -1899,7 +1933,13 @@ function mountNativeChat(){
         postNativeChatSearch(frame);
         finishBootLoader();
       }
+      if(message.type==='agentflow-overview-request'&&typeof message.projectId==='string'){
+        state.homeOverview={id:message.requestId,projectId:message.projectId};
+        refreshHomeOverview();
+      }
+      if(message.type==='agentflow-overview-open')openHomeOverview(message);
       if(message.type==='agentflow-chat-layout'){
+        if(message.layout!=='home')state.homeOverview=null;
         const view=$('#collaborationView');
         if(view)view.dataset.chatLayout=message.layout==='home'?'home':'conversation';
       }
@@ -1948,7 +1988,11 @@ function mountNativeChat(){
           if(message.credential==='executors'&&message.returnToQuickAccess===true&&activeViewName()==='collaboration'&&location.hash!==QUICK_ACCESS_EXECUTOR_SETTINGS){
             history.pushState({quickAccessExecutorReturn:true},'',QUICK_ACCESS_EXECUTOR_SETTINGS);
           }
-          gotoCredential(message.credential,message.sshRemote);
+          if(message.credential==='gitHttpCredentials'&&message.returnToQuickAccess===true&&activeViewName()==='collaboration'){
+            openGitHTTPCredentials({quickAccess:true,onClose:()=>{
+              if(activeViewName()==='collaboration')frame.contentWindow?.postMessage({type:'agentflow-chat-resume-quick-access'},location.origin);
+            }});
+          }else gotoCredential(message.credential,message.sshRemote);
         }
         else if(message.view==='sandboxes'&&message.action==='create')createConversationSandbox(message.projectId).catch(error=>toast(error.message));
         else if(message.view==='runs'&&/^run-[\w-]+$/.test(message.runId||''))location.hash='#/runs/'+encodeURIComponent(message.runId);
@@ -2346,6 +2390,7 @@ async function selectProject(projectId){
   closeScheduleJobModal();
   if(state.projectFilter!==projectId&&state.drawerOpen)closeIssueDrawer();
   state.projectFilter=projectId;state.selectedIssue=null;
+  updateApprovalBadge();
   if(followProjectDetail){
     const tab=state.projectAdminTab;
     resetProjectAdminDetail();
@@ -2511,7 +2556,10 @@ function switchView(name){
   document.body.classList.toggle('no-sidebar', noSidebarViews.includes(name));
   document.body.classList.toggle('chat-next-active', name==='collaboration');
   if(name==='collaboration'||isPureManagement)mountNativeChat();
-  if(name==='collaboration')postNativeChatSearch($('#chatNextFrame'));
+  if(name==='collaboration'){
+    postNativeChatSearch($('#chatNextFrame'));
+    refreshHomeOverview();
+  }
   else pendingNativeChatSearch=false;
   showDirectRunButton(name==='flow');
   closeIssueDrawer();

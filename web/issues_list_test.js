@@ -99,4 +99,73 @@ assert.strictEqual(ctx.issueKeyColumnWidth([{ key: 'AF-1036' }]), '96px');
 assert.strictEqual(ctx.issueKeyColumnWidth([{ key: '1010000000100012345' }]), '120px');
 assert.strictEqual(ctx.issueKeyColumnWidth([{ key: '10100000001000123456789012' }]), '120px');
 
-console.log('issues list markup ok');
+vm.runInContext(slice('function latestIssueTask(', 'function latestIssueRun('), ctx);
+vm.runInContext(slice('async function dispatchIssue()', 'function defaultSOPForIssue('), ctx);
+vm.runInContext(slice('function issueWorkflowOptions(', 'function openIssue('), ctx);
+
+ctx.state = {data: {projects: [{id: 'p', workflowId: 'main'}]}};
+ctx.defaultSOPForIssue = () => 'project-repair';
+ctx.workflowDisplayName = workflow => workflow.name;
+ctx.issueWithoutSOP = () => false;
+ctx.lfT = zh => zh;
+ctx.runnableWorkflowOptions = () => [
+  {id: 'main', name: '主流程'}, {id: 'qa', name: '独立测试'},
+  {id: 'project-repair', name: '项目修复'}, {id: 'issue-fix-production', name: '通用缺陷修复'},
+  {id: 'old-review', name: '旧审核', tags: ['审核']},
+];
+const workflowOptions = ctx.issueWorkflowOptions({projectId: 'p', kind: 'issue', workflowId: 'qa'});
+for (const id of ['main', 'qa', 'project-repair', 'issue-fix-production']) {
+  assert.match(workflowOptions, new RegExp(`<option value="${id}" data-search="${id}" data-i18n-skip>`));
+}
+assert.match(workflowOptions, /<option value="old-review" data-search="old-review 审核" data-search-only="true" data-i18n-skip>旧审核<\/option>/);
+
+async function testDispatchUsesSelectedWorkflow() {
+  const issue = {id: 'issue-1', workflowId: 'repair', latestTaskId: 'qa-task'};
+  const qa = {id: 'qa-task', issueId: issue.id, workflowId: 'qa', status: 'failed', createdAt: '2026-01-02T00:00:00Z'};
+  const repair = {id: 'repair-task', issueId: issue.id, workflowId: 'repair', status: 'completed', createdAt: '2026-01-01T00:00:00Z'};
+  const button = {};
+  const requests = [];
+  const confirmations = [];
+  Object.assign(ctx, {
+    lfT: zh => zh,
+    $: selector => selector === '#dispatchIssue' ? button : {elements: {id: {value: ''}}, classList: {remove() {}}},
+    issueFromForm: () => ({...issue}),
+    issueEditAttachmentsState: {issueId: ''},
+    issueAttachmentUploadFailures: () => 0,
+    settleIssueAttachmentUploads: async () => true,
+    issueAttachmentUploadState: () => ({pending: new Set(), failed: 0}),
+    issueExecutionBlocked: () => '',
+    issueWithoutSOP: () => false,
+    clarificationNeedsConfirm: () => false,
+    setTimeout() {},
+    persistIssue: async draft => draft,
+    sopSandboxPendingText: () => '',
+    confirmIssueDispatch: async (issue, options) => {confirmations.push(options); return true},
+    api: async (url, init) => {
+      requests.push({url, body: JSON.parse(init.body)});
+      return {id: 'new-task'};
+    },
+    renderIssues() {}, openIssueDetail: async () => {}, toast() {},
+    refreshIssues: async () => {}, refreshRuns: async () => {},
+  });
+
+  for (const [history, rerun] of [
+    [[qa], false],
+    [[qa, repair], true],
+    [[{...qa, workflowId: undefined}], true],
+  ]) {
+    ctx.state = {data: {issues: [{...issue}], tasks: [...history]}};
+    requests.length = 0;
+    confirmations.length = 0;
+    await ctx.dispatchIssue();
+    assert.equal(confirmations.length, 1);
+    assert.equal(confirmations[0].rerun, rerun);
+    assert.equal(confirmations[0].workflowId, 'repair');
+    assert.deepEqual(requests, [{url: '/api/issues/issue-1/dispatch', body: {rerun, workflowId: 'repair'}}]);
+  }
+}
+
+testDispatchUsesSelectedWorkflow().then(() => console.log('issues list and dispatch ok')).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -57,7 +57,7 @@ func TestAnalyticsGroupedDashboardHonorsPersonalAndProjectScope(t *testing.T) {
 		runs, sessions, spaces int
 		cost                   float64
 	}{
-		{"7", 1, 1, 1, 7.7}, {"8", 1, 2, 1, 15.4}, {"", 2, 2, 2, 23.1},
+		{"7", 1, 1, 1, 1.1}, {"8", 1, 2, 1, 2.2}, {"", 2, 2, 2, 3.3},
 	} {
 		got := s.Analytics(domain.AnalyticsFilter{ProjectID: "scope", UserID: tc.user, Scope: "overview", IncludeDashboard: true, TimeZone: "Asia/Shanghai"})
 		if len(got.DataErrors) > 0 || got.Dashboard == nil {
@@ -66,8 +66,8 @@ func TestAnalyticsGroupedDashboardHonorsPersonalAndProjectScope(t *testing.T) {
 		if got.Dashboard.SOPRuns != tc.runs || got.Dashboard.HumanRuns != tc.runs || got.Dashboard.DeliveredIssues != tc.runs || len(got.RunTraces) != tc.runs {
 			t.Fatalf("scope %q: %+v / traces=%d", tc.user, got.Dashboard, len(got.RunTraces))
 		}
-		if got.Activity.Sessions != tc.sessions || got.Summary.ConversationWorkspaces != tc.spaces || math.Abs(got.Summary.TotalCostCNY-tc.cost) > 1e-8 {
-			t.Fatalf("scope %q: sessions=%d workspaces=%d cost=%f", tc.user, got.Activity.Sessions, got.Summary.ConversationWorkspaces, got.Summary.TotalCostCNY)
+		if got.Activity.Sessions != tc.sessions || got.Summary.ConversationWorkspaces != tc.spaces || math.Abs(got.Summary.TotalCostUSD-tc.cost) > 1e-8 {
+			t.Fatalf("scope %q: sessions=%d workspaces=%d cost=%f", tc.user, got.Activity.Sessions, got.Summary.ConversationWorkspaces, got.Summary.TotalCostUSD)
 		}
 		if len(got.Dashboard.Trend) != 1 || got.Dashboard.Trend[0].Date != "2026-11-22" || got.ActivityTrend[0].Date != "2026-11-22" {
 			t.Fatalf("embedded buckets must match existing overview: %+v / %+v", got.Dashboard.Trend, got.ActivityTrend)

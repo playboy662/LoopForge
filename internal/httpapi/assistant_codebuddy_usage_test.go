@@ -133,8 +133,8 @@ func TestAssistantMixedReportedAndEstimatedRetriesKeepTheirAmounts(t *testing.T)
 	total.add(domain.PriceScheduleExecutionUsage("glm-5.3-flash", domain.TokenUsage{InputTokens: 1e6, OutputTokens: 1e6, CostUSD: .001, CostStatus: "reported"}))
 	total.add(domain.PriceScheduleExecutionUsage("glm-5.3-flash", domain.TokenUsage{InputTokens: 1e6, OutputTokens: 1e6}))
 	u := total.snapshot()
-	want := .001 + 3.6/domain.AnalyticsUSDToCNY
-	if u == nil || math.Abs(u.CostUSD-want) > 1e-10 || u.CostStatus != "estimated" {
+	want := .001
+	if u == nil || u.NativeCosts.CNY != 3.6 || math.Abs(u.CostUSD-want) > 1e-10 || u.CostStatus != "estimated" {
 		t.Fatalf("each retry must choose reported cost or fallback independently: %+v", u)
 	}
 	priced := domain.PriceScheduleExecutionUsage("glm-5.3-flash", *u)

@@ -619,6 +619,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/knowledge/submissions/:id/reject", api.know.legacyReject)
 
 	// --- runs ---
+	g.GET("/api/approvals/history", api.runs.approvalHistory)
 	g.GET("/api/runs", api.runs.runs)
 	g.POST("/api/runs", api.runs.runs)
 	g.POST("/api/runs/preflight", api.runs.runs)
@@ -909,10 +910,14 @@ func (s *Server) bootstrap(c *gin.Context) {
 			break
 		}
 	}
-	catalogProjects := projects
+
 	projects = s.filterVisibleProjects(c.Request, projects)
 	allowedProjects, restricted := s.visibleProjectIDSet(c.Request)
 	if restricted {
+		agents = visibleCatalog(agents, allowedProjects, func(v domain.AgentDefinition) string { return v.ProjectID })
+		rules = visibleCatalog(rules, allowedProjects, func(v domain.RuleDefinition) string { return v.ProjectID })
+		skills = visibleCatalog(skills, allowedProjects, func(v domain.SkillDefinition) string { return v.ProjectID })
+		sandboxes = visibleCatalog(sandboxes, allowedProjects, func(v domain.SandboxProfile) string { return v.ProjectID })
 		visibleRepos := make([]domain.Repository, 0, len(repositories))
 		for _, r := range repositories {
 			if r.ProjectID == "" || allowedProjects[r.ProjectID] {
@@ -939,7 +944,7 @@ func (s *Server) bootstrap(c *gin.Context) {
 		"businessDomains": businessDomains, "projects": domain.PublicProjects(projects), "repositories": domain.PublicRepositories(repositories),
 		"agents": catalogAgents(agents, lang), "rules": rules, "skills": skills, "mcpServers": mcpServers,
 		"executors": executors, "sandboxes": sandboxes,
-		"workflows": workflowCatalogEntries(workflows, catalogProjects, lang), "syncConfig": syncConfig, "scheduleJobs": scheduleJobs, "schedulerEnabled": schedulerEnabled(),
+		"workflows": workflowCatalogEntries(workflows, projects, lang), "syncConfig": syncConfig, "scheduleJobs": scheduleJobs, "schedulerEnabled": schedulerEnabled(),
 		"users":        domain.PublicUsers(users),
 		"storage":      s.repo.StorageInfo(),
 		"capabilities": map[string]bool{"docker": runtime.DockerReady()},

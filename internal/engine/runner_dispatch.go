@@ -630,9 +630,8 @@ func (e *Engine) validateExecutionReconnect(run domain.Run, nodeID string) error
 		if node.ID != nodeID {
 			continue
 		}
-		if node.Type == "sop" {
-			// SOP nodes only orchestrate child runs; each child's dispatch
-			// validates its own agent and execution provider.
+		if node.Type == "sop" || node.Type == domain.WorkflowNodeDefectIssue {
+			// Child LOOP orchestration and defect filing run on the platform.
 			return nil
 		}
 		provider := "terminal"

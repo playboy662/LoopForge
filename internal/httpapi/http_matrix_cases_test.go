@@ -88,7 +88,7 @@ func TestRunHTMLArtifactPreview(t *testing.T) {
 		t.Fatalf("anonymous preview = %d", auth.Code)
 	}
 	raw := cvBRequest(t, f, http.MethodGet, path, nil, true)
-	if raw.Code != http.StatusOK || raw.Body.String() != html || raw.Header().Get("Content-Type") != "text/markdown; charset=utf-8" {
+	if raw.Code != http.StatusOK || raw.Body.String() != html || raw.Header().Get("Content-Type") != "text/html; charset=utf-8" {
 		t.Fatalf("source response = %d %v", raw.Code, raw.Header())
 	}
 	preview := cvBRequest(t, f, http.MethodGet, path+"?preview=1", nil, true)
@@ -97,11 +97,12 @@ func TestRunHTMLArtifactPreview(t *testing.T) {
 		preview.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
 		preview.Header().Get("X-Frame-Options") != "SAMEORIGIN" ||
 		!strings.Contains(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") ||
-		!strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "form-action 'none'") {
+		!strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "form-action 'none'") ||
+		preview.Header().Get("Referrer-Policy") != "no-referrer" || preview.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("preview response = %d %v", preview.Code, preview.Header())
 	}
 	notes := cvBRequest(t, f, http.MethodGet, "/api/runs/"+run.ID+"/artifacts/notes?preview=1", nil, true)
-	if notes.Code != http.StatusUnsupportedMediaType {
+	if notes.Code != http.StatusOK || notes.Body.String() != "notes" || notes.Header().Get("Content-Type") != "text/markdown; charset=utf-8" {
 		t.Fatalf("non-HTML preview = %d", notes.Code)
 	}
 }

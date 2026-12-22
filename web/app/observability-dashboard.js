@@ -61,7 +61,7 @@ function obsVibeValues(){
     const coding=obsCodingStats(),n=key=>coding[key]==null?'—':String(coding[key]);
     return obsSummaryValues([
       ['coding-issues',lfT('编码需求','Coding issues'),n('issues')],
-      ['coding-pr',lfT('已提 PR 需求','Issues with PRs'),n('withMr')],
+      ['coding-pr',lfT('已提 MR 需求','Issues with MRs'),n('withMr')],
       ['coding-delivered',lfT('已交付需求','Delivered issues'),n('delivered')],
     ]);
   }
@@ -76,7 +76,7 @@ function obsVibeValues(){
 }
 function obsCodingRows(){const coding=obsCodingStats();return [
   {name:lfT('编码需求','Coding issues'),value:coding.issues||0},
-  {name:lfT('已提 PR','With PRs'),value:coding.withMr||0},
+  {name:lfT('已提 MR','With MRs'),value:coding.withMr||0},
   {name:lfT('已交付','Delivered'),value:coding.delivered||0},
 ]}
 function obsCodingOption(rows,opts){
@@ -99,11 +99,10 @@ function obsVibeSpec(){
 }
 function obsSummaryCostCard(){
   const view=obsScopedView(),projectScope=obsScope()==='project',membersView=obsTokenView()==='members',showMembersPanel=membersView&&projectScope;
-  const costNote=obsNoCostSamples(view)?lfT('当前范围内暂无费用样本','No cost samples in this scope')
-    :!view.costKnown?lfT('部分或全部用量缺少费用归集','Cost is missing for some or all usage'):'';
+  const cost=obsNativeCost(view);
   const values=obsSummaryValues([
     ['tokens',lfT('Token 用量','Tokens'),formatTokens(view.tokens)],
-    ['cost',lfT('费用（人民币）','Cost (CNY)'),obsDashboardCostText(view),'',{sub:costNote}],
+    ['cost',lfT('费用','Cost'),cost.text,cost.note,{sub:cost.note}],
   ],'obs-cost-head-kpis');
   const tabs=obsSeg('data-obs-token-view',[
     ['members',projectScope?lfT('按成员','By member'):lfT('按日','Daily')],['models',lfT('各模型','By model')],

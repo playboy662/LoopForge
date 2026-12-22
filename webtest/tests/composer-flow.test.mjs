@@ -95,7 +95,7 @@ test('the composer gates on the description and creates an undispatched issue wi
   assert.equal($('#reqCreate').disabled, false);
   assert.equal($('#reqCreateChat').disabled, false);
   assert.equal($('#reqCharCount').textContent, '27 字');
-  assert.match($('#reqComposerHint').textContent, /去对话里把需求聊清楚/);
+  assert.match($('#reqComposerHint').textContent, /创建不启动运行/);
   assert.equal($('[data-req-delivery="sop"]').getAttribute('aria-checked'), 'true', 'LOOP delivery is the default');
   assert.equal($('#reqWorkflowField').hidden, false);
   const workflowId = $('#reqWorkflow').value;
@@ -104,7 +104,7 @@ test('the composer gates on the description and creates an undispatched issue wi
   app.router.post('/api/issues', (call) => ({ status: 200, body: { id: 'issue-direct', ...call.body } }));
   $('#reqCreate').click();
   await settle(4);
-  const create = app.router.calls.find((c) => c.path === '/api/issues');
+  const create = app.router.calls.find((c) => c.method === 'POST' && c.path === '/api/issues');
   assert.equal(create.body.title, 'Ship audit log');
   assert.equal(create.body.description, 'Ship audit log\nKeep 90 days');
   assert.deepEqual(create.body.repositoryIds, ['repo-1']);
@@ -131,7 +131,7 @@ test('创建并去对话澄清 creates the issue and opens a new chat with the r
   app.router.post('/api/issues', (call) => ({ status: 200, body: { id: 'issue-chat', ...call.body } }));
   $('#reqCreateChat').click();
   await settle(4);
-  const create = app.router.calls.find((c) => c.path === '/api/issues');
+  const create = app.router.calls.find((c) => c.method === 'POST' && c.path === '/api/issues');
   assert.equal(create.body.title, 'Add CSV export');
   assert.equal(create.body.sopMode, 'none');
   assert.equal(create.body.workflowId, '');
@@ -188,7 +188,7 @@ test('Ctrl+Enter hands the requirement to the chat and TAPD sync failures are re
   app.router.post('/api/issues', (call) => ({ status: 200, body: { id: 'issue-key', ...call.body } }));
   $('#chatInput').dispatchEvent(new app.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
   await settle(4);
-  assert.ok(app.router.calls.some((c) => c.path === '/api/issues' && c.body.description === 'Keyboard request'));
+  assert.ok(app.router.calls.some((c) => c.method === 'POST' && c.path === '/api/issues' && c.body.description === 'Keyboard request'));
   assert.equal(app.evaluate(`pendingChatIssueMention?.issueId`), 'issue-key');
 
   app.evaluate(`

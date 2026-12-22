@@ -400,6 +400,9 @@ func validateRoutingWithArtifacts(wf domain.WorkflowDefinition, resolve func(dom
 			return err
 		}
 	}
+	if err := validateDefectIssueNodes(wf, nodes, resolve); err != nil {
+		return err
+	}
 	// A source's routing decisions must identify each outgoing edge uniquely.
 	routingSources := map[string]bool{}
 	for _, edge := range wf.Edges {

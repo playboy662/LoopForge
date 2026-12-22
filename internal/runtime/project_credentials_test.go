@@ -45,12 +45,28 @@ func TestProjectCredentialEnvironmentRejectsOccupiedNames(t *testing.T) {
 	}
 }
 
+func TestCodexInvocationIdentityReachesToolPolicyWithoutProjectCredentials(t *testing.T) {
+	command, err := PrepareProviderCommand(domain.ExecutorDefinition{Kind: "codex", Binary: "codex", Args: []string{"exec", "-c", codexCoreShellEnvironment}}, "task", "docker", InvocationOptions{RunID: "fixture-run", NodeID: "fixture-node"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := sandboxCommandEnvironment(t.Context(), command, nil)
+	if err != nil || bound.environment["AGENTFLOW_RUN_ID"] != "fixture-run" || bound.environment["AGENTFLOW_NODE_ID"] != "fixture-node" {
+		t.Fatalf("provider lost its invocation identity: %v", err)
+	}
+	argv := strings.Join(bound.Argv, " ")
+	if !strings.Contains(argv, "AGENTFLOW_RUN_ID") || !strings.Contains(argv, "AGENTFLOW_NODE_ID") || strings.Contains(argv, "fixture-run") || strings.Contains(argv, "fixture-node") {
+		t.Fatal("tool policy omitted identity names or leaked their values into argv")
+	}
+}
+
 func TestCodexToolEnvironmentScopesCredentialsByName(t *testing.T) {
 	for _, tail := range [][]string{{"task"}, {"resume", "thread-1", "-"}, {"--stdio"}} {
 		command := CommandSpec{
 			Provider: "codex",
 			Argv:     append([]string{"codex", "exec", "-c", `shell_environment_policy.inherit="core"`}, tail...),
 			environment: map[string]string{
+				"AGENTFLOW_RUN_ID": "fixture-run", "AGENTFLOW_NODE_ID": "fixture-node",
 				SessionGatewayEnv:  "http://relay.invalid/private-session",
 				"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_VALUE_1": "!helper git-credential",
 				"CODEX_API_KEY": "fixture-model-secret", "UNSELECTED_TOKEN": "fixture-host-secret",
@@ -71,7 +87,7 @@ func TestCodexToolEnvironmentScopesCredentialsByName(t *testing.T) {
 		if err := json.Unmarshal([]byte(only), &names); err != nil {
 			t.Fatalf("missing tool environment allowlist: %v", err)
 		}
-		for _, name := range []string{SessionGatewayEnv, "GIT_CONFIG_COUNT", "GIT_CONFIG_VALUE_1", "GIT_EXEC_PATH", "SERVICE_PASSWORD", "PATH", "HOME"} {
+		for _, name := range []string{SessionGatewayEnv, "GIT_CONFIG_COUNT", "GIT_CONFIG_VALUE_1", "GIT_EXEC_PATH", "SERVICE_PASSWORD", "PATH", "HOME", "AGENTFLOW_RUN_ID", "AGENTFLOW_NODE_ID"} {
 			if !slices.Contains(names, name) {
 				t.Errorf("tool shell lost selected binding %s", name)
 			}
@@ -80,7 +96,7 @@ func TestCodexToolEnvironmentScopesCredentialsByName(t *testing.T) {
 			t.Fatal("tool shell can inherit model or unrelated host credentials")
 		}
 		joined := strings.Join(bound.Argv, " ")
-		for _, value := range []string{"private-session", "fixture-model-secret", "fixture-project-secret", "fixture-host-secret"} {
+		for _, value := range []string{"private-session", "fixture-model-secret", "fixture-project-secret", "fixture-host-secret", "fixture-run", "fixture-node"} {
 			if strings.Contains(joined, value) {
 				t.Fatal("credential value was copied into argv")
 			}

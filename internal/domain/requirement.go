@@ -6,6 +6,7 @@ type RequirementNodeStage struct {
 	NodeID     string `json:"nodeId"`
 	Name       string `json:"name"`
 	Status     string `json:"status"`
+	Attempt    int    `json:"attempt,omitempty"`
 	DurationMs int64  `json:"durationMs,omitempty"`
 	// ChildRunID and Children describe the child run started by a LOOP node.
 	ChildRunID string                 `json:"childRunId,omitempty"`
@@ -13,6 +14,9 @@ type RequirementNodeStage struct {
 }
 
 type RequirementLane struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
+	CostCNY             float64                `json:"costCny"`
 	BindingID           string                 `json:"bindingId,omitempty"`
 	Lane                string                 `json:"lane"`
 	Label               string                 `json:"label"`
@@ -43,6 +47,9 @@ type RequirementStage struct {
 }
 
 type RequirementOverall struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
+	CostCNY             float64   `json:"costCny"`
 	RunCount            int       `json:"runCount"`
 	FailedRuns          int       `json:"failedRuns"`
 	SucceededLanes      int       `json:"succeededLanes"`

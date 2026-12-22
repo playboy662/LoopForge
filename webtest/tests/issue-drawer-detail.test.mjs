@@ -141,7 +141,8 @@ for (const [pane, verify] of [
   ['sop', body => {
     const row = body.querySelector('.node-progress-row:has(.status.skipped)');
     assert.equal(row.querySelector('.status').textContent, '已跳过');
-    assert.equal(row.querySelector('.node-progress-track i').style.width, '100%');
+    assert.ok(row.closest('ol.req-timeline'));
+    assert.equal(row.hasAttribute('aria-current'), false);
   }],
   ['acceptance', body => assert.equal(body.querySelector('.status.skipped').textContent, '已跳过')],
   ['activity', body => assert.equal(body.querySelector('.activity-row b').textContent, '节点已跳过')],
@@ -309,4 +310,72 @@ test('a late attachment upload updates its own requirement', async t => {
 
   const edit = structuredClone(app.evaluate('issueEditAttachmentsState.items'));
   assert.deepEqual(edit.map(a => a.id), ['existing-b']);
+});
+
+test('requirement timeline follows dependencies before a run and shows real parallel and nested attempts', async t => {
+  const app = await loadApp();
+  t.after(app.close);
+  const [plan, live] = app.evaluate(`(() => {
+    const issue=state.data.issues[0];
+    const wf={nodes:[{id:'ship'},{id:'build'}],edges:[{source:'build',target:'ship'}]};
+    const lane={started:false};
+    const plan=issueTimelineHTML(issue,lane,null,wf);
+    lane.started=true;
+    lane.stages=[{nodeId:'build',status:'succeeded',attempt:1},
+      {nodeId:'test',status:'running',children:[{nodeId:'check',status:'running',attempt:3}]},
+      {nodeId:'review',status:'waiting_approval',attempt:2},{nodeId:'ship',status:'pending'}];
+    return [plan,issueTimelineHTML(issue,lane,{status:'running',nodes:{}},wf)];
+  })()`);
+  const root=app.document.createElement('div');
+  root.innerHTML=plan;
+  assert.deepEqual([...root.querySelectorAll('.node-name')].map(el=>el.textContent),['build','ship']);
+  assert.equal(root.querySelectorAll('.pending').length,2);
+  assert.doesNotMatch(root.textContent,/第.*轮/);
+  assert.equal(root.querySelector('[aria-current]'),null);
+  root.innerHTML=live;
+  assert.equal(root.querySelectorAll('[aria-current="step"]').length,3);
+  assert.match(root.querySelector('ol ol').textContent,/第 3 轮/);
+  assert.match(root.textContent,/第 2 轮\s*待确认/);
+  assert.equal(root.querySelector('.succeeded').closest('[aria-current]'),null);
+});
+
+test('drawer diagnosis keeps private errors out and restricts manual retry to writable failed runs', async t => {
+  const app=await loadApp({lang:'en'});
+  t.after(app.close);
+  const html=app.evaluate(`(() => {
+    const issue={...state.data.issues[0],status:'running',workflowId:'flow-1',projectId:'p',assigneeUserId:99};
+    state.data.users=[{id:99,loginName:'Taylor'}];
+    const node={id:'check',name:'Unit tests',type:'script'};
+    const step={status:'failed',attempt:2,error:'TOKEN=private-value',gateResult:{decision:'fail',reason:'private-value'}};
+    const run={id:'test-run',workflowId:'flow-1',executionContext:{projectId:'p',issueId:issue.id},
+      workflowSnapshot:{id:'flow-1',nodes:[node]},status:'failed',nodes:{check:step}};
+    const lane={workflowId:'flow-1',latestRunId:run.id,started:true,status:'attention',stages:[{nodeId:'check',status:'failed'}]};
+    const data={issue,run,requirement:{lanes:[lane]}};
+    state.data.projects=[{id:'p',ownerId:99,members:[{userId:77,role:'viewer'}]}];
+    state.authRequired=true;
+    state.currentUser={id:99};
+    const ordinary=sopPane(issue,data);
+    step.failureKind='missing_node_result';
+    const known=sopPane(issue,data);
+    const waiting=issueWaitingHTML(issue,{...run,status:'waiting',nodes:{check:{...step,status:'waiting_approval'}}},'check',[node]);
+    const settling=issueFailureHTML(issue,{...run,status:'running'},lane);
+    const unknown=issueFailureHTML(issue,{...run,nodes:{}},lane);
+    state.currentUser={id:77};
+    return {ordinary,known,waiting,settling,unknown,viewer:sopPane(issue,data),overview:overviewPane(issue,data)};
+  })()`);
+  for(const value of Object.values(html))assert.doesNotMatch(value,/private-value/);
+  assert.match(html.ordinary,/did not pass review/);
+  assert.match(html.ordinary,/data-resume-run="test-run"/);
+  assert.match(html.ordinary,/Attempt 2/);
+  assert.match(html.known,/data-retry-node="test-run"/);
+  assert.match(html.known,/executor exited/);
+  assert.match(html.known,/Taylor/);
+  assert.match(html.waiting,/executor exited/);
+  assert.match(html.settling,/still in progress/);
+  assert.match(html.unknown,/Failed step unknown/);
+  for(const value of [html.viewer,html.overview,html.settling,html.unknown]){
+    assert.doesNotMatch(value,/data-(resume-run|retry-node|rerun-from-here|retrigger-issue|dispatch-issue|refresh-run-sop)/);
+  }
+  assert.match(html.viewer,/Read only/);
+  assert.match(html.viewer,/data-open-run/);
 });

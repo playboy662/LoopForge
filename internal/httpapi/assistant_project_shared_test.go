@@ -36,8 +36,8 @@ func TestProjectConversationsAreSharedWithMembers(t *testing.T) {
 	if code := get(b, project.ID); code != 200 {
 		t.Fatalf("member cannot open project conversation: %d", code)
 	}
-	if code := get(out, project.ID); code != 200 {
-		t.Fatalf("non-member cannot read project conversation: %d", code)
+	if code := get(out, project.ID); code != 403 {
+		t.Fatalf("non-member read project conversation: %d", code)
 	}
 	if code := get(b, private.ID); code != 404 {
 		t.Fatalf("unbound conversation leaked: %d", code)
@@ -171,7 +171,7 @@ func TestProjectConversationsAreSharedWithMembers(t *testing.T) {
 
 // Anyone signed in may read a project conversation by link; only project
 // members may continue it or change it.
-func TestProjectConversationsAreReadOnlyForNonMembers(t *testing.T) {
+func TestProjectConversationsDenyNonMembers(t *testing.T) {
 	h, a, b, out, _ := sharedWorkbenchFixture(t)
 	var data bytes.Buffer
 	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
@@ -202,11 +202,13 @@ func TestProjectConversationsAreReadOnlyForNonMembers(t *testing.T) {
 		return w
 	}
 
-	// Reading: transcript, readOnly marker, attachments that belong to the transcript.
+	if w := call(out, "GET", h.session, nil, ""); w.Code != 403 && w.Code != 404 {
+		t.Fatalf("non-member read transcript: %d", w.Code)
+	}
 	for _, tc := range []struct {
 		user     domain.User
 		readOnly bool
-	}{{a, false}, {b, false}, {out, true}} {
+	}{{a, false}, {b, false}} {
 		w := call(tc.user, "GET", h.session, nil, "")
 		var got struct {
 			ReadOnly    bool                      `json:"readOnly"`
@@ -224,21 +226,21 @@ func TestProjectConversationsAreReadOnlyForNonMembers(t *testing.T) {
 		h.downloadAttachment(c)
 		return w.Code
 	}
-	if code := download(inside.ID); code != 200 {
-		t.Fatalf("viewer cannot open transcript image: %d", code)
+	if code := download(inside.ID); code != 403 && code != 404 {
+		t.Fatalf("non-member opened transcript image: %d", code)
 	}
-	if code := download(outside.ID); code != 404 {
+	if code := download(outside.ID); code != 403 && code != 404 {
 		t.Fatalf("viewer fetched a file outside the transcript: %d", code)
 	}
 
-	// Generation progress is readable; stopping it is not.
+	// Generation progress also requires membership.
 	pending := stored
 	pending.Messages = append(append([]domain.AssistantMessage{}, stored.Messages...), domain.AssistantMessage{Role: "user", Content: "继续", AuthorID: a.ID})
 	if err := h.repo.BeginAssistantGeneration(domain.AssistantGeneration{ID: "gen-readonly", SessionID: session.ID, UserID: a.ID, ActorID: a.ID, ProjectID: "workbench", Status: "running", StartedAt: now}, pending); err != nil {
 		t.Fatal(err)
 	}
-	if w := call(out, "GET", h.generation, nil, ""); w.Code != 200 {
-		t.Fatalf("viewer cannot follow generation: %d %s", w.Code, w.Body.String())
+	if w := call(out, "GET", h.generation, nil, ""); w.Code != 403 && w.Code != 404 {
+		t.Fatalf("non-member followed generation: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(out, "POST", h.generation, map[string]any{}, "generationId=gen-readonly"); w.Code != 403 {
 		t.Fatalf("viewer stopped generation: %d", w.Code)
@@ -250,7 +252,7 @@ func TestProjectConversationsAreReadOnlyForNonMembers(t *testing.T) {
 
 	// Every write path requires membership.
 	next := append(append([]assistantMessage{}, stored.Messages...), assistantMessage{Role: "user", Content: "我也想问"})
-	if w := call(out, "POST", h.chat, assistantRequest{ProjectID: "workbench", SessionID: session.ID, Messages: next}, ""); w.Code != 403 || !strings.Contains(w.Body.String(), "加入项目") {
+	if w := call(out, "POST", h.chat, assistantRequest{ProjectID: "workbench", SessionID: session.ID, Messages: next}, ""); w.Code != 403 {
 		t.Fatalf("viewer continued conversation: %d %s", w.Code, w.Body.String())
 	}
 	renamed := stored

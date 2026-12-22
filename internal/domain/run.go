@@ -7,6 +7,20 @@ import (
 	"time"
 )
 
+// RetainsEnvironment is explicit approval policy, independent of task or node names.
+func (r Run) RetainsEnvironment() bool {
+	if r.Status != "waiting" {
+		return false
+	}
+	for _, node := range r.WorkflowSnapshot.Nodes {
+		state := r.Nodes[node.ID]
+		if node.Type == "approval" && node.RetainEnvironment && state != nil && state.Status == "waiting_approval" {
+			return true
+		}
+	}
+	return false
+}
+
 type Run struct {
 	Kind               string             `json:"kind,omitempty"`
 	ID                 string             `json:"id"`
@@ -256,14 +270,15 @@ type GateFinding struct {
 }
 
 type TokenUsage struct {
-	InputTokens      int64   `json:"inputTokens"`
-	OutputTokens     int64   `json:"outputTokens"`
-	CacheReadTokens  int64   `json:"cacheReadTokens"`
-	CacheWriteTokens int64   `json:"cacheWriteTokens"`
-	TotalTokens      int64   `json:"totalTokens"`
-	CostUSD          float64 `json:"costUsd"`
-	ReasoningTokens  int64   `json:"reasoningTokens,omitempty"`
-	ContextWindow    int64   `json:"contextWindow,omitempty"`
+	NativeCosts      NativeCosts `json:"nativeCosts,omitzero"`
+	InputTokens      int64       `json:"inputTokens"`
+	OutputTokens     int64       `json:"outputTokens"`
+	CacheReadTokens  int64       `json:"cacheReadTokens"`
+	CacheWriteTokens int64       `json:"cacheWriteTokens"`
+	TotalTokens      int64       `json:"totalTokens"`
+	CostUSD          float64     `json:"costUsd"`
+	ReasoningTokens  int64       `json:"reasoningTokens,omitempty"`
+	ContextWindow    int64       `json:"contextWindow,omitempty"`
 	// CostStatus 区分"成本为 0"与"成本未知"：reported（适配器上报）、estimated（按 token 估算）、
 	// unknown（未识别，展示为"未识别"而不是 ¥0）。空值视为 unknown，旧数据向后兼容。
 	CostStatus string `json:"costStatus,omitempty"`
@@ -305,13 +320,23 @@ const (
 	RunEventUndeliveredChanges = "workspace.undelivered_changes"
 )
 
+// GateDecision is persisted only in the event payload, never in public run streams.
+type GateDecision struct {
+	ActorID  int64  `json:"actorId"`
+	Workflow string `json:"workflow"`
+	Node     string `json:"node"`
+	Attempt  int    `json:"attempt"`
+	Note     string `json:"note"`
+}
+
 type RunEvent struct {
-	ID        string    `json:"id"`
-	RunID     string    `json:"runId"`
-	NodeID    string    `json:"nodeId,omitempty"`
-	Type      string    `json:"type"`
-	Message   string    `json:"message"`
-	Timestamp time.Time `json:"timestamp"`
+	Decision  *GateDecision `json:"-"`
+	ID        string        `json:"id"`
+	RunID     string        `json:"runId"`
+	NodeID    string        `json:"nodeId,omitempty"`
+	Type      string        `json:"type"`
+	Message   string        `json:"message"`
+	Timestamp time.Time     `json:"timestamp"`
 }
 
 // Artifact is an immutable, attempt-scoped snapshot. Keeping old attempts makes

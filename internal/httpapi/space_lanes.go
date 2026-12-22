@@ -10,6 +10,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/repo"
 
 	"github.com/gin-gonic/gin"
 )
@@ -18,24 +19,26 @@ import (
 // workbench: its graph, live node state, inputs and workspace.
 
 type spaceLaneNode struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Type        string    `json:"type"`
-	AgentID     string    `json:"agentId,omitempty"`
-	AgentName   string    `json:"agentName,omitempty"`
-	Status      string    `json:"status"`
-	Attempt     int       `json:"attempt,omitempty"`
-	ReworkCount int       `json:"reworkCount,omitempty"`
-	Activity    string    `json:"activity,omitempty"`
-	Output      string    `json:"output,omitempty"`
-	Error       string    `json:"error,omitempty"`
-	SkipReason  string    `json:"skipReason,omitempty"`
-	RejectTo    string    `json:"rejectTo,omitempty"`
-	Tokens      int64     `json:"tokens,omitempty"`
-	CostUSD     float64   `json:"costUsd,omitempty"`
-	ToolCalls   int       `json:"toolCalls,omitempty"`
-	StartedAt   time.Time `json:"startedAt,omitempty"`
-	FinishedAt  time.Time `json:"finishedAt,omitempty"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Type        string             `json:"type"`
+	AgentID     string             `json:"agentId,omitempty"`
+	AgentName   string             `json:"agentName,omitempty"`
+	Status      string             `json:"status"`
+	Attempt     int                `json:"attempt,omitempty"`
+	ReworkCount int                `json:"reworkCount,omitempty"`
+	Activity    string             `json:"activity,omitempty"`
+	Output      string             `json:"output,omitempty"`
+	Error       string             `json:"error,omitempty"`
+	SkipReason  string             `json:"skipReason,omitempty"`
+	RejectTo    string             `json:"rejectTo,omitempty"`
+	Tokens      int64              `json:"tokens,omitempty"`
+	NativeCosts domain.NativeCosts `json:"nativeCosts,omitzero"`
+	CostCNY     float64            `json:"costCny,omitempty"`
+	CostUSD     float64            `json:"costUsd,omitempty"`
+	ToolCalls   int                `json:"toolCalls,omitempty"`
+	StartedAt   time.Time          `json:"startedAt,omitempty"`
+	FinishedAt  time.Time          `json:"finishedAt,omitempty"`
 }
 
 type spaceLaneEdge struct {
@@ -71,6 +74,8 @@ type spaceLane struct {
 	Inputs        []domain.ArtifactRef `json:"inputs,omitempty"`
 	ThreadID      string               `json:"threadId,omitempty"`
 	Tokens        int64                `json:"tokens"`
+	NativeCosts   domain.NativeCosts   `json:"nativeCosts,omitzero"`
+	CostCNY       float64              `json:"costCny,omitempty"`
 	CostUSD       float64              `json:"costUsd"`
 	ToolCalls     int                  `json:"toolCalls"`
 	Workspace     spaceLaneWorkspace   `json:"workspace"`
@@ -147,9 +152,11 @@ func fillLane(lane *spaceLane, run domain.Run, agentName func(string) string) {
 	lane.SOPLane = wf.SOPLane
 	lane.Status = run.Status
 	lane.UpdatedAt = run.UpdatedAt
+	run = repo.AnalyticsPricedRun(run)
+	lane.NativeCosts, lane.CostCNY = run.Usage.NativeCosts, run.Usage.NativeCosts.CNY
 	lane.Tokens, lane.CostUSD, lane.ToolCalls = run.Usage.TotalTokens, run.Usage.CostUSD, run.ToolCalls
 	var tokens int64
-	var cost float64
+
 	tools := 0
 	for _, node := range wf.Nodes {
 		n := spaceLaneNode{ID: node.ID, Name: fallbackName(node.Name, node.ID), Type: node.Type, AgentID: node.AgentID, AgentName: agentName(node.AgentID),
@@ -161,13 +168,13 @@ func fillLane(lane *spaceLane, run domain.Run, agentName func(string) string) {
 			n.Tokens, n.CostUSD, n.ToolCalls = nr.Usage.TotalTokens, nr.Usage.CostUSD, nr.ToolCalls
 			n.StartedAt, n.FinishedAt = nr.StartedAt, nr.FinishedAt
 			tokens += nr.Usage.TotalTokens
-			cost += nr.Usage.CostUSD
+			n.NativeCosts, n.CostCNY = nr.Usage.NativeCosts, nr.Usage.NativeCosts.CNY
 			tools += nr.ToolCalls
 		}
 		lane.Nodes = append(lane.Nodes, n)
 	}
 	if lane.Tokens == 0 {
-		lane.Tokens, lane.CostUSD = tokens, cost
+		lane.Tokens = tokens
 	}
 	if lane.ToolCalls == 0 {
 		lane.ToolCalls = tools
@@ -232,7 +239,7 @@ func (h *spacesHandlers) lane(c *gin.Context) {
 	fillLane(&detail.spaceLane, run, h.agentNamer())
 	if view, ok := h.repo.RunView(runID); ok {
 		// RunState carries raw usage only; RunView aggregates it.
-		detail.Tokens, detail.CostUSD, detail.ToolCalls = max(detail.Tokens, view.Usage.TotalTokens), max(detail.CostUSD, view.Usage.CostUSD), max(detail.ToolCalls, view.ToolCalls)
+		detail.Tokens, detail.ToolCalls = max(detail.Tokens, view.Usage.TotalTokens), max(detail.ToolCalls, view.ToolCalls)
 	}
 	detail.Workspace = h.laneWorkspace(run)
 	events := run.Events
@@ -593,28 +600,32 @@ func (h *spacesHandlers) usage(c *gin.Context) {
 	lanes := h.lanes(room, space)
 	days := map[string]map[string]int64{}
 	type laneUsage struct {
-		RunID     string          `json:"runId"`
-		Name      string          `json:"name"`
-		Status    string          `json:"status"`
-		Tokens    int64           `json:"tokens"`
-		CostUSD   float64         `json:"costUsd"`
-		ToolCalls int             `json:"toolCalls"`
-		Seconds   int64           `json:"seconds"`
-		Nodes     []spaceLaneNode `json:"nodes"`
+		RunID       string             `json:"runId"`
+		Name        string             `json:"name"`
+		Status      string             `json:"status"`
+		Tokens      int64              `json:"tokens"`
+		NativeCosts domain.NativeCosts `json:"nativeCosts,omitzero"`
+		CostCNY     float64            `json:"costCny,omitempty"`
+		CostUSD     float64            `json:"costUsd"`
+		ToolCalls   int                `json:"toolCalls"`
+		Seconds     int64              `json:"seconds"`
+		Nodes       []spaceLaneNode    `json:"nodes"`
 	}
 	out := struct {
-		Tokens    int64           `json:"tokens"`
-		CostUSD   float64         `json:"costUsd"`
-		ToolCalls int             `json:"toolCalls"`
-		Seconds   int64           `json:"seconds"`
-		Lanes     []laneUsage     `json:"lanes"`
-		Days      []spaceUsageDay `json:"days"`
+		Tokens      int64              `json:"tokens"`
+		NativeCosts domain.NativeCosts `json:"nativeCosts,omitzero"`
+		CostCNY     float64            `json:"costCny,omitempty"`
+		CostUSD     float64            `json:"costUsd"`
+		ToolCalls   int                `json:"toolCalls"`
+		Seconds     int64              `json:"seconds"`
+		Lanes       []laneUsage        `json:"lanes"`
+		Days        []spaceUsageDay    `json:"days"`
 	}{Lanes: []laneUsage{}, Days: []spaceUsageDay{}}
 	for _, l := range lanes {
 		if l.RunID == "" {
 			continue
 		}
-		lu := laneUsage{RunID: l.RunID, Name: l.WorkflowName, Status: l.Status, Tokens: l.Tokens, CostUSD: l.CostUSD, ToolCalls: l.ToolCalls, Nodes: []spaceLaneNode{}}
+		lu := laneUsage{RunID: l.RunID, Name: l.WorkflowName, Status: l.Status, Tokens: l.Tokens, CostUSD: l.CostUSD, CostCNY: l.CostCNY, NativeCosts: l.NativeCosts, ToolCalls: l.ToolCalls, Nodes: []spaceLaneNode{}}
 		for _, n := range l.Nodes {
 			if n.StartedAt.IsZero() {
 				continue
@@ -636,6 +647,8 @@ func (h *spacesHandlers) usage(c *gin.Context) {
 		}
 		out.Tokens += lu.Tokens
 		out.CostUSD += lu.CostUSD
+		out.CostCNY += lu.CostCNY
+		out.NativeCosts.Add(lu.NativeCosts)
 		out.ToolCalls += lu.ToolCalls
 		out.Seconds += lu.Seconds
 		out.Lanes = append(out.Lanes, lu)

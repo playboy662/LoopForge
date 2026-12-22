@@ -75,17 +75,16 @@ async function translatedInEnglish(html) {
 
 const squash = s => s.replace(/\s+/g, ' ').trim();
 
-test('English approvals card shows a whole English gate reason and keeps LOOP and step names as typed', async (t) => {
+test('English approvals card shows the configured review checklist and keeps names as typed', async (t) => {
   const { app, html } = await approvalCard('en');
   t.after(app.close);
   const { dom, card } = await translatedInEnglish(html);
   t.after(() => dom.window.close());
-  const reason = [...card.querySelectorAll('.callout-section')]
-    .find(s => s.querySelector('.callout-label')?.textContent === 'Why approval is needed');
-  assert.ok(reason, `no translated reason label in: ${squash(card.textContent)}`);
-  assert.equal(squash(reason.querySelector('.callout-text').textContent),
-    `The LOOP “${LOOP_NAME}” has a human approval gate at this step: “测试验证” is done, and a member with access needs to check the results and approve. ` +
-    'Approving continues to “发起 MR”; if it does not pass, send it back to “开发实现” to redo. Approval requirements: 只看测试报告');
+  const checklist = [...card.querySelectorAll('.callout-section')]
+    .find(s => s.querySelector('.callout-label')?.textContent === 'Review checklist');
+  assert.ok(checklist, `no translated checklist label in: ${squash(card.textContent)}`);
+  assert.deepEqual([...checklist.querySelectorAll('li')].map(el=>el.textContent), ['只看测试报告']);
+  assert.doesNotMatch(card.textContent, /Why approval is needed/);
   const meta = squash(card.querySelector('.ap-meta').textContent);
   assert.match(meta, /Stuck at “人工验收”/);
   assert.match(meta, /Just started waiting/);
@@ -96,14 +95,16 @@ test('English approvals card shows a whole English gate reason and keeps LOOP an
   assert.ok(!HAN.test(rest), `Chinese left on the English card: ${squash(rest).match(/.{0,30}[㐀-鿿].{0,30}/)?.[0]}`);
 });
 
-test('Chinese approvals card keeps the original gate reason and stuck-at line', async (t) => {
+test('Chinese approvals card keeps the review checklist and stuck-at line', async (t) => {
   const { app, html, reason } = await approvalCard('zh');
   t.after(app.close);
   assert.equal(reason,
     `LOOP「${LOOP_NAME}」在这一步设置了人工门禁：「测试验证」已完成，需要有权限的成员检查结果后确认，确认后继续「发起 MR」；不通过可打回到「开发实现」重做。确认要求：只看测试报告`);
   const card = new JSDOM(html).window.document.body.firstElementChild;
   assert.match(squash(card.querySelector('.ap-meta').textContent), /·卡在「人工验收」·刚刚进入等待$/);
-  assert.match(card.textContent, /为什么需要人工确认/);
+  assert.equal(card.querySelector('.approval-question li').textContent, '只看测试报告');
+  assert.match(card.textContent, /待确认事项/);
+  assert.doesNotMatch(card.textContent, /为什么需要人工确认/);
   assert.equal(squash(card.querySelector('[data-reject]').textContent), '退回上游「开发实现」并重跑后续');
 });
 

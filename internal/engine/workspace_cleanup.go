@@ -182,7 +182,7 @@ func (e *Engine) cleanupRunWorkspace(runID string) {
 }
 
 func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
-	if run.Status == "running" || run.Status == "queued" {
+	if run.Status == "running" || run.Status == "queued" || run.RetainsEnvironment() {
 		return
 	}
 	runnerID := e.defaultExecutionRunner(run)
@@ -697,7 +697,7 @@ func (e *Engine) discardIdleRunContainer(ctx context.Context, runID string, now 
 }
 
 func runContainerIdle(run domain.Run, now time.Time) bool {
-	if !run.WorkspaceCleanedAt.IsZero() || now.Before(run.WorkspaceCleanupNotBefore) || run.HasActiveNode() {
+	if !run.WorkspaceCleanedAt.IsZero() || now.Before(run.WorkspaceCleanupNotBefore) || run.HasActiveNode() || run.RetainsEnvironment() {
 		return false
 	}
 	switch run.Status {

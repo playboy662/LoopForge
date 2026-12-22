@@ -2,6 +2,54 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, settle } from '../lib/load-app.mjs';
 
+test('product acceptance rejection requires a typed reason', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.evaluate(`
+    state.data.runs=[{id:'acceptance-run',status:'waiting',
+      workflowSnapshot:{nodes:[{id:'acceptance',type:'approval',requireRejectReason:true}]}}];
+    globalThis.rejection=null;globalThis.promptOptions=null;
+    afPrompt=async options=>{globalThis.promptOptions=options;return '  ';};
+  `);
+  const invoke = `rejectRun('acceptance-run','acceptance',
+    {hasAttribute:()=>false,dataset:{target:'development',targetName:'开发'}},
+    body=>{globalThis.rejection=body})`;
+  await app.evaluate(invoke);
+  assert.equal(app.evaluate('rejection'), null);
+  assert.equal(app.evaluate('promptOptions.defaultValue'), '');
+  assert.equal(app.evaluate('promptOptions.multiline'), true);
+  app.evaluate(`afPrompt=async()=> '保存后列表没有刷新';`);
+  await app.evaluate(invoke);
+  assert.equal(app.evaluate('rejection.targetId'), 'development');
+  assert.match(app.evaluate('rejection.reason'), /保存后列表没有刷新/);
+});
+
+test('manual approvals show configured review items without workflow boilerplate', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const run = {executionContext:{clarificationInput:{status:'missing'}}, workflowSnapshot:{name:'交付 LOOP'}};
+  for (const [prompt, expected] of [
+    ['- 功能范围与业务规则\n- 原型的关键操作与反馈', ['功能范围与业务规则', '原型的关键操作与反馈']],
+    ['1. 字段语义与默认值\r\n2. 索引和约束', ['字段语义与默认值', '索引和约束']],
+    ['正常、边界和异常覆盖\n\n前置条件、步骤和预期', ['正常、边界和异常覆盖', '前置条件、步骤和预期']],
+    ['核对旧流程的交付物', ['核对旧流程的交付物']],
+    ['- <img src=x onerror=alert(1)>', ['<img src=x onerror=alert(1)>']],
+  ]) {
+    const root = app.document.createElement('div');
+    root.innerHTML = app.evaluate(`approvalQuestionHTML({},${JSON.stringify(run)},${JSON.stringify({type:'approval',taskPrompt:prompt})})`);
+    assert.deepEqual([...root.querySelectorAll('li')].map(item=>item.textContent), expected);
+    assert.doesNotMatch(root.textContent, /为什么需要人工确认|交付 LOOP|澄清结论/);
+    assert.equal(root.querySelector('img'), null);
+  }
+  const gate = {gateResult:{actionRequired:'确认本次范围变更',summary:'存在待决问题',findings:[{title:'是否包含历史数据？'}]}};
+  const html = app.evaluate(`approvalQuestionHTML(${JSON.stringify(gate)},${JSON.stringify(run)},{type:'approval',taskPrompt:'常规清单'})`);
+  assert.match(html, /确认本次范围变更/);
+  assert.match(html, /存在待决问题/);
+  assert.match(html, /是否包含历史数据？/);
+  assert.doesNotMatch(html, /常规清单|澄清结论/);
+  assert.match(app.evaluate(`approvalQuestionHTML({},null,{type:'approval'})`), /请核对交付物和依据/);
+});
+
 test('approval helpers explain gates, failures, pauses, and contextual payloads', async (t) => {
   const app = await loadApp();
   t.after(app.close);
@@ -126,6 +174,11 @@ test('approval list sends context and removes the approved run after refreshing'
       nodes: [{ id: 'review', name: '验收', type: 'approval', taskPrompt: '确认结果' }], edges: [],
     },
     nodes: { review: { status: 'waiting_approval' } },
+    artifacts: [
+      { id: 'prd', nodeId: 'review', name: 'product', path: 'product/PRD.md' },
+      { id: 'ui', nodeId: 'review', name: 'prototype', path: 'prototype/index.html' },
+    ],
+    artifactCount: 2,
   };
   app.router.get('/api/runs/approval-run', run);
   app.router.post('/api/runs/approval-run/approve', { ok: true });
@@ -143,7 +196,11 @@ test('approval list sends context and removes the approved run after refreshing'
   await app.evaluate(`renderApprovals(true)`);
   const card = app.document.querySelector('#approvalList .ap-card');
   assert.match(card.textContent, /交付 LOOP/);
-  assert.match(card.textContent, /为什么需要人工确认/);
+    assert.match(card.textContent, /待确认事项/);
+  assert.equal(card.querySelector('.approval-question li').textContent, '确认结果');
+  assert.equal(card.querySelector('[data-review-artifact="prd"] span').textContent, 'PRD.md');
+  assert.equal(card.querySelector('[data-review-artifact="ui"] span').textContent, 'index.html');
+
   const draft = card.querySelector('[data-human-context]');
   draft.value = '验收通过，保留截图';
   draft.focus();
@@ -238,4 +295,21 @@ test('skip reasons keep route labels verbatim while naming upstream nodes', asyn
   assert.equal(texts.uniqueNested, texts.graphNested);
   assert.equal(texts.punctuationId, '上游Build Check 已跳过，因此跳过 Join');
   assert.equal(texts.punctuationPointer, '上游Build Check 的产物 classification 字段 /field；0 已跳过 未匹配条件 true；零点节点 已跳过，因此跳过 Join');
+});
+
+test('history refreshes independently and never offers a second decision', async t=>{
+  const app=await loadApp();t.after(app.close);
+  const rows=[{node:'审核',workflow:'交付',attempt:2,note:'<img src=x>',result:'gate.approved',timestamp:'2026-12-01T01:00:00Z'},
+    {node:'审核',workflow:'交付',attempt:1,note:'需修改',result:'gate.rejected',timestamp:'2026-11-30T01:00:00Z'}];
+  app.router.get('/api/approvals/history',rows);
+  await app.evaluate("selectApprovalView('history')");
+  const host=app.document.querySelector('#approvalHistory');
+  assert.match(host.textContent,/已通过.*第 2 轮.*已退回.*第 1 轮/s);
+  assert.equal(host.querySelector('button,input,img'),null);
+  app.router.get('/api/approvals/history',[]);
+  await app.evaluate('renderApprovals(false)');
+  assert.match(host.textContent,/暂无审批历史/);
+  app.evaluate('api=async()=>{throw Error("offline")}');
+  await app.evaluate('renderApprovals(false)');
+  assert.match(host.textContent,/加载失败/);
 });

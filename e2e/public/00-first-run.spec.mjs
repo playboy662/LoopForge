@@ -56,7 +56,8 @@ test('the home page guides a new account and explains the missing model key',asy
   await expect(page.locator('#projectSwitcher option[value="welcome"]')).toHaveCount(1);
   const input=await openHome(page);
   const frame=chat(page);
-  await expect(frame.locator('.home-starter')).toHaveCount(3);
+  await expect(frame.locator('.home-welcome')).toBeVisible();
+  await expect(frame.locator('.home-starters, .home-starter, [data-starter]')).toHaveCount(0);
   await input.fill('First question after installing');
   await openExecutorSetup(page);
   await page.keyboard.press('Escape');

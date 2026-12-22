@@ -175,19 +175,61 @@ function renderReqWorkflowPreview(){
     host.replaceChildren();
     return;
   }
-  const repositories=reqProjectRepositories(),selected=selectedReqRepositoryIds();
-  const checks=selected.length?selected:[''];
   const artifacts=sopDeclaredArtifacts(workflow);
   host.innerHTML=`<h3>${lfT('流程步骤','Workflow steps')}</h3>${workflowStepsHTML(workflow)}
     <h3>${lfT('已声明产物','Declared artifacts')}</h3>
-    ${artifacts.length?`<ul>${artifacts.map(({name})=>`<li>${escapeHTML(name)}</li>`).join('')}</ul>`:`<p>${lfT('所选流程没有显式声明产物。','This workflow has no declared artifacts.')}</p>`}
-    ${checks.map(()=>'<div class="sop-readiness req-workflow-check" data-req-workflow-check></div>').join('')}`;
-  host.querySelectorAll('[data-req-workflow-check]').forEach((check,index)=>{
-    const repositoryId=checks[index];
-    const repo=repositories.find(item=>item.id===repositoryId);
-    const heading=checks.length>1?lfT(`运行条件 · ${repo?.name||repositoryId}`,`Run requirements · ${repo?.name||repositoryId}`):undefined;
-    void renderWorkflowStartPreflight(check,workflow,{projectId:state.projectFilter,repositoryId,hideSteps:true,heading});
-  });
+    ${artifacts.length?`<ul>${artifacts.map(({name})=>`<li>${escapeHTML(name)}</li>`).join('')}</ul>`:`<p>${lfT('所选流程没有显式声明产物。','This workflow has no declared artifacts.')}</p>`}`;
+}
+function reqConfigLink(route,label){
+  const project=encodeURIComponent(state.projectFilter||'');
+  return `<a href="/?projectId=${project}#/${escapeHTML(route)}" target="_blank" rel="noopener">${escapeHTML(label)} ↗</a>`;
+}
+// Configuration opens separately so unsaved text, branch choices and local
+// files stay in this composer. A preflight never creates or dispatches a run.
+function renderReqReadiness(){
+  const host=$('#reqReadiness');
+  if(!host||!requirementComposerOpen())return;
+  const workflowId=selectedReqWorkflowId();
+  const workflow=(state.data.workflows||[]).find(w=>w.id===workflowId);
+  const missing=!runnableWorkflowOptions().length;
+  host.hidden=!workflow&&!missing;
+  host.replaceChildren();
+  if(missing){
+    host.innerHTML=lfT('没有可运行的流程，仍可只建单。','No runnable workflow. You can still create a requirement.')+' '+reqConfigLink('sops',lfT('配置流程','Set up workflows'));
+    return;
+  }
+  if(!workflow)return;
+  const selected=selectedReqRepositoryIds();
+  const ids=selected.length?selected:[''];
+  const repos=reqProjectRepositories();
+  host.innerHTML=`<div class="req-check-head"><b>${lfT('运行准备','Run readiness')}</b><button type="button" class="button quiet small" data-refresh-check>${lfT('重新检查','Check again')}</button></div>`;
+  host.querySelector('[data-refresh-check]').onclick=renderReqReadiness;
+  for(const repositoryId of ids){
+    const row=document.createElement('div');
+    row.className='req-workflow-check';
+    host.append(row);
+    const repo=repos.find(item=>item.id===repositoryId);
+    const heading=ids.length>1?repo?.name||repositoryId:'';
+    void renderWorkflowStartPreflight(row,workflow,{projectId:state.projectFilter,repositoryId,hideSteps:true,heading,compact:true});
+  }
+}
+function reqReadinessSummary(check,summary,details){
+  const links=new Map();
+  const executors=check.executors||[];
+  if(executors.some(ex=>!ex.configured))links.set('settings/executors',lfT('配置执行器','Configure executor'));
+  for(const row of check.requirementChecks||[]){
+    if(row.status==='configured')continue;
+    const meta=GENERIC_REQUIREMENT_CHECKS[row.key];
+    if(row.key==='gongfeng-git-token')links.set('settings/credential/gitHttpCredentials',lfT('配置 Git 访问令牌','Set up Git access token'));
+    if(meta?.fix==='mcp')links.set('mcp',lfT('配置 MCP','Configure MCP'));
+  }
+  if(check.blocker&&!links.size){
+    links.set('settings',lfT('个人配置','Personal settings'));
+    links.set('runners',lfT('执行机器','Runners'));
+    links.set('sandboxes',lfT('沙箱','Sandboxes'));
+  }
+  return summary+[...links].map(([route,label])=>reqConfigLink(route,label)).join(' ')+
+    `<details><summary>${lfT('检查明细','Check details')}</summary>${details}</details>`;
 }
 function reqUsesSOP(){
   return state.reqDelivery!=='none'&&runnableWorkflowOptions().length>0;
@@ -207,10 +249,11 @@ function renderReqDelivery(){
     }
   });
   const hint=$('#reqDeliverySOPHint');
-  if(hint)hint.textContent=hasSOP?'按选定的 LOOP 流程跑，可手动或定时触发':'当前项目还没有可运行的 LOOP';
+  if(hint)hint.textContent=hasSOP?lfT('创建后另行触发','Start separately after creation'):'当前项目还没有可运行的 LOOP';
   const field=$('#reqWorkflowField');
   if(field)field.hidden=delivery!=='sop';
   renderReqWorkflowPreview();
+  renderReqReadiness();
   hydrateReqIcons($('#reqDelivery'));
 }
 function setReqDelivery(delivery){
@@ -236,6 +279,7 @@ function setReqRepositoryIds(ids){
   host.dataset.ids=JSON.stringify([...new Set((ids||[]).filter(id=>known.has(id)))]);
   renderReqRepositoryPicker();
   renderReqWorkflowPreview();
+  if($('#reqReadiness'))renderReqReadiness();
   persistRequirementComposer();
 }
 function renderReqRepositoryPicker(){
@@ -292,6 +336,11 @@ function renderReqRepoChip(){
   const chip=$('#reqRepoChip');
   if(!chip)return;
   chip.hidden=!reqProjectRepositories().length;
+  const empty=$('#reqRepoEmpty');
+  if(empty){
+    empty.hidden=!chip.hidden;
+    if(chip.hidden)empty.innerHTML=lfT('未绑定仓库。文档类流程可跳过。','No repository. Optional for document-only workflows.')+' '+reqConfigLink('projects/'+encodeURIComponent(state.projectFilter)+'/repos',lfT('绑定 GitLab HTTP(S) 仓库','Add GitLab HTTP(S) repository'));
+  }
   const label=$('#reqRepoChipLabel');
   if(!label)return;
   const branch=selectedReqBaseBranch();
@@ -316,7 +365,7 @@ function renderReqContext(){
   renderReqDelivery();
 }
 function reqFooterNote(){
-  return reqUsesSOP()?'建单后可在详情里触发 LOOP，也可以先去对话里把需求聊清楚':'不绑定 LOOP，定时任务也不会自动认领；以后想跑 LOOP 可在详情里选择';
+  return reqUsesSOP()?lfT('创建不启动运行，可在详情里触发 LOOP。','Creating does not start a run. Start it from details.'):lfT('只建单，定时任务也不会自动认领。','Create only. Scheduled jobs will skip this requirement.');
 }
 function renderReqFooter(){
   const creating=!!state.reqCreating;
@@ -424,6 +473,8 @@ function clearRequirementComposer(){
 function resetRequirementComposer(){
   Object.assign(state,{reqCreating:'',reqTarget:'local',reqDelivery:'sop'});
   const preview=$('#reqWorkflowPreview');if(preview)preview.open=false;
+  const advanced=$('#reqAdvanced');if(advanced)advanced.open=false;
+  toggleReqRepoPopover(false);
   ['#reqBaseBranch','#reqTitle','#chatInput'].forEach(id=>{const el=$(id);if(el)el.value=''});
   reqAttachments.splice(0).forEach(({url})=>{if(url)URL.revokeObjectURL(url)});
   renderReqAttachments();
@@ -459,6 +510,7 @@ function restoreRequirementComposer(){
   if(!raw?.open)return false;
   applyRequirementComposerDraft(raw);
   $('#requirementModal').classList.add('open');
+  renderReqReadiness();
   persistRequirementComposer();
   return true;
 }
@@ -477,8 +529,9 @@ function openRequirementWizard(){
   resetRequirementComposer();
   clearRequirementComposer();
   $('#requirementModal').classList.add('open');
+  renderReqReadiness();
   persistRequirementComposer();
-  setTimeout(()=>$('#reqTitle').focus(),0);
+  setTimeout(()=>$('#chatInput').focus(),0);
 }
 function parseClarifyPayload(data){
   if(data?.parsed && typeof data.parsed==='object') return normalizeClarifyParsed(data.parsed);
@@ -546,7 +599,7 @@ async function createIssueFromChat(target,mode){
   const toChat=mode==='chat';
   if(target!=='local'&&target!=='tapd')return toast('请选择平台或 TAPD');
   const draft=collectRequirementDraft();
-  if(!draft.title&&!draft.description&&!reqAttachments.length){$('#reqTitle')?.focus();return toast('请填写标题或描述')}
+  if(!draft.title&&!draft.description&&!reqAttachments.length){$('#chatInput')?.focus();return toast('请填写标题或描述')}
   if(target==='tapd'&&!projectTAPDReady())return toast('当前项目未配置 TAPD');
   if(state.reqCreating)return toast('正在建单，请勿重复点击');
   const useSOP=reqUsesSOP();

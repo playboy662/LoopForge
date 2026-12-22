@@ -23,10 +23,6 @@
   color: var(--hui-text);
   font: 13px/1.5 var(--hui-sans);
 }
-/* 仓库弹出层需要越过滚动容器 */
-#requirementModal .req-wizard:has(.req-ghost-sel.is-open),
-#requirementModal .req-wizard:has(.req-ghost-sel.is-open) .req-wizard-body { overflow: visible; }
-
 /* ---------- 头部 ---------- */
 #requirementModal .req-wizard-head {
   display: flex;
@@ -141,7 +137,7 @@
   display: block;
   box-sizing: border-box;
   width: 100%;
-  min-height: 148px;
+  min-height: 112px;
   max-height: 260px;
   margin: 0;
   padding: 16px 18px 6px;
@@ -245,13 +241,11 @@
   box-shadow: var(--hui-popover-shadow) !important;
 }
 #requirementModal .req-popover {
-  position: absolute;
+  position: relative;
   z-index: 30;
-  top: calc(100% + 6px);
-  left: 0;
+  margin-top: 6px;
   box-sizing: border-box;
-  width: 360px;
-  max-width: calc(100vw - 48px);
+  width: 100%;
   border: 1px solid var(--hui-border);
   border-radius: 10px;
   background: var(--hui-surface);
@@ -415,4 +409,43 @@
 }
 @media (prefers-reduced-motion: reduce) {
   #requirementModal * { animation: none !important; transition: none !important; }
+}
+
+#requirementModal .req-form { gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#requirementModal #reqWorkflowField,
+#requirementModal #reqWorkflowField + .req-field { grid-column: auto; }
+#requirementModal #reqRepoChipToggle {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 34px !important;
+  border-color: var(--hui-border) !important;
+}
+#requirementModal #reqRepoChipToggle .req-chev { margin-left: auto; }
+#requirementModal #reqReadiness {
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--hui-accent) 5%, var(--hui-surface));
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#requirementModal .req-check-head { display: flex; align-items: center; justify-content: space-between; }
+#requirementModal .req-check-head button { height: 26px; min-height: 26px; color: var(--hui-accent); }
+#requirementModal :is(#reqAdvanced, #reqReadiness) summary { cursor: pointer; font-size: 12px; color: var(--hui-secondary); }
+#requirementModal #reqAdvanced .req-field { margin-top: 12px; }
+#requirementModal :is(#reqReadiness, #reqRepoEmpty) a { color: var(--hui-accent); margin-right: 8px; }
+#requirementModal .req-workflow-check :is(p,dl,h2) { margin: 4px 0; font-size: 12px; }
+#requirementModal .req-workflow-check :is(ul,dd) { padding-left: 15px; margin: 4px 0; }
+#requirementModal .req-workflow-check summary { margin-top: 6px; }
+#requirementModal .req-wizard-foot { flex-wrap: wrap; }
+#requirementModal .req-foot-note { white-space: normal; }
+@media (max-width: 620px) {
+  #requirementModal .req-wizard { top: 12px; max-height: calc(100dvh - 24px); }
+  #requirementModal .req-wizard-body { padding: 14px; }
+  #requirementModal .req-form { grid-template-columns: minmax(0, 1fr); }
+  #requirementModal .req-dest { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #requirementModal .req-markdown-hint { display: none; }
+  #requirementModal .req-wizard-foot { padding: 10px 12px; }
+  #requirementModal .req-foot-note { display: block; flex-basis: 100%; }
+  #requirementModal .req-wizard-foot .button { padding: 0 8px; font-size: 12px; }
 }

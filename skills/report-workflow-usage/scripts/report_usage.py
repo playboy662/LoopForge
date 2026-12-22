@@ -71,7 +71,7 @@ def validate_report(value):
         fail("usage must contain 1–64 model summaries")
     seen = set()
     for item in usage:
-        fields(item, "provider model inputTokens outputTokens cacheReadTokens cacheWriteTokens reasoningTokens costUsd costStatus", "usage item")
+        fields(item, "provider model inputTokens outputTokens cacheReadTokens cacheWriteTokens reasoningTokens costUsd costCny costStatus", "usage item")
         for key in ("provider", "model"):
             text(item, key, 128)
         identity = (item["provider"], item["model"])
@@ -85,12 +85,16 @@ def validate_report(value):
         if item.get("cacheReadTokens", 0) + item.get("cacheWriteTokens", 0) > item["inputTokens"] or item.get("reasoningTokens", 0) > item["outputTokens"]:
             fail("cache/reasoning counts must be subsets of input/output")
         status, amount = item.get("costStatus"), item.get("costUsd")
+        if item.get("costCny") is not None:
+            if amount is not None:
+                fail("provide one currency per usage item")
+            amount = item["costCny"]
         if status == "unknown":
             if amount is not None:
                 fail("unknown cost must be null")
         elif status in ("reported", "estimated"):
             if type(amount) not in (int, float) or not 0 <= amount <= 10**9 or not math.isfinite(amount):
-                fail("known cost must be a finite, non-negative USD amount")
+                fail("known cost must be a finite, non-negative USD or CNY amount")
         else:
             fail("costStatus must be reported, estimated or unknown")
     return value

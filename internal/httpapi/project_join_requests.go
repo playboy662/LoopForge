@@ -35,12 +35,8 @@ func (h *projectsHandlers) createJoinRequest(c *gin.Context) {
 		return
 	}
 	p, found := h.repo.Project(c.Param("id"))
-	if !found || p.ArchivedAt != nil {
+	if !found || p.ArchivedAt != nil || !h.projectReadAllowed(c.Request, p) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "项目不存在或已删除"})
-		return
-	}
-	if p.OwnerID == 0 && len(p.Members) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "该项目对所有人开放，无需申请"})
 		return
 	}
 	var body struct {
@@ -100,7 +96,7 @@ func (h *projectsHandlers) joinRequests(c *gin.Context) {
 			a = access{mayReview: admin || found && domain.CanReviewProjectJoin(p, uid), member: found && p.HasMember(uid)}
 			projects[v.ProjectID] = a
 		}
-		if a.mayReview || v.UserID == uid {
+		if a.mayReview || (a.member && v.UserID == uid) {
 			out = append(out, listedRequest{ProjectJoinRequest: v, ViewerIsProjectMember: a.member})
 		}
 	}
@@ -160,6 +156,9 @@ func (h *projectsHandlers) withdrawJoinRequest(c *gin.Context) {
 		return
 	}
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	if v, found := h.repo.ProjectJoinRequest(id); found && !h.requireProjectReader(c, v.ProjectID) {
+		return
+	}
 	v, err := h.repo.WithdrawProjectJoinRequest(id, uid)
 	if err != nil {
 		respond(c, err)

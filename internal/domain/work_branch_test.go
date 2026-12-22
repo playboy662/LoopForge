@@ -5,6 +5,20 @@ import (
 	"time"
 )
 
+func TestIssueKeyNamingRetainsOnlyValidPrefixes(t *testing.T) {
+	for _, prefix := range []string{"", "feature/", "team/work-"} {
+		got, err := (WorkBranchNaming{Mode: WorkBranchNamingIssueKey, Prefix: prefix, Model: "unused"}).Normalize()
+		if err != nil || got.Prefix != prefix || got.Model != "" {
+			t.Fatalf("prefix %q: %+v, %v", prefix, got, err)
+		}
+	}
+	for _, prefix := range []string{"-option/", "refs/heads/", "feature//", "../", "bad name/"} {
+		if _, err := (WorkBranchNaming{Mode: WorkBranchNamingIssueKey, Prefix: prefix}).Normalize(); err == nil {
+			t.Fatalf("invalid prefix %q accepted", prefix)
+		}
+	}
+}
+
 func TestDefaultWorkBranch(t *testing.T) {
 	now := time.Date(2026, 8, 31, 15, 30, 0, 0, time.Local)
 

@@ -6,12 +6,11 @@ import (
 	"strings"
 )
 
-const AnalyticsUSDToCNY = 7.0
-const AnalyticsPricingVersion = "reported-first-2026-11-22"
+const AnalyticsPricingVersion = "native-2026-12-22"
 
 // TokenPrice is the published standard short-context price per million tokens.
 // Currency identifies the native tariff; RMB rates are used directly rather
-// than derived from dollar tariffs. Analytics keeps USD equivalents for compatibility.
+// than derived from dollar tariffs. USD fields contain only USD.
 // Sources and the limits of aggregate-token estimates are in docs/token-pricing.md.
 type TokenPrice struct {
 	Currency                             string
@@ -125,8 +124,7 @@ func IsHYModel(model string) bool {
 	return model == "hy" || strings.HasPrefix(model, "hy-") || strings.HasPrefix(model, "hy.") || hyVersionedModel.MatchString(model) || strings.HasPrefix(model, "hunyuan")
 }
 
-// AnalyticsPricedUsage never mutates stored billing facts. CostUSD in the
-// projection is a USD equivalent of the CNY statistic for legacy consumers.
+// AnalyticsPricedUsage never mutates stored billing facts. CostUSD contains USD only.
 // Inclusive input (Codex, CodeBuddy, external API) includes caches; Anthropic
 // (Claude Code) input excludes them. See UsageInputIncludesCache.
 func AnalyticsPricedUsage(model string, usage TokenUsage, inclusiveInput bool) TokenUsage {
@@ -138,13 +136,21 @@ func AnalyticsPricedUsage(model string, usage TokenUsage, inclusiveInput bool) T
 	// Model/token splits are needed only for the public-price fallback.
 	if status == "reported" && validCost {
 		out.CostStatus = "reported"
+		out.NativeCosts = usage.CostBreakdown()
+		out.CostUSD = out.NativeCosts.USD
 		return out
 	}
-	if usage.CostPricingVersion == AnalyticsPricingVersion && validCost && (status == "estimated" || status == "unknown") {
+	if usage.CostPricingVersion != "" && validCost && (status == "estimated" || status == "unknown") {
 		// Conversation retries may combine actual reports with estimates or
 		// incomplete usage. Each invocation has already been priced once.
+		out.NativeCosts = usage.CostBreakdown()
+		out.CostUSD = out.NativeCosts.USD
+		if out.NativeCosts.ConvertedUSD > 0 {
+			out.CostStatus = "unknown"
+		}
 		return out
 	}
+	out.NativeCosts = NativeCosts{}
 	out.CostUSD, out.CostStatus = 0, "unknown"
 	if IsHYModel(model) {
 		// Without a reported bill, Hy / Hunyuan uses the platform's free tariff.
@@ -175,9 +181,45 @@ func AnalyticsPricedUsage(model string, usage TokenUsage, inclusiveInput bool) T
 		}
 	}
 	cost := (float64(input)*price.Input + float64(usage.OutputTokens)*price.Output + float64(usage.CacheReadTokens)*price.CacheRead + float64(usage.CacheWriteTokens)*price.CacheWrite) / 1e6
+	out.NativeCosts.Estimated = true
 	if price.Currency == "CNY" {
-		cost /= AnalyticsUSDToCNY
+		out.NativeCosts.CNY = cost
+	} else {
+		out.NativeCosts.USD = cost
 	}
-	out.CostUSD, out.CostStatus = cost, "estimated"
+	out.CostUSD, out.CostStatus = out.NativeCosts.USD, "estimated"
 	return out
+}
+
+// NativeCosts retains public tariff amounts in the tariff currency. Reported bills
+// arrive as total_cost_usd. Historical mixed totals have no reliable split.
+type NativeCosts struct {
+	USD          float64 `json:"USD,omitempty"`
+	CNY          float64 `json:"CNY,omitempty"`
+	ConvertedUSD float64 `json:"convertedUsd,omitempty"`
+	Estimated    bool    `json:"estimated,omitempty"`
+	ReportedCNY  bool    `json:"reportedCny,omitempty"`
+	Reported     bool    `json:"reported,omitempty"`
+}
+
+func (c *NativeCosts) Add(other NativeCosts) {
+	c.USD += other.USD
+	c.CNY += other.CNY
+	c.ConvertedUSD += other.ConvertedUSD
+	c.Estimated = c.Estimated || other.Estimated
+	c.Reported = c.Reported || other.Reported
+	c.ReportedCNY = c.ReportedCNY || other.ReportedCNY
+}
+
+func (u TokenUsage) CostBreakdown() NativeCosts {
+	if u.NativeCosts != (NativeCosts{}) {
+		return u.NativeCosts
+	}
+	if strings.EqualFold(strings.TrimSpace(u.CostStatus), "reported") {
+		return NativeCosts{USD: u.CostUSD, Reported: true}
+	}
+	if u.CostUSD > 0 {
+		return NativeCosts{ConvertedUSD: u.CostUSD}
+	}
+	return NativeCosts{}
 }

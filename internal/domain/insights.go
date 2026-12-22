@@ -30,6 +30,7 @@ type InsightUsage struct {
 	CacheReadTokens  int64    `json:"cacheReadTokens"`
 	CacheWriteTokens int64    `json:"cacheWriteTokens"`
 	ReasoningTokens  int64    `json:"reasoningTokens"`
+	CostCNY          *float64 `json:"costCny,omitempty"`
 	CostUSD          *float64 `json:"costUsd"`
 	CostStatus       string   `json:"costStatus"`
 }

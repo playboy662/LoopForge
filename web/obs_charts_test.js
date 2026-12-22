@@ -163,7 +163,7 @@ function makeContext({ echarts, reduced } = {}) {
     paginateList: (key, items) => ({ items, total: items.length, size: 20, page: 1, pages: 1, start: 0, end: items.length }),
     pagerHTML: () => '', bindPager() {}, resetListPage() {}, resetListPages() {}, listPageSize: () => 20,
     // i18n.js loads before the app and defines lfT; Chinese mode returns the Chinese copy.
-    lfT: zh => zh,
+    lfT: zh => zh, projectDisplayName: project => project.name || project.id,
   };
   ctx.window = ctx;
   if (echarts) ctx.echarts = echarts;
@@ -213,9 +213,12 @@ function fireVisible(ctx) {
   assert.ok(!ctx.obsTrendOption(points, 'tokens', '', prev, opts).tooltip.formatter([{ dataIndex: 0 }]).includes('上一周期'));
   same(ctx.obsTrendOption(points, 'tokens', '', null, opts).series[0].data, [100, 300, 200]);
   same(ctx.obsTrendOption(points, 'rate', '', null, opts).series[0].data, [100, 75, 100]);
+  const usd = ctx.obsTrendOption(points, 'usd', '', prev, opts);
+  same(usd.series[1].data, [1, 3, 2], 'USD series is independent of CNY');
+  assert.equal(usd.yAxis.axisLabel.formatter(3), 'USD 3.00');
   const costs = ctx.obsTrendOption(points, 'cost', '', prev, opts);
   same(costs.series[0].data, [null, 2.8, 0], 'previous costs use CNY');
-  same(costs.series[1].data, [7, 21, 14], 'current costs use CNY, not legacy USD equivalents');
+  same(costs.series[1].data, [7, 21, 14], 'CNY series preserves yuan amounts');
   assert.equal(costs.yAxis.axisLabel.formatter(21), '¥21.00');
   assert.match(costs.tooltip.formatter([{ dataIndex: 1 }]), /¥21\.00/);
 

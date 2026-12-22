@@ -150,7 +150,7 @@ func TestCodeBuddyMessageUsageDoesNotResetCumulativeCursor(t *testing.T) {
 			t.Fatalf("message snapshots rebilled cumulative usage: %+v", usage)
 		}
 		priced := domain.AnalyticsPricedUsage("claude-sonnet-4-6", usage, false)
-		if math.Abs(priced.CostUSD*domain.AnalyticsUSDToCNY-.0105) > 1e-10 {
+		if math.Abs(priced.CostUSD-.0015) > 1e-10 {
 			t.Fatalf("public-price estimate includes duplicate usage: %+v", priced)
 		}
 	}

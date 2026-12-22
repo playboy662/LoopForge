@@ -18,22 +18,17 @@ async function englishPage() {
 
 const HOME = [
   '从需求到分步交付。',
-  '描述需求，得到拆解步骤、配置草稿或 LOOP 与角色建议；绑定仓库后可改代码并发起 PR。',
+  '描述需求，得到拆解步骤、配置草稿或 LOOP 与角色建议；绑定仓库后可改代码并发起 MR。',
   '聊聊你的想法，或交给我一件事',
   '告诉我接下来想做点什么',
-  '可以这样开始',
-  '项目快速接入',
-  '检查运行环境',
-  '选用交付流程（LOOP）',
-  '填入环境检查问题',
-  '填入流程选择问题',
+  '新建或接入项目',
   '新对话',
   '个人',
   '定时任务',
   '展开其余 142 条',
   '3 条未读',
   '2 个运行中',
-  'LoopForge 云端',
+  '数字员工 云端',
   '默认',
   '思考强度',
   '请求批准',
@@ -58,10 +53,10 @@ test('the chat frame loads the same English rewrite as the shell', async () => {
 test('English mode translates the chat home, including counts and named controls', async (t) => {
   const window = await englishPage();
   t.after(() => window.close());
-  for (const text of HOME) assert.doesNotMatch(window.lfTranslate(text), HAN, text);
+  for (const text of HOME) assert.doesNotMatch(window.lfTranslate(text).replaceAll('数字员工', ''), HAN, text);
   assert.equal(window.lfTranslate('从需求到分步交付。'), 'From a requirement to step-by-step delivery.');
   assert.equal(window.lfTranslate('展开其余 142 条'), 'Show 142 more');
-  assert.equal(window.lfTranslate('执行机器：LoopForge 云端'), 'Runner: LoopForge cloud');
+  assert.equal(window.lfTranslate('执行机器：数字员工 云端'), 'Runner: 数字员工 cloud');
   const project = window.lfTranslate('当前项目：规划边，切换项目');
   assert.match(project, /规划边/);
   assert.doesNotMatch(project, /切换项目|当前项目/);
@@ -119,7 +114,7 @@ test('English mode leaves names and messages people typed as written, even when 
 test('English mode translates the placeholder in a chat sentence but not a name in the same slot', async (t) => {
   const window = await englishPage();
   t.after(() => window.close());
-  assert.equal(window.lfTranslate('执行机器：LoopForge 云端'), 'Runner: LoopForge cloud');
+  assert.equal(window.lfTranslate('执行机器：数字员工 云端'), 'Runner: 数字员工 cloud');
   assert.equal(window.lfTranslate('执行机器：在线'), 'Runner: 在线');
   assert.equal(window.lfTranslate('运行环境：由 Agent 选择'), 'Environment: Let the agent choose');
   assert.equal(window.lfTranslate('运行环境：取消'), 'Environment: 取消');

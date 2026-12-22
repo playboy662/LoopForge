@@ -1,9 +1,11 @@
 import React, { useId } from "react";
+import { localId } from "./local-id";
+import HarnessIcon from "./HarnessIcon";
 import HomeLogo from "./HomeLogo";
 import "./home-welcome.css";
 
 const subtitle = "从需求到分步交付。";
-const lead = "描述需求，得到拆解步骤、配置草稿或 LOOP 与角色建议；绑定仓库后可改代码并发起 PR。";
+const lead = "描述需求，得到拆解步骤、配置草稿或 LOOP 与角色建议；绑定仓库后可改代码并发起 MR。";
 
 function TitleSweep() {
   const identity = useId().replaceAll(":", "");
@@ -51,8 +53,8 @@ export default function HomeWelcome() {
         <HomeLogo />
         <div className="home-welcome-copy">
           <h1 className="home-welcome-title">
-            <span className="home-welcome-title-ink">LoopForge</span>
-            <span className="home-welcome-title-light" aria-hidden="true">LoopForge</span>
+            <span className="home-welcome-title-ink">数字员工</span>
+            <span className="home-welcome-title-light" aria-hidden="true">数字员工</span>
             <TitleSweep />
           </h1>
           <p className="home-welcome-subtitle">
@@ -66,5 +68,43 @@ export default function HomeWelcome() {
       </div>
       <p className="home-welcome-lead">{lead}</p>
     </div>
+  );
+}
+
+const overviewLabels = [
+  ["mine", "我的需求", "doc"],
+  ["running", "执行中", "metric-running"],
+  ["pending", "待我确认", "gate"],
+  ["failed", "执行失败", "alert"],
+];
+
+export function PersonalOverview({ projectId }) {
+  const [overview, setOverview] = React.useState(null);
+  React.useEffect(() => {
+    if (window.parent === window) return;
+    const requestId = localId("overview");
+    function receive(event) {
+      if (event.source !== window.parent || event.origin !== location.origin) return;
+      if (event.data?.type !== "agentflow-overview" || event.data.requestId !== requestId) return;
+      setOverview(event.data.counts ? event.data : null);
+    }
+    window.addEventListener("message", receive);
+    window.parent.postMessage({ type: "agentflow-overview-request", projectId, requestId }, location.origin);
+    return () => window.removeEventListener("message", receive);
+  }, [projectId]);
+
+  if (!overview) return null;
+  const { counts, scope, requestId } = overview;
+  return (
+    <nav className="personal-overview" aria-label="个人概览">
+      {overviewLabels.map(([key, label, icon]) => (
+        <button type="button" key={key} data-overview={key}
+          onClick={() => window.parent.postMessage({ type: "agentflow-overview-open", scope, requestId, key }, location.origin)}>
+          <span className="overview-icon"><HarnessIcon name={icon} size={17} /></span>
+          <span className="overview-label">{key === "mine" && document.documentElement.dataset.lang === "en" ? "My work" : label}</span>
+          <strong>{counts[key]}</strong>
+        </button>
+      ))}
+    </nav>
   );
 }

@@ -284,14 +284,18 @@ type scheduleJobExecutionStatRow struct {
 	DurationMs int64     `gorm:"column:duration_ms;not null;default:0"`
 	// Token usage of the AI prompts, priced when each execution finished
 	// (the hour mixes models, so it cannot be priced afterwards).
-	Metered          int     `gorm:"column:metered;not null;default:0"`
-	TokensTotal      int64   `gorm:"column:tokens_total;not null;default:0"`
-	TokensInput      int64   `gorm:"column:tokens_input;not null;default:0"`
-	TokensOutput     int64   `gorm:"column:tokens_output;not null;default:0"`
-	TokensCacheRead  int64   `gorm:"column:tokens_cache_read;not null;default:0"`
-	TokensCacheWrite int64   `gorm:"column:tokens_cache_write;not null;default:0"`
-	Priced           int     `gorm:"column:priced;not null;default:0"`
-	CostUSD          float64 `gorm:"column:cost_usd;not null;default:0"`
+	Metered          int   `gorm:"column:metered;not null;default:0"`
+	TokensTotal      int64 `gorm:"column:tokens_total;not null;default:0"`
+	TokensInput      int64 `gorm:"column:tokens_input;not null;default:0"`
+	TokensOutput     int64 `gorm:"column:tokens_output;not null;default:0"`
+	TokensCacheRead  int64 `gorm:"column:tokens_cache_read;not null;default:0"`
+	TokensCacheWrite int64 `gorm:"column:tokens_cache_write;not null;default:0"`
+	Priced           int   `gorm:"column:priced;not null;default:0"`
+	// Legacy cost_usd mixed converted estimates with reports. Leave it untouched.
+	CostUSD      float64 `gorm:"column:cost_usd;not null;default:0"`
+	NativeUSD    float64 `gorm:"column:native_usd;not null;default:0;comment:原币美元金额"`
+	NativeCNY    float64 `gorm:"column:native_cny;not null;default:0;comment:原币人民币金额"`
+	NativePriced int     `gorm:"column:native_priced;not null;default:0;comment:按原币计价的执行次数"`
 }
 
 func (scheduleJobExecutionStatRow) TableName() string { return "schedule_job_execution_stats" }

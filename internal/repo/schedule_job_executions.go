@@ -2,7 +2,6 @@ package repo
 
 import (
 	"encoding/json"
-	"math"
 	"strings"
 	"time"
 
@@ -78,7 +77,9 @@ func (r *CatalogRepo) PutScheduleJobExecution(e domain.ScheduleJobExecution) err
 }
 
 func (r *CatalogRepo) ScheduleJobExecution(id string) (domain.ScheduleJobExecution, bool) {
-	return payloadOne[domain.ScheduleJobExecution](r.DB, "schedule_job_executions", id)
+	e, ok := payloadOne[domain.ScheduleJobExecution](r.DB, "schedule_job_executions", id)
+	e.NormalizeCosts()
+	return e, ok
 }
 
 // scheduleExecutionStatsRetention bounds the hourly statistics; the dashboard
@@ -119,9 +120,11 @@ func countScheduleJobExecution(tx *gorm.DB, e domain.ScheduleJobExecution) error
 		updates["tokens_output"] = gorm.Expr("tokens_output + ?", u.OutputTokens)
 		updates["tokens_cache_read"] = gorm.Expr("tokens_cache_read + ?", u.CacheReadTokens)
 		updates["tokens_cache_write"] = gorm.Expr("tokens_cache_write + ?", u.CacheWriteTokens)
-		if e.CostCNY != nil {
+		if c := u.CostBreakdown(); c.USD > 0 || c.CNY > 0 || c.Reported || u.CostStatus == "estimated" && c.ConvertedUSD == 0 {
 			updates["priced"] = gorm.Expr("priced + 1")
-			updates["cost_usd"] = gorm.Expr("cost_usd + ?", u.CostUSD)
+			updates["native_usd"] = gorm.Expr("native_usd + ?", c.USD)
+			updates["native_cny"] = gorm.Expr("native_cny + ?", c.CNY)
+			updates["native_priced"] = gorm.Expr("native_priced + 1")
 		}
 	}
 	return tx.Model(&scheduleJobExecutionStatRow{}).Where("job_id = ? AND bucket_hour = ?", e.JobID, hour).Updates(updates).Error
@@ -148,7 +151,7 @@ func (r *CatalogRepo) ScheduleJobExecutionOverview(jobIDs []string, now time.Tim
 		return &current
 	}
 	durations := map[*domain.ScheduleExecutionWindow][2]int64{}
-	costs := map[*domain.ScheduleExecutionWindow]float64{}
+
 	var stats []scheduleJobExecutionStatRow
 	if err := r.DB.Where("job_id IN ? AND bucket_hour >= ?", jobIDs, previousFrom).Find(&stats).Error; err == nil {
 		for _, s := range stats {
@@ -168,7 +171,9 @@ func (r *CatalogRepo) ScheduleJobExecutionOverview(jobIDs []string, now time.Tim
 			w.Tokens.CacheRead += s.TokensCacheRead
 			w.Tokens.CacheWrite += s.TokensCacheWrite
 			w.Priced += s.Priced
-			costs[w] += s.CostUSD
+			w.CostUSD += s.NativeUSD
+			w.CostCNY += s.NativeCNY
+			w.LegacyPriced += s.Priced - s.NativePriced
 		}
 	}
 	var running []*time.Time
@@ -191,7 +196,7 @@ func (r *CatalogRepo) ScheduleJobExecutionOverview(jobIDs []string, now time.Tim
 		if w.Metered > 0 {
 			w.AvgTokens = w.Tokens.Total / int64(w.Metered)
 		}
-		w.CostCNY = math.Round(costs[w]*domain.AnalyticsUSDToCNY*100) / 100
+
 	}
 	return
 }
@@ -232,6 +237,7 @@ func (r *CatalogRepo) ScheduleJobExecutionPage(q ScheduleJobExecutionPageQuery) 
 		for _, row := range rows {
 			var e domain.ScheduleJobExecution
 			if json.Unmarshal(row.Payload, &e) == nil {
+				e.NormalizeCosts()
 				items = append(items, e)
 			}
 		}
@@ -332,6 +338,7 @@ func (r *CatalogRepo) ScheduleJobExecutions(q ScheduleJobExecutionQuery) []domai
 	for _, row := range rows {
 		var e domain.ScheduleJobExecution
 		if json.Unmarshal(row.Payload, &e) == nil {
+			e.NormalizeCosts()
 			out = append(out, e)
 		}
 	}

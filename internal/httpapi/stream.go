@@ -44,6 +44,9 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 	runID := c.Param("id")
 	w := c.Writer
 	r := c.Request
+	// Recheck membership on updates after the initial HTTP guard.
+	user, signedIn := h.requestUser(r, true)
+	restricted := authRequired() && signedIn && !h.isPlatformAdmin(r)
 	updates, cancel, err := h.engine.Subscribe(runID)
 	if err != nil {
 		c.JSON(404, map[string]string{"error": err.Error()})
@@ -65,6 +68,12 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 		case run, open := <-updates:
 			if !open {
 				return
+			}
+			if restricted && !run.IsPersonalWorkspace() {
+				project := h.runProject(run)
+				if project.ID != "" && !project.HasMember(user.ID) {
+					return
+				}
 			}
 			delta := make([]domain.TelemetryEvent, 0)
 			logDelta := make([]domain.LogRecord, 0)
@@ -130,6 +139,9 @@ func (h *streamHandlers) chatClarify(c *gin.Context) {
 	}
 	if request.ProjectID == "" {
 		c.JSON(400, map[string]string{"error": "projectId is required"})
+		return
+	}
+	if !h.requireProjectWriter(c, request.ProjectID) {
 		return
 	}
 	if _, ok := h.repo.Project(request.ProjectID); !ok {

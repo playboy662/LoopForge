@@ -8,6 +8,8 @@ function openGitHTTPCredentials(options = {}) {
   const user = state.currentUser;
   if (!user?.id || user.isGuest) return;
 
+  const gitLabOnly = options.quickAccess === true;
+  const platforms = GIT_HTTP_PLATFORMS.filter(([id]) => !gitLabOnly || id === 'gitlab');
   const previous = $('#gitHTTPCredentialDialog');
   if (previous?.open) return;
   const opener = document.activeElement;
@@ -25,7 +27,7 @@ function openGitHTTPCredentials(options = {}) {
   dialog.setAttribute('aria-labelledby', 'gitHTTPCredentialTitle');
   dialog.innerHTML = `
     <header class="git-ssh-dialog-head">
-      <h2 id="gitHTTPCredentialTitle">Git 访问令牌（按主机）</h2>
+      <h2 id="gitHTTPCredentialTitle">${gitLabOnly ? lfT('GitLab 访问令牌', 'GitLab access tokens') : 'Git 访问令牌（按主机）'}</h2>
       <button type="button" class="credential-btn ghost icon" data-http-cred-close aria-label="关闭">${credentialGlyph('close', 16)}</button>
     </header>
     <p class="git-ssh-description">令牌按协议、主机和端口匹配。平台与工作区使用本轮责任人或发言人的凭据。</p>
@@ -40,15 +42,15 @@ function openGitHTTPCredentials(options = {}) {
           <select name="instance" class="git-http-select"></select>
         </div>
       </label>
-      ${credentialFieldHTML({label:'Git 主机', name:'host', type:'text', placeholder:'github.com 或 gitlab.example.org:8443', hint:'手动输入时填写 HTTPS 主机。HTTP 实例由平台管理员授权。'})}
+      ${credentialFieldHTML({label:'Git 主机', name:'host', type:'text', placeholder:gitLabOnly ? 'gitlab.example.org:8443' : 'github.com 或 gitlab.example.org:8443', hint:'手动输入时填写 HTTPS 主机。HTTP 实例由平台管理员授权。'})}
       <label class="credential-field">
         <span>平台</span>
         <div class="credential-input is-plain">
           <select name="platform" class="git-http-select" aria-label="平台" aria-describedby="gitHTTPCredentialPlatformHint">
-            ${GIT_HTTP_PLATFORMS.map(([value, label]) => `<option value="${value}">${escapeHTML(label)}</option>`).join('')}
+            ${platforms.map(([value, label]) => `<option value="${value}">${escapeHTML(label)}</option>`).join('')}
           </select>
         </div>
-        <small id="gitHTTPCredentialPlatformHint">GitHub 和 GitLab 支持 gh / glab 认证和 PR/MR 合并状态同步。其他平台也可由 Agent 创建 PR/MR，合并状态请到托管平台查看。</small>
+        <small id="gitHTTPCredentialPlatformHint">${gitLabOnly ? lfT('仅用于 GitLab 实例。', 'For GitLab instances only.') : 'GitHub 和 GitLab 支持 gh / glab 认证和 PR/MR 合并状态同步。其他平台也可由 Agent 创建 PR/MR，合并状态请到托管平台查看。'}</small>
       </label>
       ${credentialFieldHTML({label:'名称', name:'name', type:'text', placeholder:'例如 公司 GitLab', hint:null})}
       ${credentialFieldHTML({label:'个人访问令牌', name:'token', placeholder:'粘贴个人访问令牌', hint:'保存后不再显示；编辑时留空保留现有令牌。'})}
@@ -97,8 +99,13 @@ function openGitHTTPCredentials(options = {}) {
     return `<div class="git-ssh-key-summary"><b>${escapeHTML(cred.name)}</b><small><code>${escapeHTML(cred.host)}</code> · ${tags.map(escapeHTML).join(' · ')}</small></div>`;
   }
 
+  function visible(cred) {
+    return !gitLabOnly || (globalThis.LoopForgeGitLabInstance(cred) &&
+      (!cred.host.startsWith('http://') || instances.some(item => item.host === cred.host)));
+  }
+
   function renderList() {
-    list.innerHTML = creds.map(cred => {
+    list.innerHTML = creds.filter(visible).map(cred => {
       const id = escapeHTML(cred.id);
       const verify = cred.host.startsWith('http://')
         ? `<button type="button" class="credential-btn ghost" data-http-cred-verify="${id}">${lfT('检查仓库访问', 'Check repository access')}</button>`
@@ -131,7 +138,7 @@ function openGitHTTPCredentials(options = {}) {
     updateInstanceFields();
     host.value = cred?.host || '';
     host.readOnly = !!cred;
-    platform.value = cred?.platform || options.platform || 'github';
+    platform.value = gitLabOnly ? 'gitlab' : cred?.platform || options.platform || 'github';
     name.value = cred?.name || '';
     name.placeholder = '例如 公司 GitLab';
     username.value = cred?.username || '';
@@ -254,7 +261,8 @@ function openGitHTTPCredentials(options = {}) {
   host.addEventListener('change', () => {
     if (editing) return;
     const scope = globalThis.LoopForgeGitHTTPSHost(host.value);
-    if (scope === 'github.com') platform.value = 'github';
+    if (gitLabOnly) platform.value = 'gitlab';
+    else if (scope === 'github.com') platform.value = 'github';
     else if (/(^|\.)gitlab\./.test(scope)) platform.value = 'gitlab';
     username.placeholder = gitHTTPDefaultUsername(platform.value);
     name.placeholder = scope || '例如 公司 GitLab';
@@ -265,6 +273,9 @@ function openGitHTTPCredentials(options = {}) {
     event.preventDefault();
     if (submit.disabled) return;
     const selected = instanceField.hidden ? null : instances.find(item => item.host === instance.value);
+    if (gitLabOnly && !selected && !editing && !globalThis.LoopForgeGitLabInstance({
+      host:globalThis.LoopForgeGitHTTPSHost(host.value), platform:'gitlab',
+    })) return setStatus(lfT('请输入 GitLab HTTPS 主机，HTTP 请从授权实例中选择。', 'Enter a GitLab HTTPS host or select an approved HTTP instance.'), true);
     const body = selected ? {
       host:selected.host, platform:selected.platform, name:selected.host.slice(0, 80), token:token.value,
       ...(selected.host.startsWith('http://') && username.value.trim() ? {username:username.value.trim()} : {}),
@@ -286,6 +297,7 @@ function openGitHTTPCredentials(options = {}) {
   dialog.addEventListener('close', () => {
     form.reset();
     dialog.remove();
+    options.onClose?.();
     (opener?.isConnected ? opener : $('#credentialPanel [data-credential-add-menu="platform"]'))?.focus({preventScroll:true});
   });
   document.body.append(dialog);
@@ -299,11 +311,12 @@ function openGitHTTPCredentials(options = {}) {
     if (!dialog.open) return;
     creds = Array.isArray(items) ? items : [];
     instances = [secureChoices, plainChoices].flatMap(choices => Array.isArray(choices) ? choices : []);
+    if (gitLabOnly) instances = instances.filter(globalThis.LoopForgeGitLabInstance);
     add.disabled = false;
-    setStatus(creds.length ? '' : '还没有配置 Git 访问令牌');
+    setStatus(creds.some(visible) ? '' : '还没有配置 Git 访问令牌');
     renderList();
-    const selected = creds.find(cred => cred.id === options.id);
+    const selected = options.id && creds.find(cred => visible(cred) && cred.id === options.id);
     if (selected && !selected.managed) openForm(selected);
-    else if (options.add) openForm(null);
+    else if (options.add || (gitLabOnly && !creds.some(visible))) openForm(null);
   }).catch(error => setStatus(error.message, true));
 }

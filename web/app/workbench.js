@@ -25,6 +25,51 @@ function updateApprovalBadge(){
   if(!badge)return;
   badge.hidden=!n;
   badge.textContent=n||'';
+  if(state.homeOverview)postHomeOverview(n);
+}
+
+// Use the same snapshot and predicates as the destination lists. The chat frame
+// receives counts only, never requirements, run records or approver identities.
+function homeOverviewCounts(pending){
+  const pid=state.projectFilter;
+  if(!state.issueSnapshotReady||state.issueSnapshotError||state.currentUser?.isGuest||!(Number(state.currentUser?.id)>0))return null;
+  const projects=new Set(state.data.projects.map(project=>project.id));
+  if(pid&&!projects.has(pid))return null;
+  const mine=(state.data.issues||[]).filter(issue=>
+    (!pid||issue.projectId===pid)&&(!issue.projectId||projects.has(issue.projectId))&&myRequirement(issue));
+  return {
+    mine:mine.length,
+    running:mine.filter(issue=>issueMatchesRunFilter(issue,'running')).length,
+    pending,
+    failed:mine.filter(issue=>issueMatchesRunFilter(issue,'failed')).length
+  };
+}
+function postHomeOverview(pending=approvalItems().length){
+  const request=state.homeOverview;
+  if(!request||activeViewName()!=='collaboration')return;
+  const scope=state.projectFilter;
+  const counts=(!request.projectId||request.projectId===scope)?homeOverviewCounts(pending):null;
+  $('#chatNextFrame')?.contentWindow?.postMessage({type:'agentflow-overview',scope,counts,requestId:request.id},location.origin);
+}
+function refreshHomeOverview(){
+  if(!state.homeOverview||!state.data?.projects||activeViewName()!=='collaboration')return;
+  postHomeOverview();
+  if(!refreshIssuesPending)refreshIssues().then(()=>{if(state.issueSnapshotError)postHomeOverview()});
+}
+function openHomeOverview(message){
+  if(!state.homeOverview||message.requestId!==state.homeOverview.id||message.scope!==state.projectFilter||
+    activeViewName()!=='collaboration'||!homeOverviewCounts(approvalItems().length))return;
+  if(message.key==='pending'){
+    selectApprovalView('pending',false);
+    switchView('approvals');
+    return;
+  }
+  if(!['mine','running','failed'].includes(message.key))return;
+  restoreIssueListSettings({
+    filters:{sourceFilter:'',issueStatusFilter:'',issueAssigneeFilter:'mine',issueRunFilter:message.key==='mine'?'':message.key},
+    query:'',search:'',page:1,view:state.issueView
+  });
+  switchView('issues');
 }
 
 // ================= 个人凭证 =================
@@ -73,9 +118,9 @@ const CREDENTIAL_KINDS=[
     placeholder:'请输入个人访问令牌（PAT）',hint:'保存前会先校验令牌有效性与权限',
     impact:'依赖私有仓库的 LOOP 将无法克隆或推送仓库。'},
   {key:'gitSshKey',group:'platform',name:'Git SSH',short:'Git SSH 密钥',icon:'key',
-    use:'SSH 密钥用于克隆和推送；创建 PR/MR 需要访问令牌',dialog:()=>openGitSSHKeys(),action:'管理密钥'},
-  {key:'gitHttpCredentials',group:'platform',name:'Git HTTPS',short:'Git 访问令牌',icon:'lock',
-    use:'按主机管理 HTTPS 访问令牌，工作区的 git、gh、glab 自动认证',dialog:()=>openGitHTTPCredentials(),action:'管理令牌'},
+    use:'SSH 密钥用于克隆和推送；创建 MR 需要访问令牌',dialog:()=>openGitSSHKeys(),action:'管理密钥'},
+  {key:'gitHttpCredentials',group:'platform',name:'GitLab HTTP(S)',short:'Git 访问令牌',icon:'lock',
+    use:'按主机管理 Git HTTP(S) 访问令牌，用于仓库认证',dialog:()=>openGitHTTPCredentials(),action:'管理令牌'},
   {key:'codeBuddyApiKey',group:'model',name:'CodeBuddy',short:'CodeBuddy API Key',logo:'codebuddy',
     use:'AI 对话与 LOOP 的 CodeBuddy 执行器',
     description:'选择 CodeBuddy 的对话和 LOOP 节点使用此 Key。请选择签发 Key 的网络环境。',
@@ -2619,7 +2664,7 @@ function renderUserProfilePopover() {
         </div>
         <div class="upp-info-item">
           <span class="upp-label">认证方式</span>
-          <span class="upp-value">LoopForge 本地账号</span>
+          <span class="upp-value">数字员工 本地账号</span>
         </div>
       </div>
       <div class="upp-divider"></div>
@@ -2791,5 +2836,5 @@ function renderDashboard(){
   const synced=knownTime(cfg.lastSyncAt),syncResult=logs[0]?.status==='success'?lfT('成功','Succeeded'):logs[0]?.status==='failed'?lfT('失败','Failed'):'';
   $('#dashFeedHint').textContent=synced?lfT(`最近同步 ${synced.toLocaleString()}${syncResult?` · ${syncResult}`:''}`,`Last synced ${synced.toLocaleString()}${syncResult?` · ${syncResult}`:''}`):'从未同步';
   const feed=logs.slice(0,8).map(l=>`<div class="tl-item"><div><b>${l.direction==='pull'?'拉取':'推送'} · ${l.source==='github'?'GitHub':l.source==='gongfeng'?'工蜂':l.source==='tapd'?'TAPD':escapeHTML(l.source||'')}</b> <span class="muted">${escapeHTML(l.message||l.action)}</span></div><div class="muted" style="font-size:10.5px;margin-top:2px">${new Date(l.startedAt).toLocaleString()} · ${l.status==='success'?'成功':`失败 ${escapeHTML(l.message||'')}`}</div></div>`).join('');
-  $('#dashFeed').innerHTML=feed||'<div class="tl-item"><div class="muted">尚未同步。绑定 GitHub 仓库后，可在「需求列表」里点击「同步 GitHub」。</div></div>';
+  $('#dashFeed').innerHTML=feed||'<div class="tl-item"><div class="muted">暂无同步记录。</div></div>';
 }

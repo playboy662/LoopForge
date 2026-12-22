@@ -99,7 +99,7 @@ func registerEvolutionRoutes(g *gin.Engine, h *evolutionHandlers) {
 
 // ---------- access ----------
 
-// requireProjectReader allows platform admins, ownerless projects, the
+// requireProjectReader allows platform admins, the
 // owner and every member (viewers included).
 func (h *evolutionHandlers) requireProjectReader(c *gin.Context, projectID string) bool {
 	projectID = strings.TrimSpace(projectID)
@@ -120,13 +120,8 @@ func (h *evolutionHandlers) requireProjectReader(c *gin.Context, projectID strin
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
 		return false
 	}
-	if p.OwnerID == 0 || p.OwnerID == user.ID {
+	if p.HasMember(user.ID) {
 		return true
-	}
-	for _, member := range p.Members {
-		if member.UserID == user.ID {
-			return true
-		}
 	}
 	c.JSON(http.StatusForbidden, gin.H{"error": "只有项目成员可以查看该项目的RSI工作台"})
 	return false

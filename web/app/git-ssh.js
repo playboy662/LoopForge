@@ -125,3 +125,16 @@ globalThis.LoopForgeGongfengRepository = function parseManagedRepository(raw, ho
   const cloneUrl = ssh && !managedHost.includes(':') ? `git@${managedHost}:${path}.git` : webUrl + '.git';
   return {provider:'gongfeng', project:path, name:segments.at(-1), webUrl, cloneUrl};
 };
+
+// Plain HTTP instances use the generic transport tag in the platform API.
+// Callers must also match a current administrator authorization for HTTP.
+globalThis.LoopForgeGitLabInstance = function gitLabInstance(item) {
+  if (!item?.host || item.managed) return false;
+  const plain = item.host.startsWith('http://');
+  if (item.platform !== 'gitlab' && !(plain && item.platform === 'other')) return false;
+  const url = plain ? item.host : 'https://' + item.host;
+  const remote = globalThis.LoopForgeGitHTTPRepository(url + '/group/project');
+  if (!remote || remote.host !== item.host) return false;
+  const hostname = new URL(url).hostname.replace(/\.$/, '');
+  return !/(^|\.)github\.com$/.test(hostname) && !(plain && hostname === 'gitlab.com');
+};

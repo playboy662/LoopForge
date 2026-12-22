@@ -156,8 +156,8 @@ func TestProjectContentWritesRequireMembership(t *testing.T) {
 	if saved, _ := s.Issue("i1"); saved.Title != "Fix login" || saved.Status == "closed" {
 		t.Fatalf("issue changed by a non-member: %+v", saved)
 	}
-	if code := call(other, "POST", "/api/issues", `{"projectId":"shared","title":"Shared idea"}`); code != 200 {
-		t.Fatalf("ownerless projects stay shared: %d", code)
+	if code := call(other, "POST", "/api/issues", `{"projectId":"shared","title":"Shared idea"}`); code != 403 {
+		t.Fatalf("empty project must deny writes: %d", code)
 	}
 	if err := s.PutProject(domain.Project{ID: "ownerless-team", Name: "Ownerless team", Members: []domain.ProjectMember{
 		{UserID: memberUser.ID, Role: "member"},
@@ -378,7 +378,7 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 				w := request(cookie, http.MethodGet, path)
 				if w.Code != http.StatusOK ||
 					bytes.Contains(w.Body.Bytes(), []byte(privateMCP)) != (name != "other") ||
-					!bytes.Contains(w.Body.Bytes(), []byte(sharedMCP)) {
+					bytes.Contains(w.Body.Bytes(), []byte(sharedMCP)) != (name == "admin") {
 					t.Errorf("%s %s: unexpected catalog visibility (status %d)", name, path, w.Code)
 				}
 			}
@@ -471,24 +471,41 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 		}
 	}
 
-	// /api/projects?scope=all returns a redacted summary for join-request discovery.
-	var allProjects []domain.Project
-	if w := request(other, "GET", "/api/projects?scope=all"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &allProjects) != nil {
-		t.Fatalf("other /api/projects?scope=all: %d %s", w.Code, w.Body.String())
-	}
-	var p1Summary *domain.Project
-	for i := range allProjects {
-		if allProjects[i].ID == "p1" {
-			p1Summary = &allProjects[i]
+	for _, path := range []string{"/api/projects?scope=all", "/api/projects?scope=all&q=Private", "/api/bootstrap", "/api/workflows", "/api/agents", "/api/rules", "/api/skills", "/api/sandboxes", "/api/approvals/history", "/api/workflow-metrics", "/api/analytics", "/api/assistant/references?scope=all&q=Private"} {
+		w := request(other, "GET", path)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d", path, w.Code)
+		}
+		for _, secret := range []string{"Private Project", "Shared Project", `"p1"`, `"id":"shared"`, "wf-shared"} {
+			if bytes.Contains(w.Body.Bytes(), []byte(secret)) {
+				t.Fatalf("%s leaked %s", path, secret)
+			}
 		}
 	}
-	if p1Summary == nil || !p1Summary.Restricted || p1Summary.Description != "" || len(p1Summary.Members) != 0 || p1Summary.TAPDWorkspaceID != "" || p1Summary.WorkflowID != "" {
-		t.Fatalf("expected redacted summary for non-member in scope=all, got %+v", p1Summary)
+	for name, cookie := range map[string]*http.Cookie{"owner": owner, "viewer": viewer, "other": other, "admin": admin} {
+		w := request(cookie, "GET", "/api/workflow-metrics")
+		var metrics []domain.WorkflowMetrics
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &metrics) != nil {
+			t.Fatal("metrics failed")
+		}
+		total := 0
+		for _, metric := range metrics {
+			if metric.WorkflowID == "wf-priv" {
+				total += int(metric.TotalRuns)
+			}
+		}
+		if (name == "other" && total != 0) || (name != "other" && total != 1) {
+			t.Fatalf("%s metrics %d", name, total)
+		}
 	}
-	if w := request(other, "GET", "/api/projects?scope=all"); bytes.Contains(w.Body.Bytes(), []byte("Internal work")) || bytes.Contains(w.Body.Bytes(), []byte("0001-01-01")) {
-		t.Fatalf("scope=all leaked description or zero timestamp: %s", w.Body.String())
+	for _, cookie := range []*http.Cookie{other, owner, viewer} {
+		if w := request(cookie, "GET", "/api/projects/shared"); w.Code != 403 {
+			t.Fatalf("empty project: %d", w.Code)
+		}
 	}
-
+	if w := request(admin, "GET", "/api/projects/shared"); w.Code != 200 {
+		t.Fatalf("admin empty project: %d", w.Code)
+	}
 	var boot struct {
 		Projects     []domain.Project            `json:"projects"`
 		Repositories []domain.Repository         `json:"repositories"`
@@ -540,9 +557,9 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 			t.Fatalf("non-member GET %s: want 403, got %d %s", path, w.Code, w.Body.String())
 		}
 	}
-	// Shared workflows stay readable to non-members; orphaned runs/tasks stay hidden from non-owners.
-	if w := request(other, "GET", "/api/workflows/wf-shared"); w.Code != 200 {
-		t.Fatalf("non-member GET shared workflow: want 200, got %d", w.Code)
+	// Project-owned shared workflows remain scoped; orphaned runs/tasks stay hidden from non-owners.
+	if w := request(other, "GET", "/api/workflows/wf-shared"); w.Code != 403 {
+		t.Fatalf("non-member GET shared workflow: want 403, got %d", w.Code)
 	}
 	for _, path := range []string{"/api/runs/r-orphan", "/api/tasks/t-orphan"} {
 		if w := request(other, "GET", path); w.Code != 403 {

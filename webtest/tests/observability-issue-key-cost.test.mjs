@@ -62,7 +62,7 @@ test('overview cost card keeps the recognised amount when only some runs are unp
   assert.equal(cost(), '未识别', 'nothing recognised is still shown as unknown');
   app.evaluate(`state.analytics.summary.totalCostCny=1.5;state.analytics.summary.costUnknownRuns=0;renderObservability()`); await settle(3);
   assert.equal(cost(), '¥1.50');
-  assert.equal(app.evaluate(`window.lfT=(zh,en)=>en;obsDashboardCostText({cost:2.13,costKnown:false})`), '¥2.13 (partially unrecognized)');
+  assert.equal(app.evaluate(`window.lfT=(zh,en)=>en;obsDashboardCostText({cost:2.13,costKnown:false})`), 'Converted ¥2.13 (partially unrecognized)');
   assert.equal(app.evaluate(`obsDashboardCostText({cost:0,costKnown:false})`), 'Unknown');
   app.evaluate(`state.analytics.summary={};renderObservability()`); await settle(3);
   assert.equal(cost(), '—');
@@ -102,4 +102,28 @@ test('day / week / month views count in-progress runs whose finishedAt is the ze
   }
   assert.equal(app.evaluate(`obsTraceEventAt({createdAt:'2026-11-28T09:11:08Z',finishedAt:'${zero}'}).toISOString()`), '2026-11-28T09:11:08.000Z');
   assert.equal(app.evaluate(`obsTraceEventAt({createdAt:'${zero}'})`), null);
+});
+
+test('cost card separates native prices and labels historical equivalents',async t=>{
+  const app=await loadApp();t.after(app.close);
+  const price=nativeCosts=>app.evaluate(`obsNativeCost({total:1,cost:7,costKnown:true,nativeCosts:${JSON.stringify(nativeCosts)}})`);
+  assert.equal(price({USD:1,reported:true}).text,'USD 1.00');
+  assert.equal(price({CNY:3.6,USD:30,estimated:true}).text,'USD 30.00 · CNY 3.60');
+  assert.match(price({convertedUsd:1}).text,/折算 USD/);
+  assert.match(price(undefined).note,/原币未知/);
+});
+
+test('mixed prices stay separate in trends, breakdown, CSV and HTML',async t=>{
+  const app=await loadApp();t.after(app.close);
+  const prices={nativeCosts:{USD:1.25,CNY:3.27,reported:true},costUsd:1.25,costCny:3.27,costKnown:true};
+  setup(app,{...base,summary:{...base.summary,...prices,totalCostUsd:1.25,totalCostCny:3.27,costUnknownRuns:0},deliveries:[{...deliveries[0],...prices}],trend:[{date:'2026-11',...prices}]});
+  for(const [metric,amount] of [['usd',1.25],['cost',3.27]]){
+    assert.equal(app.evaluate(`obsTrendModeValue(state.analytics.trend[0],'${metric}')`),amount);
+    assert.equal(app.evaluate(`obsBreakdownTotal(state.analytics.deliveries,'${metric}')`),amount);
+  }
+  for(const expr of ['obsCsvContent(obsDeliveryTableDef(true).tables)','buildObsReportHTML()']){
+    const report=app.evaluate(expr);
+    assert.match(report,/USD 1\.25 · CNY 3\.27/);
+    assert.doesNotMatch(report,/USD 4\.52|CNY 12\.02/);
+  }
 });

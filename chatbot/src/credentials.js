@@ -217,7 +217,7 @@ export function credentialHint(text) {
 
 export function openCredentialSettings(field, sshRemote, { returnToQuickAccess = false } = {}) {
   const credential = field === "executors" || Object.hasOwn(CREDENTIALS, field) ? field : "";
-  const resume = credential === "executors" && returnToQuickAccess;
+  const resume = ["executors", "gitHttpCredentials"].includes(credential) && returnToQuickAccess;
   if (window.parent !== window) {
     window.parent.postMessage(
       {
@@ -236,7 +236,7 @@ export function openCredentialSettings(field, sshRemote, { returnToQuickAccess =
       const value = current.searchParams.get(source);
       if (value) settings.searchParams.set(key, value);
     }
-    settings.hash = "/settings/executors/quick-access";
+    settings.hash = credential === "executors" ? "/settings/executors/quick-access" : "/settings/credential/gitHttpCredentials/quick-access";
     location.assign(settings);
   } else {
     location.href = credential === "executors" ? "/#/settings/executors" : credential ? `/#/settings/credential/${encodeURIComponent(credential)}` : "/#/settings";

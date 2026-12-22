@@ -400,6 +400,26 @@ html[data-theme="dark"] .issue-title-tag.tone-cyan{color:#67e8f9}
 .req-sop-acts{display:flex;align-items:center;gap:4px;flex:none}
 .req-sop-icon{width:28px;min-width:28px;padding:0}
 .req-sop-detail{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.req-timeline{list-style:none;padding:0 0 0 6px;margin:0;min-width:0}
+.req-timeline>li{position:relative;padding:2px 0 2px 14px}
+.req-timeline>li:not(:last-child)::before{content:"";position:absolute;left:0;top:20px;bottom:-20px;border-left:1px solid var(--line-strong)}
+.req-timeline .node-progress-row{flex-wrap:wrap;border:0;padding:8px;gap:6px;border-radius:8px}
+.req-timeline .node-progress-row::before{content:"";position:absolute;left:-4px;top:16px;width:9px;height:9px;border-radius:50%;background:var(--muted)}
+.req-timeline [aria-current]{background:var(--blue-soft);font-weight:650}
+.req-timeline [aria-current]::before{background:var(--blue)}
+.req-timeline .node-progress-row:has(.failed)::before{background:var(--red)}
+.req-timeline .node-progress-row:has(.waiting_approval)::before{background:var(--amber)}
+.req-timeline .node-progress-row:has(.succeeded)::before{background:var(--green)}
+.req-timeline .node-progress-row .node-name{flex:1 1 100px;min-width:0;white-space:normal;overflow-wrap:anywhere;font-size:13px}
+.req-timeline small{display:block;font-size:11px;font-weight:400;color:var(--muted)}
+.req-failure{width:100%;min-width:0;box-sizing:border-box;padding:12px;border-inline-start:3px solid var(--red);background:var(--panel-2);color:var(--text);overflow-wrap:anywhere;line-height:1.5;cursor:auto}
+.req-failure p{margin:5px 0}
+@media(max-width:600px){
+  .req-sop-main,.req-sop-acts{flex-wrap:wrap}
+  .req-sop-acts{max-width:100%}
+  .req-timeline .req-timeline{padding-left:0}
+  .req-timeline .node-progress-row .button,.req-failure .button{max-width:100%;white-space:normal;height:auto}
+}
 .req-sop-hint{margin:10px 0 8px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .req-sop-empty p{margin:0 0 12px;font-size:13px;color:var(--muted)}
 .req-sop-chip{height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:12px;font-weight:650;cursor:pointer}

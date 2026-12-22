@@ -383,7 +383,7 @@ func resolveNodeExecutor(st *repo.Store, node domain.WorkflowNode, agent domain.
 func workflowSandboxRequirements(st *repo.Store, wf domain.WorkflowDefinition) (runtime.SandboxRequirements, error) {
 	var requirements []runtime.SandboxRequirements
 	for _, node := range wf.Nodes {
-		if node.Type == "script" || node.Type == "command" || node.Type == "approval" || node.Type == "sop" {
+		if node.Type == "script" || node.Type == "command" || node.Type == "approval" || node.Type == "sop" || node.Type == domain.WorkflowNodeDefectIssue {
 			continue
 		}
 		agent, ok := workflowAgent(st, wf, node.AgentID)
@@ -589,6 +589,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			failNode(err, false)
 			return
 		}
+	}
+	if node.Type == domain.WorkflowNodeDefectIssue {
+		failNode(e.executeDefectIssueNode(ctx, runID, node, executionAttempt, executionGeneration), false)
+		return
 	}
 	if len(prepareWorkspace) > 0 && prepareWorkspace[0] != nil && node.Type != "approval" {
 		if err := prepareWorkspace[0](); err != nil {
@@ -986,7 +990,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				outputContracts = append(append([]domain.ArtifactContract{}, outputContracts...), domain.ArtifactContract{Name: "__loopforge_route", Path: routeFile})
 			}
 			rawOutput, runErr := executeForTargets(current, node.ExecutionScope, func(target executionTarget) (string, error) {
-				bound := e.bindScriptRequirement(current, bindExecutionTarget(command, target))
+				bound := e.bindScriptContext(current, node.ID, bindExecutionTarget(command, target))
 				targetSink := executionTargetSink(sink, target)
 				scriptAssets := e.resolveRunScriptMCPAssets(current)
 				if execMachine := e.defaultExecutionRunner(current); execMachine != "" {

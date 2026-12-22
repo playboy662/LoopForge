@@ -2066,6 +2066,8 @@ func (t *assistantTurnUsage) add(u domain.TokenUsage) {
 	t.total.CacheReadTokens += u.CacheReadTokens
 	t.total.CacheWriteTokens += u.CacheWriteTokens
 	t.total.ReasoningTokens += u.ReasoningTokens
+	t.total.NativeCosts = t.total.CostBreakdown()
+	t.total.NativeCosts.Add(u.CostBreakdown())
 	t.total.CostUSD += u.CostUSD
 	switch {
 	case first:

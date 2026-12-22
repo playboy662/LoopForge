@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"sort"
@@ -164,6 +165,39 @@ func (r *IssuesRepo) PutIssue(v domain.Issue) error {
 	return r.putIssueLocked(v)
 }
 
+// CreateDefectIssue inserts once and leaves subsequent manual edits intact.
+func (r *IssuesRepo) CreateDefectIssue(ctx context.Context, issue domain.Issue, origin domain.IssueDefectOrigin) (domain.Issue, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	loadExisting := func() (domain.Issue, error) {
+		stored, ok := r.Issue(issue.ID)
+		if !ok {
+			return domain.Issue{}, ErrIssueNotFound
+		}
+		if stored.ID != issue.ID || stored.ProjectID != issue.ProjectID ||
+			stored.DefectOrigin == nil || *stored.DefectOrigin != origin {
+			return domain.Issue{}, errors.New("缺陷工单 ID 已被其他来源使用")
+		}
+		return stored, nil
+	}
+	if stored, err := loadExisting(); !errors.Is(err, ErrIssueNotFound) {
+		return stored, err
+	}
+	issue, err := r.prepareIssueForSave(issue, false, false)
+	if err != nil {
+		return domain.Issue{}, err
+	}
+	issue.DefectOrigin = &origin
+	if err := r.DB.WithContext(ctx).Table("issues").Create(issueValues(issue)).Error; err != nil {
+		// Another engine may have created it just before a lease takeover.
+		if stored, lookupErr := loadExisting(); !errors.Is(lookupErr, ErrIssueNotFound) {
+			return stored, lookupErr
+		}
+		return domain.Issue{}, err
+	}
+	return issue, nil
+}
+
 // ReserveIssueDispatch holds the issue row lock through task reservation so
 // dispatch and the final delete cannot both succeed.
 func (r *IssuesRepo) ReserveIssueDispatch(task domain.Task) (domain.Task, bool, error) {
@@ -247,6 +281,7 @@ func (r *IssuesRepo) saveIssueLocked(v domain.Issue, fromSync, existingOnly bool
 func (r *IssuesRepo) prepareIssueForSave(v domain.Issue, fromSync, existingOnly bool) (domain.Issue, error) {
 	now := time.Now().UTC()
 	old, ok := r.Issue(v.ID)
+	v.DefectOrigin = old.DefectOrigin
 	if existingOnly && !ok {
 		return v, ErrIssueNotFound
 	}

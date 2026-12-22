@@ -361,10 +361,21 @@ func (h *catalogHandlers) repository(c *gin.Context) {
 	c.JSON(http.StatusOK, domain.PublicRepository(repository))
 }
 
+// visibleCatalog excludes project-owned assets from other projects, including
+// shared assets whose metadata would disclose their source project.
+func visibleCatalog[T any](items []T, allowed map[string]bool, owner func(T) string) []T {
+	if allowed == nil {
+		return items
+	}
+	return slices.DeleteFunc(items, func(item T) bool { id := owner(item); return id != "" && !allowed[id] })
+}
+
 func (h *catalogHandlers) agents(c *gin.Context) {
 	lang := locale.Request(c.Request)
 	if c.Request.Method == http.MethodGet {
 		agents := h.repo.Agents()
+		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
+		agents = visibleCatalog(agents, allowedProjects, func(v domain.AgentDefinition) string { return v.ProjectID })
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			agents = filterAgentsForProject(agents, projectID)
 		}
@@ -509,6 +520,9 @@ func (h *catalogHandlers) agent(c *gin.Context) {
 	current, ok := h.repo.Agent(id)
 	if !ok {
 		c.JSON(404, map[string]string{"error": "agent not found"})
+		return
+	}
+	if (c.Request.Method == http.MethodGet || c.FullPath() == "/api/agents/:id/clone") && !h.requireProjectReader(c, current.ProjectID) {
 		return
 	}
 	if c.Request.Method != http.MethodGet && c.FullPath() != "/api/agents/:id/clone" && !h.requireAgentWriter(c, current) {
@@ -768,6 +782,8 @@ func normalizeGlobalRule(st *repo.Store, v *domain.RuleDefinition) error {
 func (h *catalogHandlers) rules(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		items := h.repo.Rules()
+		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
+		items = visibleCatalog(items, allowedProjects, func(v domain.RuleDefinition) string { return v.ProjectID })
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			items = filterOwnedByProject(items, projectID, func(item domain.RuleDefinition) string { return item.ProjectID })
 		}
@@ -824,6 +840,8 @@ func (h *catalogHandlers) rules(c *gin.Context) {
 func (h *catalogHandlers) skills(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		items := h.repo.Skills()
+		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
+		items = visibleCatalog(items, allowedProjects, func(v domain.SkillDefinition) string { return v.ProjectID })
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			if c.Query("includeShared") == "true" {
 				items = filterProjectCatalog(items, projectID, func(item domain.SkillDefinition) (string, bool) { return item.ProjectID, item.Shared })
@@ -1026,6 +1044,8 @@ func (h *catalogHandlers) sandboxes(c *gin.Context) {
 	lang := locale.Request(c.Request)
 	if c.Request.Method == http.MethodGet {
 		items := h.repo.Sandboxes()
+		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
+		items = visibleCatalog(items, allowedProjects, func(v domain.SandboxProfile) string { return v.ProjectID })
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			items = filterProjectCatalog(items, projectID, func(item domain.SandboxProfile) (string, bool) { return item.ProjectID, item.Shared })
 		}
@@ -1245,7 +1265,7 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 			}
 			out = append(out, wf)
 		}
-		c.JSON(200, workflowCatalogEntries(out, h.repo.Projects(), lang))
+		c.JSON(200, workflowCatalogEntries(out, h.filterVisibleProjects(c.Request, h.repo.Projects()), lang))
 		return
 	}
 	if c.Request.Method == http.MethodPut {
@@ -1447,7 +1467,7 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		c.JSON(404, map[string]string{"error": "workflow not found"})
 		return
 	}
-	if (c.Request.Method == http.MethodGet || c.FullPath() == "/api/workflows/:id/clone") && !v.Generic && !v.Shared && !h.requireProjectReader(c, v.ProjectID) {
+	if (c.Request.Method == http.MethodGet || c.FullPath() == "/api/workflows/:id/clone") && !h.requireProjectReader(c, v.ProjectID) {
 		return
 	}
 	if c.Request.Method != http.MethodGet && workflowHasNotifications(v) && !h.notifications.access(c, v.ProjectID, true) {

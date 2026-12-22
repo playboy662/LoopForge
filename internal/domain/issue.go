@@ -80,7 +80,14 @@ type Issue struct {
 	// later edits and MR polling. Older completed issues may have no timestamp.
 	CompletedAt time.Time `json:"completedAt,omitempty"`
 	// Operations is the requirement's own audit trail: create, edit, close, reopen, dispatch.
-	Operations []IssueOperation `json:"operations,omitempty"`
+	Operations   []IssueOperation   `json:"operations,omitempty"`
+	DefectOrigin *IssueDefectOrigin `json:"defectOrigin,omitempty"`
+}
+
+type IssueDefectOrigin struct {
+	IssueID string `json:"issueId"`
+	RunID   string `json:"runId"`
+	NodeID  string `json:"nodeId"`
 }
 
 func (i Issue) Completed() bool {

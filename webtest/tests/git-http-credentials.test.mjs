@@ -177,3 +177,32 @@ test('generic HTTP credentials select the authorized endpoint and check a reposi
   assert.deepEqual(app.router.calls.find(call => call.path === `${endpoint}/plain-token/verify`).body, {repoUrl:remote});
   assert.match(dialog.querySelector('.git-ssh-status').textContent, /仓库可读/);
 });
+
+test('quick access limits the token editor to GitLab and the authorized HTTP transport', async t => {
+  const app = await loadApp();
+  t.after(app.close);
+  const endpoint = '/api/users/1/git-http-credentials';
+  app.router.get(endpoint, [
+    {host:'github.com', platform:'github', name:'GitHub'},
+    {host:'git.corp.test', platform:'gitlab', managed:true, name:'Managed'},
+  ]);
+  app.router.get('/api/git-https-hosts', [
+    {host:'git.enterprise.test', platform:'github'},
+    {host:'git.corp.test:8443', platform:'gitlab'},
+  ]);
+  app.router.get('/api/git-http-hosts', [{host:'http://10.2.3.4:8080', platform:'other'}]);
+  app.evaluate('state.currentUser={id:1,isGuest:false};openGitHTTPCredentials({quickAccess:true})');
+  await settle(6);
+  const dialog = app.document.querySelector('#gitHTTPCredentialDialog');
+  const form = dialog.querySelector('form');
+  assert.doesNotMatch(dialog.textContent, /GitHub|Managed|git.enterprise.test|SSH/);
+  assert.equal(form.elements.platform.value,'gitlab');
+  assert.deepEqual([...form.elements.instance.options].map(option=>option.value),
+    ['', 'git.corp.test:8443','http://10.2.3.4:8080','@manual']);
+  form.elements.instance.value = '@manual';
+  form.elements.instance.dispatchEvent(new app.window.Event('change',{bubbles:true}));
+  form.elements.host.value = 'github.com';
+  form.elements.token.value = 'fixture';
+  form.dispatchEvent(new app.window.Event('submit',{bubbles:true,cancelable:true}));
+  assert.equal(app.router.calls.some(call=>call.method==='PUT'&&call.path===endpoint),false);
+});

@@ -569,7 +569,7 @@ describe("App", () => {
       expect(trigger.closest(".composer-context")).not.toBeNull();
       trigger.getBoundingClientRect = () => ({ top: 500, bottom: 528, left: 200, right: 400, width: 200, height: 28 });
       await user.click(trigger);
-      await user.click(screen.getByRole("option", { name: /LoopForge 云端/ }));
+      await user.click(screen.getByRole("option", { name: /数字员工 云端/ }));
       expect(selectMachine).toHaveBeenCalledWith("");
       Object.assign(chat, { activeId: "s1", session: { id: "s1", messages: [] } });
       view.rerender(<App />);
@@ -834,8 +834,14 @@ describe("App", () => {
     const user = userEvent.setup();
     const view = render(<App />);
 
-    expect(screen.getByText("项目快速接入")).toBeInTheDocument();
-    // The home delivery example entry point is gone, so the starter grid is the only hint row.
+    const checkHome = () => {
+      const home = view.container.querySelector(".empty-conversation");
+      expect(home.querySelector(".home-welcome")).toBeInTheDocument();
+      expect(home.querySelector(".home-starters, .home-starter-grid, [data-starter]")).toBeNull();
+      expect(within(home).queryByText(/项目快速接入|检查运行环境|选用交付流程（LOOP）/)).not.toBeInTheDocument();
+      expect(within(home).getByRole("textbox")).toHaveValue("");
+    };
+    checkHome();
     expect(screen.queryByRole("button", { name: "查看交付示例" })).not.toBeInTheDocument();
     const settings = screen.queryByLabelText("设置");
     if (settings) await user.click(settings);
@@ -844,24 +850,17 @@ describe("App", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     await user.click(screen.getByLabelText("选择项目"));
     expect(screen.getByRole("listbox", { name: "项目" })).toBeInTheDocument();
+    expect(screen.getByText("新建或接入项目")).toBeInTheDocument();
+    expect(screen.queryByText("接入测试环境")).not.toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     // With no project the picker is highlighted so newcomers notice it.
     expect(screen.getByLabelText("选择项目")).toHaveClass("is-unset");
     expect(screen.queryByText(/要检查代码仓库与交付流程，先选择项目/)).not.toBeInTheDocument();
-    await user.click(screen.getByText("检查运行环境"));
-    expect(screen.getByRole("listbox", { name: "项目" })).toBeInTheDocument();
-    expect(screen.getByRole("textbox").value).toBe("");
-    expect(screen.queryByText("接入测试环境")).not.toBeInTheDocument();
-    fireEvent.keyDown(document, { key: "Escape" });
     const previousProject = chat.projectId;
     try {
       chat.projectId = "p1";
       view.rerender(<App />);
-      await user.click(screen.getByText("检查运行环境"));
-      expect(screen.getByRole("textbox").value).toMatch(/^帮我检查当前项目的执行机器/);
-      expect(screen.queryByText(/补充要运行的仓库和命令，再发送给助手/)).not.toBeInTheDocument();
-      await user.click(screen.getByText("选用交付流程（LOOP）"));
-      expect(screen.getByRole("textbox").value).toMatch(/产品、前端和后端交付流程/);
+      checkHome();
       expect(chat.send).not.toHaveBeenCalled();
     } finally {
       chat.projectId = previousProject;

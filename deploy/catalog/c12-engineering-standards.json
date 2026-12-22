@@ -1,0 +1,24 @@
+{
+  "projectId": "platform-capabilities",
+  "version": "1.1.1",
+  "skills": [
+    {
+      "id": "c12-engineering-standards",
+      "name": "C12 · 中文业务工程规范",
+      "description": "架构师分别初始化C12前后端：空项目建工程，已有项目先读架构，各自生成或更新AGENTS.md；前端UI与代码分层，后端落实事务、字段及契约。",
+      "shared": true,
+      "entrypoint": "c12-engineering-standards/SKILL.md",
+      "files": {
+        "references/backend-core.md": "c12-engineering-standards/references/backend-core.md",
+        "references/frontend.md": "c12-engineering-standards/references/frontend.md",
+        "references/frontend-ui.md": "c12-engineering-standards/references/frontend-ui.md",
+        "references/frontend-examples.md": "c12-engineering-standards/references/frontend-examples.md",
+        "references/delivery.md": "c12-engineering-standards/references/delivery.md"
+      }
+    }
+  ],
+  "bindingIntent": {
+    "scope": "Bind to the target project's architecture, UI, development and applicable checking roles; preserve shared defaults and the workflow's existing approval policy",
+    "roles": ["architect", "fullstack-developer", "backend-developer", "frontend-developer", "ui-designer", "test-designer", "qa-executor", "database-designer"]
+  }
+}

@@ -233,7 +233,7 @@ function workflowStepsHTML(workflow){
   if(!groups.length)return `<p>${lfT('还没有步骤','No steps yet')}</p>`;
   return `<ol class="sop-readiness-steps">${groups.map(group=>`<li>${escapeHTML(group.map(workflowStepLabel).join(lfT('、',', ')))}${group.length>1?` <small>${lfT('同一阶段','same stage')}</small>`:''}</li>`).join('')}</ol>`;
 }
-function workflowReadinessDetails(workflow,check){
+function workflowReadinessDetails(workflow,check,compact=false){
   const target={automatic:lfT('项目自动分配','Project automatic assignment'),runner:check.machine,cloud:lfT('平台端','Platform server'),cloud_pool:lfT('平台执行机器池','Platform execution machine pool')}[check.target];
   const location=check.machine&&['automatic','cloud_pool'].includes(check.target)
     ?lfT(`${target} · 本次核验 ${check.machine}`,`${target} · Checked on ${check.machine}`):target;
@@ -257,7 +257,7 @@ function workflowReadinessDetails(workflow,check){
     platform_shared:lfT('平台共享 CodeBuddy Key','Platform CodeBuddy key'),
     runner_login:lfT('Runner 本机登录','Runner account sign-in')
   })[ex?.credentialSource]||'';
-  const settingsButton=(key,label)=>`<button type="button" class="button ghost small" data-fix-requirement="${escapeHTML(key)}">${escapeHTML(label)}</button>`;
+  const settingsButton=(key,label)=>compact?'':`<button type="button" class="button ghost small" data-fix-requirement="${escapeHTML(key)}">${escapeHTML(label)}</button>`;
   const executors=(check.executors||[]).map(ex=>{
     const name=ex.name||ex.kind||lfT('责任人的默认执行器','Responsible user’s default executor');
     return `<li class="req-row"><div><b>${escapeHTML(lfT(`执行器 · ${name}`,`Executor · ${name}`))}</b>${credentialLabel(ex)?`<p>${credentialLabel(ex)}</p>`:''}</div><span>${ex.configured?configuredText:missingText}</span> ${ex.configured?'':settingsButton('run-executor',lfT('配置执行器','Configure executor'))}</li>`;
@@ -274,11 +274,12 @@ function workflowReadinessDetails(workflow,check){
     return `<li>${escapeHTML([workflowStepLabel(step),step.role,executor,status,credentialLabel(step.executor)].filter(Boolean).join(' · '))}</li>`;
   });
   const pending=warnings.length||requirements.some(row=>row.status!=='configured')||!check.responsibleUser;
-  return `${check.blocker?`<p class="sop-readiness-blocker"><b>${lfT('无法启动','Cannot start')}</b> ${escapeHTML(check.blocker)}</p>`:`<p><b>${pending?lfT('可以发起，仍有条件待核对','Can start with conditions to verify'):lfT('已通过运行前配置检查','Pre-run configuration check passed')}</b></p>`}
-    <dl>${rows.map(([label,value])=>`<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`).join('')}</dl>
+  const summary=`${check.blocker?`<p class="sop-readiness-blocker"><b>${lfT('无法启动','Cannot start')}</b> ${escapeHTML(check.blocker)}</p>`:`<p><b>${pending?lfT('可以发起，仍有条件待核对','Can start with conditions to verify'):lfT('已通过运行前配置检查','Pre-run configuration check passed')}</b></p>`}`;
+  const details=`<dl>${rows.map(([label,value])=>`<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`).join('')}</dl>
     ${[...executors,...declared].length?`<ul class="sop-readiness-dependencies">${[...executors,...declared].join('')}</ul>`:''}
     ${warnings.length?`<ul>${warnings.map(warning=>`<li>${escapeHTML(warning)}</li>`).join('')}</ul>`:''}
     ${stepDetails.length?`<details class="sop-readiness-roles"><summary>${lfT('各步骤的角色与执行器','Roles and executors by step')}</summary><ul>${stepDetails.join('')}</ul></details>`:''}`;
+  return compact?reqReadinessSummary(check,summary,details):summary+details;
 }
 async function renderWorkflowStartPreflight(host,workflow,options={}){
   if(!host)return;
@@ -288,7 +289,8 @@ async function renderWorkflowStartPreflight(host,workflow,options={}){
   const project=(state.data?.projects||[]).find(p=>p.id===projectId);
   const repositoryId=options.repositoryId??project?.defaultRepositoryId??'';
   const steps=options.hideSteps?'':`<details class="sop-readiness-graph" ${options.showSteps?'open':''}><summary>${lfT('流程步骤','Workflow steps')}</summary><div data-preflight-steps>${workflowStepsHTML(workflow)}</div></details>`;
-  host.innerHTML=`<h2>${escapeHTML(options.heading||lfT('本次运行条件','Run requirements'))}</h2><div data-preflight-result></div>${steps}`;
+  const heading=options.compact?options.heading:(options.heading||lfT('本次运行条件','Run requirements'));
+  host.innerHTML=`${heading?`<h2>${escapeHTML(heading)}</h2>`:''}<div data-preflight-result></div>${steps}`;
   const result=host.querySelector('[data-preflight-result]');
   const current=()=>host.isConnected&&host.workflowPreflightRequest===request;
   options.onResult?.(false);
@@ -322,7 +324,7 @@ async function renderWorkflowStartPreflight(host,workflow,options={}){
     const selected=options.draft?workflow:(state.data?.workflows||[]).find(w=>w.id===check.workflowId)||workflow;
     const stepList=host.querySelector('[data-preflight-steps]');
     if(stepList)stepList.innerHTML=workflowStepsHTML(Array.isArray(check.steps)?{nodes:check.steps,edges:check.edges}:selected);
-    status.innerHTML=workflowReadinessDetails(selected,check);
+    status.innerHTML=workflowReadinessDetails(selected,check,options.compact);
     status.querySelectorAll('[data-fix-requirement]').forEach(button=>button.onclick=()=>{
       const modal=button.closest('#genericTemplateModal,#runModal');
       modal?.classList.remove('open');
@@ -691,7 +693,7 @@ async function openGenericTemplateModal(id){
     :lfT(`查看「${w.name}」`,`View "${w.name}"`);
   $('#genericTemplateIntro').textContent=w.description||lfT('平台提供的通用流程模板。','Built-in workflow template.');
   const nodes=w.nodes||[],agentCount=nodes.filter(n=>n.type==='agent').length,gates=nodes.filter(n=>n.type==='approval').length;
-  $('#genericTemplateStructure').innerHTML=`<span>${escapeHTML(genericVersionComparison(w))}</span><span>${nodes.length} 个节点</span><span>${agentCount} 个角色节点</span><span>${gates} 个人工门禁</span>${nodes.some(n=>n.id==='mr')?'<span class="highlight">含「发起 PR」节点</span>':''}`;
+  $('#genericTemplateStructure').innerHTML=`<span>${escapeHTML(genericVersionComparison(w))}</span><span>${nodes.length} 个节点</span><span>${agentCount} 个角色节点</span><span>${gates} 个人工门禁</span>${nodes.some(n=>n.id==='mr')?'<span class="highlight">含「发起 MR」节点</span>':''}`;
   $('#genericTemplateModal').classList.add('open');
   await renderWorkflowStartPreflight($('#genericTemplateRequirements'),w,{heading:lfT('直接运行的条件','Requirements for running the template')});
 }

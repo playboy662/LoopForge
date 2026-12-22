@@ -17,9 +17,9 @@ type AnalyticsFilter struct {
 	// 0 preserves legacy direct-repo behavior.
 	PersonalOwnerID int64 `json:"-"`
 	ProjectID       string
-	WorkflowID string
-	From       time.Time
-	To         time.Time
+	WorkflowID      string
+	From            time.Time
+	To              time.Time
 	// Scope "overview" skips delivery scans and detailed breakdowns. "dashboard"
 	// also includes compact delivery and intervention cohorts without write paths.
 	Scope string
@@ -43,6 +43,8 @@ type AnalyticsFilter struct {
 }
 
 type AnalyticsSummary struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	ExternalRuns      int       `json:"externalRuns"`
 	QualityRuns       int       `json:"qualityRuns"`
 	TotalRuns         int       `json:"totalRuns"`
@@ -78,9 +80,12 @@ type AnalyticsSummary struct {
 	ConversationIssues           int `json:"conversationIssues"`
 	// Of ConversationIssues, those with a submitted MR and those whose MR
 	// merged to the default branch. Unlike Delivery, also set in overview scope.
-	ConversationIssuesWithMR          int     `json:"conversationIssuesWithMr"`
-	ConversationIssuesDelivered       int     `json:"conversationIssuesDelivered"`
-	ConversationTokens                int64   `json:"conversationTokens"`
+	ConversationIssuesWithMR    int   `json:"conversationIssuesWithMr"`
+	ConversationIssuesDelivered int   `json:"conversationIssuesDelivered"`
+	ConversationTokens          int64 `json:"conversationTokens"`
+
+	ConversationNativeCosts NativeCosts `json:"conversationNativeCosts,omitzero"`
+
 	ConversationCostUSD               float64 `json:"conversationCostUsd"`
 	ConversationCostCNY               float64 `json:"conversationCostCny"`
 	ConversationCostUnknownWorkspaces int     `json:"conversationCostUnknownWorkspaces"`
@@ -140,6 +145,8 @@ type AnalyticsSummary struct {
 }
 
 type AnalyticsTrendPoint struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	CostUnknownRuns int     `json:"costUnknownRuns"`
 	Date            string  `json:"date"`
 	Runs            int     `json:"runs"`
@@ -165,9 +172,12 @@ type AnalyticsTrendPoint struct {
 	// Conversation* is the share of Tokens/Cost* used by conversation
 	// workspaces in this bucket; they are not LOOP runs, and their
 	// requirements are not part of Issues.
-	ConversationWorkspaces            int     `json:"conversationWorkspaces,omitempty"`
-	ConversationIssues                int     `json:"conversationIssues,omitempty"`
-	ConversationTokens                int64   `json:"conversationTokens,omitempty"`
+	ConversationWorkspaces int   `json:"conversationWorkspaces,omitempty"`
+	ConversationIssues     int   `json:"conversationIssues,omitempty"`
+	ConversationTokens     int64 `json:"conversationTokens,omitempty"`
+
+	ConversationNativeCosts NativeCosts `json:"conversationNativeCosts,omitzero"`
+
 	ConversationCostUSD               float64 `json:"conversationCostUsd,omitempty"`
 	ConversationCostCNY               float64 `json:"conversationCostCny,omitempty"`
 	ConversationCostUnknownWorkspaces int     `json:"conversationCostUnknownWorkspaces,omitempty"`
@@ -175,6 +185,8 @@ type AnalyticsTrendPoint struct {
 
 // AnalyticsWeekHourCell is one non-empty weekday × hour bucket in the requested time zone.
 type AnalyticsWeekHourCell struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	// Weekday counts from Monday=0 to Sunday=6.
 	Weekday int     `json:"weekday"`
 	Hour    int     `json:"hour"`
@@ -196,6 +208,8 @@ type AnalyticsMRMerge struct {
 }
 
 type AnalyticsBreakdown struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	CostUnknownRuns    int     `json:"costUnknownRuns"`
 	QualityUnknownRuns int     `json:"qualityUnknownRuns"`
 	Key                string  `json:"key"`
@@ -227,8 +241,10 @@ type AnalyticsBreakdown struct {
 	P95ExecutionDurationMs     int64 `json:"p95ExecutionDurationMs"`
 
 	// TokenSharePct/CostSharePct 为该维度占全局总量的比例（%）。
-	TokenSharePct float64 `json:"tokenSharePct"`
-	CostSharePct  float64 `json:"costSharePct"`
+	TokenSharePct   float64 `json:"tokenSharePct"`
+	CostSharePctUSD float64 `json:"costSharePctUsd"`
+	CostSharePctCNY float64 `json:"costSharePctCny"`
+	CostSharePct    float64 `json:"costSharePct"`
 
 	ToolCalls int `json:"toolCalls"`
 
@@ -269,6 +285,8 @@ type AnalyticsCoverage struct {
 }
 
 type AnalyticsDelivery struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	IssueID string `json:"issueId"`
 	// ProjectID and IssueNumber let the dashboard show a platform requirement
 	// by the same <project key>-<number> key as the requirement list instead
@@ -356,6 +374,8 @@ type AnalyticsPhaseEvidence struct {
 }
 
 type AnalyticsDeliverySummary struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	Issues       int `json:"issues"`
 	SOPSucceeded int `json:"sopSucceeded"`
 	// DirectIssues were worked on only in conversations, without a LOOP run;
@@ -389,6 +409,8 @@ type AnalyticsDeliverySummary struct {
 
 // AnalyticsWorkflowVersion 对比同一 LOOP 不同版本的执行效果。
 type AnalyticsWorkflowVersion struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	CostUnknownRuns int    `json:"costUnknownRuns"`
 	WorkflowID      string `json:"workflowId"`
 	Name            string `json:"name"`
@@ -409,6 +431,8 @@ type AnalyticsWorkflowVersion struct {
 
 // AnalyticsUserUsage 为"每用户每日"用量：责任人 × 自然日。
 type AnalyticsUserUsage struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	UserID  string `json:"userId"`
 	Date    string `json:"date"`
 	Runs    int    `json:"runs"`
@@ -433,6 +457,8 @@ type AnalyticsUserUsage struct {
 
 // AnalyticsProjectUsage 按项目汇总用量，跨项目看个人时拆开各项目。
 type AnalyticsProjectUsage struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	ProjectID    string  `json:"projectId"`
 	Runs         int     `json:"runs"`
 	Success      int     `json:"success"`
@@ -464,6 +490,8 @@ type AnalyticsDemoSummary struct {
 // AnalyticsRunTrace is the compact TAPD -> workflow task -> Run -> trace row
 // used by the dashboard. Event details remain cursor-paged on the Run endpoint.
 type AnalyticsRunTrace struct {
+	NativeCosts NativeCosts `json:"nativeCosts,omitzero"`
+
 	ExecutionDurationMs *int64    `json:"executionDurationMs,omitempty"`
 	Origin              string    `json:"origin,omitempty"`
 	SourceID            string    `json:"sourceId,omitempty"`

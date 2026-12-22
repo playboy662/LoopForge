@@ -108,7 +108,7 @@ for (const scope of ['project', 'user']) {
 test('English funnel and owner charts label the canvas in English', async t => {
   const app = await deliveryPage(t, { lang: 'en' });
   const stages = plain(app.evaluate('obsDeliveryStages()')).map(s => s.name);
-  assert.deepEqual(stages, ['With runs', 'LOOP succeeded / PR from chat', 'With a PR', 'With a merged PR', 'Delivered']);
+  assert.deepEqual(stages, ['With runs', 'LOOP succeeded / MR from chat', 'With an MR', 'With a merged MR', 'Delivered']);
   const funnel = plain(app.evaluate(`(()=>{const o=obsFunnelOption(obsDeliveryStages(),obsChartFormatters(OBS_THEME_PRESETS.light,true));
     return {axis:o.yAxis.data,label:o.series[0].label.formatter({dataIndex:3}),tip:o.tooltip.formatter({dataIndex:3})}})()`));
   assert.deepEqual(funnel.axis, stages);
@@ -125,8 +125,8 @@ test('Chinese 统计 → 交付 keeps its Chinese copy', async t => {
   const app = await deliveryPage(t);
   const view = app.document.querySelector('#observabilityView');
   assert.match(view.querySelector('.obs-insights').textContent, /1 \/ 3 单已交付 · 1 单进行中/);
-  assert.match(view.querySelector('.obs-insights').textContent, /阶段降幅最大的是「有 PR 的单 → 有 PR 合入的单」（1 单）/);
-  assert.deepEqual(plain(app.evaluate('obsDeliveryStages()')).map(s => s.name), ['有执行的单', 'LOOP 成功 / 对话已提 PR', '有 PR 的单', '有 PR 合入的单', '已交付']);
+  assert.match(view.querySelector('.obs-insights').textContent, /阶段降幅最大的是「有 MR 的单 → 有 MR 合入的单」（1 单）/);
+  assert.deepEqual(plain(app.evaluate('obsDeliveryStages()')).map(s => s.name), ['有执行的单', 'LOOP 成功 / 对话已提 MR', '有 MR 的单', '有 MR 合入的单', '已交付']);
   const row = app.document.querySelector('#obsBody tr[data-edit-issue="issue-3"]');
   assert.equal(row.cells[0].textContent, '工蜂 #3');
   assert.equal(row.cells[7].textContent, '2 次');
@@ -167,8 +167,8 @@ for (const lang of ['en', 'zh']) {
     assert.ok(row, 'the exported report contains the original issue title');
     const headers = [...row.closest('table').querySelectorAll('th')].map(th => th.textContent);
     assert.deepEqual(headers, en
-      ? ['ID', 'Title', 'LOOP', 'Flow', 'Owner', 'Tokens', 'Cost', 'PR', 'Delivery']
-      : ['单号', '标题', 'LOOP', '流程', '责任人', 'Tokens', '成本', 'PR', '交付']);
+      ? ['ID', 'Title', 'LOOP', 'Flow', 'Owner', 'Tokens', 'Cost', 'MR', 'Delivery']
+      : ['单号', '标题', 'LOOP', '流程', '责任人', 'Tokens', '成本', 'MR', '交付']);
     assert.equal(doc.documentElement.lang, en ? 'en' : 'zh-CN');
     assert.equal(row.cells[3].textContent, en ? 'Failed' : '失败');
     assert.equal(row.cells[6].textContent, en ? 'Unknown' : '未识别');
@@ -190,11 +190,11 @@ for (const lang of ['en', 'zh']) {
     const reportName = await app.evaluate(`(async()=>{let name='';URL.createObjectURL=()=>'blob:report';URL.revokeObjectURL=()=>{};
       const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){name=this.download};
       try{await exportObsReport()}finally{HTMLAnchorElement.prototype.click=click}return name})()`);
-    assert.ok(reportName.startsWith(en ? 'LoopForge-usage-report-' : 'LoopForge用量报告-'), `report file name ${reportName}`);
+    assert.ok(reportName.startsWith(en ? '数字员工-usage-report-' : '数字员工用量报告-'), `report file name ${reportName}`);
     if (en) {
       let copy = doc.body.textContent;
       for (const name of [TITLE, LOOP, OWNER, PROJECT]) copy = copy.replaceAll(name, '');
-      assert.doesNotMatch(copy, HAN, 'report labels, summaries and empty states use English');
+      assert.doesNotMatch(copy.replaceAll('数字员工', ''), HAN, 'report labels, summaries and empty states use English');
     }
   });
 }

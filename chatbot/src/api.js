@@ -297,16 +297,14 @@ export function projectChange(current, nextProjectId) {
     ? "bind"
     : "new";
 }
-// Mirrors workbenchProjectAllowsUser on the server: owners, members and
-// platform admins may chat in a project; a project with neither an owner nor
-// members is open to everyone.
+// The picker only shows current members, owners and platform administrators.
 export function canChatInProject(project, user) {
   if (!project) return true;
-  if (!user) return false;
-  if (user.isPlatformAdmin) return true;
+  if (!user || project.restricted) return false;
+  if (user.isGuest || user.isPlatformAdmin) return true;
   if (String(user.platformRole || "").toLowerCase() === "admin") return true;
   const members = project.members || [];
-  if (!project.ownerId && !members.length) return true;
+  if (!user.id) return false;
   return (
     project.ownerId === user.id || members.some((m) => m.userId === user.id)
   );
@@ -321,11 +319,9 @@ export function canManageProjectRepos(project, user) {
   if (String(user.platformRole || "").toLowerCase() === "admin") return true;
   return Boolean(project.ownerId) && Number(project.ownerId) === Number(user.id);
 }
-export const UNJOINED_PROJECTS_SECTION = "未加入的项目";
 // Pin the selected project if it is still available to the user.
 export function projectPickerOptions(projects, user, session, currentProjectId = session?.projectId) {
   const available = [];
-  const unjoined = [];
   let currentProject;
   const effect = {
     bind: "绑定当前会话到此项目",
@@ -341,21 +337,12 @@ export function projectPickerOptions(projects, user, session, currentProjectId =
       };
       if (p.id === currentProjectId) currentProject = option;
       else available.push(option);
-    } else {
-      unjoined.push({
-        id: p.id,
-        label: p.name,
-        icon: "folder",
-        section: UNJOINED_PROJECTS_SECTION,
-        unavailable: true,
-      });
     }
   }
   return [
     ...(currentProject ? [currentProject] : []),
     { id: "", label: "个人对话", description: "不绑定项目", icon: "user", system: true },
     ...available,
-    ...unjoined,
   ];
 }
 export function mergeEvents(previous, events) {

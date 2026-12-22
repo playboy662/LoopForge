@@ -23,6 +23,34 @@ import (
 
 const sopIdleFile = "from before reclaim"
 
+func TestProductApprovalRetainsEnvironmentAcrossIdleSweeps(t *testing.T) {
+	e, store := newRecoveryEngine(t)
+	run := stoppedSOPForReclaim(t, store, domain.TelemetryContext{ProjectID: "retained"}, "waiting", false)
+	run.WorkflowSnapshot.Nodes[0].Type = "approval"
+	run.WorkflowSnapshot.Nodes[0].RetainEnvironment = true
+	if err := store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	root := e.RunWorkspace(run.ID)
+	writeSOPIdleFile(t, root)
+	run = setSOPIdleTime(t, store, run, time.Now().Add(-24*time.Hour))
+	if runContainerIdle(run, time.Now()) || e.sopWorkspaceTreeIdle(run) {
+		t.Fatal("live approval was considered idle")
+	}
+	e.reconcileTerminalWorkspaceCleanup()
+	if _, err := os.Stat(filepath.Join(root, "kept.txt")); err != nil {
+		t.Fatalf("approval workspace reclaimed: %v", err)
+	}
+	after, _ := store.RunState(run.ID)
+	if !after.WorkspaceCleanedAt.IsZero() || after.Status != "waiting" {
+		t.Fatal("retention changed approval state or reclaimed the workspace")
+	}
+	run.Nodes["work"].Status = "succeeded"
+	if !runContainerIdle(run, time.Now()) {
+		t.Fatal("retention persisted after the gate decision")
+	}
+}
+
 func stoppedSOPForReclaim(t *testing.T, s *repo.Store, ec domain.TelemetryContext, status string, paused bool) domain.Run {
 	t.Helper()
 	check := `test "$(cat kept.txt)" = "` + sopIdleFile + `" && cat kept.txt`

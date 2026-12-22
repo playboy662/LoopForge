@@ -5,6 +5,26 @@ import (
 	"time"
 )
 
+func TestApprovalEnvironmentRetentionEndsWithDecision(t *testing.T) {
+	run := Run{Status: "waiting", WorkflowSnapshot: WorkflowDefinition{Nodes: []WorkflowNode{
+		{ID: "human", Type: "approval", RetainEnvironment: true},
+	}}, Nodes: map[string]*NodeRun{"human": {Status: "waiting_approval"}}}
+	if !run.RetainsEnvironment() {
+		t.Fatal("waiting approval lost its live environment")
+	}
+	for _, status := range []string{"succeeded", "pending", "failed"} {
+		run.Nodes["human"].Status = status
+		if run.RetainsEnvironment() {
+			t.Fatalf("retention outlived the approval: %s", status)
+		}
+	}
+	run.Nodes["human"].Status = "waiting_approval"
+	run.Status = "cancelled"
+	if run.RetainsEnvironment() {
+		t.Fatal("cancelled run still pins its environment")
+	}
+}
+
 func TestNodeQuestionWithLocalizedActivity(t *testing.T) {
 	node := NodeRun{
 		Status:     "waiting_approval",

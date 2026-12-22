@@ -24,6 +24,18 @@ type Position struct {
 	Y float64 `json:"y"`
 }
 
+const WorkflowNodeDefectIssue = "defect_issue"
+
+type WorkflowArtifactRef struct {
+	NodeID string `json:"nodeId"`
+	Name   string `json:"name"`
+}
+
+type DefectIssueConfig struct {
+	Routing WorkflowArtifactRef `json:"routing"`
+	Defects WorkflowArtifactRef `json:"defects"`
+}
+
 // WorkflowRequirement declares an external capability a LOOP needs before it can
 // deliver end to end. Studio renders the list as a preflight checklist when a
 // project adopts a template, so a missing Git Token or tracker MCP config
@@ -46,14 +58,15 @@ type WorkflowNode struct {
 	Approvers *NodeApprovers `json:"approvers,omitempty"`
 	// NodePrompt adds execution-specific instructions after the bound role
 	// prompt. Approval nodes keep using TaskPrompt for their human question.
-	NodePrompt   string   `json:"nodePrompt,omitempty"`
-	RequestedBy  string   `json:"requestedBy,omitempty"`
-	RequestID    string   `json:"requestId,omitempty"`
-	ClaimedFiles []string `json:"claimedFiles,omitempty"`
-	PlanItemID   string   `json:"planItemId,omitempty"`
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Type         string   `json:"type"` // agent, script, approval, sop
+	NodePrompt   string             `json:"nodePrompt,omitempty"`
+	RequestedBy  string             `json:"requestedBy,omitempty"`
+	RequestID    string             `json:"requestId,omitempty"`
+	ClaimedFiles []string           `json:"claimedFiles,omitempty"`
+	PlanItemID   string             `json:"planItemId,omitempty"`
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Type         string             `json:"type"` // agent, script, approval, sop, defect_issue
+	DefectIssue  *DefectIssueConfig `json:"defectIssue,omitempty"`
 	// MetricStage explicitly assigns this node's execution time to a Loop phase.
 	// Empty means a legacy workflow without a classification; "none" opts out.
 	MetricStage string `json:"metricStage,omitempty"` // clarification, development, testing, none
@@ -77,12 +90,16 @@ type WorkflowNode struct {
 	JoinRule        string             `json:"joinRule,omitempty"`
 	DefaultTarget   string             `json:"defaultTarget,omitempty"`
 	RejectTo        string             `json:"rejectTo,omitempty"`
-	OnFailure       string             `json:"onFailure,omitempty"`     // fail, reject
-	RetryStrategy   string             `json:"retryStrategy,omitempty"` // targeted_fix, full_redo
-	CarryOver       []string           `json:"carryOver,omitempty"`
-	MaxAttempts     int                `json:"maxAttempts"`
-	MaxReworks      int                `json:"maxReworks"`
-	Notifications   []NodeNotification `json:"notifications,omitempty"`
+	// RequireRejectReason makes a human rejection require explicit feedback.
+	RequireRejectReason bool `json:"requireRejectReason,omitempty"`
+	// RetainEnvironment keeps the live workspace until this approval is decided.
+	RetainEnvironment bool               `json:"retainEnvironment,omitempty"`
+	OnFailure         string             `json:"onFailure,omitempty"`     // fail, reject
+	RetryStrategy     string             `json:"retryStrategy,omitempty"` // targeted_fix, full_redo
+	CarryOver         []string           `json:"carryOver,omitempty"`
+	MaxAttempts       int                `json:"maxAttempts"`
+	MaxReworks        int                `json:"maxReworks"`
+	Notifications     []NodeNotification `json:"notifications,omitempty"`
 	// NotificationMentions are who this node's failure and waiting reminders
 	// @ through a WeCom group webhook; nil keeps the LOOP notification's members.
 	NotificationMentions *BotMentions `json:"notificationMentions,omitempty"`

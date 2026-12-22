@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -101,13 +102,20 @@ func bindExecutionTarget(command string, target executionTarget) string {
 		}
 	} else {
 		b.WriteString("\nexport AGENTFLOW_WORK_BRANCHES=" + shellSingleQuote(workBranchManifest(target.Repositories)))
+		// Preserve the configured default branch separately from the checkout baseline.
+		repositories, _ := json.Marshal(target.Repositories)
+		b.WriteString("\nexport AGENTFLOW_RUN_REPOSITORIES_JSON=" + shellSingleQuote(string(repositories)))
 	}
 	b.WriteString("\n" + command)
 	return b.String()
 }
 
-// bindScriptRequirement exposes the platform requirement key independently of Git branch naming.
-func (e *Engine) bindScriptRequirement(run domain.Run, command string) string {
+// bindScriptContext exposes the requirement key and feedback to script nodes.
+func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) string {
+	command = "export AGENTFLOW_RUN_ID=" + shellSingleQuote(run.ID) + "\nexport AGENTFLOW_NODE_ID=" + shellSingleQuote(nodeID) + "\n" + command
+	if node := run.Nodes[nodeID]; node != nil {
+		command = "export AGENTFLOW_NODE_FEEDBACK=" + shellSingleQuote(node.Feedback) + "\n" + command
+	}
 	context := run.ExecutionContext
 	if context.IssueID == "" || context.IssueNumber <= 0 {
 		return command

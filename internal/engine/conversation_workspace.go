@@ -94,7 +94,7 @@ func (e *Engine) sopWorkspaceTreeIdle(run domain.Run) bool {
 	for len(pending) > 0 {
 		current := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		if current.Status == "running" || current.Status == "queued" || current.HasActiveNode() {
+		if current.Status == "running" || current.Status == "queued" || current.HasActiveNode() || current.RetainsEnvironment() {
 			return false
 		}
 		tasks, err := e.repo.ActiveRunnerTasksForRun(current.ID)

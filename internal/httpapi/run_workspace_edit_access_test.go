@@ -40,7 +40,7 @@ func TestWorkspaceEditAllowedCoversProjectRoles(t *testing.T) {
 		{"viewer member is case-insensitive", "viewer", "workbench", false},
 		{"outsider", "outsider", "workbench", false},
 		{"platform admin", "admin", "workbench", true},
-		{"unowned project without members", "outsider", "unowned", true},
+		{"unowned project without members", "outsider", "unowned", false},
 		{"missing project", "outsider", "missing", false},
 		{"platform admin on missing project", "admin", "missing", true},
 	}

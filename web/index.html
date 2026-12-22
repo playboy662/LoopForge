@@ -3,17 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>LoopForge · AI 协作交付平台</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=employee1">
+  <title>数字员工 · AI 协作交付平台</title>
   <script src="/boot-theme.js?v=20261031boot1"></script>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
-  <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png?v=2">
-  <link rel="icon" href="/favicon.ico?v=2" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
   <link rel="stylesheet" href="/app/hui-controls.css">
   <link rel="stylesheet" href="/styles.css?v=20261031v1">
   <link rel="stylesheet" href="/assets.css?v=20260823v1">
   <link rel="stylesheet" href="/platform.css?v=20261127toasthome">
-  <link rel="stylesheet" href="/observability.css?v=20261031metrics2">
+  <link rel="stylesheet" href="/observability.css?v=20261130run-edges">
   <link rel="stylesheet" href="/artifacts.css?v=20261122artifactfeedback">
   <link rel="stylesheet" href="/sops.css?v=20261030cards1">
   <link rel="stylesheet" href="/sync.css?v=20261021schedule1">
@@ -195,7 +193,7 @@
   <main>
     <section id="collaborationView" class="view page-view">
       <div class="chat-next-host" id="chatNextHost">
-        <iframe id="chatNextFrame" class="chat-next-frame" aria-label="LoopForge 工作台" src="about:blank"></iframe>
+        <iframe id="chatNextFrame" class="chat-next-frame" aria-label="数字员工 工作台" src="about:blank"></iframe>
       </div>
     </section>
     <section id="settingsView" class="view page-view">
@@ -307,18 +305,9 @@
     <!-- 需求与 Issue -->
     <section id="issuesView" class="view page-view">
       <div class="page-heading issue-heading">
-        <div><p class="eyebrow">需求与缺陷</p><h1>需求列表</h1><p>需求交给 LOOP 后按步骤产出文档、代码或 PR，遇到人工确认会停下，确认后继续。建单不会立即执行；点击需求标题可查看进度、产物和失败原因。</p></div>
+        <div><p class="eyebrow">需求与缺陷</p><h1>需求列表</h1><p>需求交给 LOOP 后按步骤产出文档、代码或 MR，遇到人工确认会停下，确认后继续。建单不会立即执行；点击需求标题可查看进度、产物和失败原因。</p></div>
         <div class="heading-actions issue-heading-actions">
           <button id="refreshIssues" class="button ghost hui-icon-button" type="button" aria-label="刷新" title="刷新"><svg class="agent-icon harness-icon" data-icon="refresh" width="16" height="16" aria-hidden="true" focusable="false"></svg></button>
-          <div class="hui-menu-anchor">
-            <button id="issueHeadingMore" class="button ghost" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="issueHeadingMenu">更多<svg class="agent-icon harness-icon hui-menu-chevron" data-icon="chevron-down" width="14" height="14" aria-hidden="true" focusable="false"></svg><i class="hui-alert-dot" aria-hidden="true"></i></button>
-            <div id="issueHeadingMenu" class="hui-menu" role="menu" aria-labelledby="issueHeadingMore" inert>
-              <button id="openSyncModal" class="hui-menu-item" type="button" role="menuitem" tabindex="-1"><svg class="agent-icon harness-icon" data-icon="swap" width="16" height="16" aria-hidden="true" focusable="false"></svg><span class="hui-menu-label">外部同步</span><span class="hui-menu-meta"><span id="syncBadge" class="sync-badge live">未配置</span></span></button>
-              <span class="hui-menu-sep" role="separator"></span>
-              <button id="importGitHubIssues" class="hui-menu-item" type="button" role="menuitem" tabindex="-1"><svg class="agent-icon harness-icon" data-icon="download" width="16" height="16" aria-hidden="true" focusable="false"></svg><span class="hui-menu-label">同步 GitHub</span></button>
-              <button id="importTAPDIssue" class="hui-menu-item" type="button" role="menuitem" tabindex="-1" data-legacy-tracker hidden><svg class="agent-icon harness-icon" data-icon="download" width="16" height="16" aria-hidden="true" focusable="false"></svg><span class="hui-menu-label">导入 TAPD</span></button>
-            </div>
-          </div>
           <button id="newIssue" class="button primary" type="button"><svg class="agent-icon harness-icon" data-icon="plus" width="16" height="16" aria-hidden="true" focusable="false"></svg>新建需求</button>
         </div>
       </div>
@@ -335,10 +324,10 @@
               <h3 id="firstDeliveryStepsTitle">交付步骤</h3>
               <ol class="issue-first-delivery-steps">
                 <li><b>新建需求</b><span>写明目标与验收条件，要修改代码时选上目标仓库。建单不会立即执行，也可以只建单后去对话澄清。</span></li>
-                <li><b>选择 LOOP</b><span>在新建窗口展开「查看步骤、产物和运行条件」，确认这套 LOOP 会产出哪些文档、代码或 PR。</span></li>
+                <li><b>选择 LOOP</b><span>在新建窗口展开「查看步骤和产物」，确认这套 LOOP 会产出哪些文档、代码或 MR。</span></li>
                 <li><b>触发执行</b><span>在列表行或需求详情点「触发」，LOOP 按步骤运行。失败时点「处理失败」查看原因，再重试或修改。</span></li>
                 <li><b>人工确认</b><span>流程停在人工确认节点时，到「待我确认」或需求详情处理，确认后流程继续。</span></li>
-                <li><b>查看产物</b><span>点击需求标题，在详情里查看每一步的产物和 PR。</span></li>
+                <li><b>查看产物</b><span>点击需求标题，在详情里查看每一步的产物和 MR。</span></li>
               </ol>
             </section>
             <section aria-labelledby="firstDeliveryPrepTitle">
@@ -354,7 +343,7 @@
         <div class="issue-search"><svg class="agent-icon harness-icon" data-icon="search" width="14" height="14" aria-hidden="true" focusable="false"></svg><input id="issueSearch" type="search" placeholder="模糊搜索标题，也可搜索编号、描述或外部 ID"></div>
         <select id="issueStatusFilter" class="select" aria-label="需求状态"><option value="">全部需求状态</option><option value="backlog">待规划</option><option value="todo">待处理 / 待执行</option><option value="in_progress">进行中</option><option value="in_review">评审中</option><option value="done">已完成</option><option value="closed">已关闭</option><option value="blocked">已阻塞</option><option value="cancelled">已取消</option></select>
         <select id="issueAssigneeFilter" class="select"><option value="">全部责任人</option><option value="unassigned">未指定责任人</option></select>
-        <select id="issueRunFilter" class="select"><option value="">全部执行情况</option><option value="not_started">尚未执行</option><option value="active">正在推进</option><option value="attention">需要介入</option><option value="mr">待处理 PR</option><option value="closed">已闭环</option></select>
+        <select id="issueRunFilter" class="select"><option value="">全部执行情况</option><option value="not_started">尚未执行</option><option value="active">正在推进</option><option value="attention">需要介入</option><option value="running">执行中</option><option value="failed">执行失败</option><option value="mr">待处理 MR</option><option value="closed">已闭环</option></select>
         <select id="sourceFilter" class="select"><option value="">全部来源</option><option value="github">GitHub</option><option value="local">平台新建</option></select>
         <button id="startIssueSelection" class="button ghost small" type="button"><svg class="agent-icon harness-icon" data-icon="check" width="14" height="14" aria-hidden="true" focusable="false"></svg>批量操作</button>
         <div class="issue-view-toggle" role="group" aria-label="视图切换">
@@ -418,6 +407,11 @@
           <button id="refreshApprovals" class="button ghost" type="button"><svg class="agent-icon harness-icon" data-icon="refresh" width="14" height="14" aria-hidden="true" focusable="false"></svg>刷新</button>
         </div>
       </div>
+      <div class="ap-tabs" role="group" aria-label="待我确认">
+        <button type="button" data-ap-view="pending" aria-pressed="true">待办</button>
+        <button type="button" data-ap-view="history" aria-pressed="false">历史记录</button>
+      </div>
+      <div id="approvalHistory" hidden aria-live="polite" data-i18n-data></div>
       <div id="approvalStats" class="approval-stats"></div>
       <div id="approvalBatch" class="approval-batch" hidden></div>
       <div id="approvalList" class="approval-list"></div>
@@ -433,7 +427,7 @@
             <button type="button" data-scope="generic">内置<span data-scope-count="sop-generic">0</span></button>
             <button type="button" data-scope="archived" data-i18n-data>已归档<span data-scope-count="sop-archived">0</span></button>
           </div>
-          <p class="eyebrow">生产流程</p><h1>LOOP 流程</h1><p class="sop-explainer"><b>LOOP</b> 是可复用的 AI 协作流程，由 Agent、脚本和人工审批节点组成：输入一条需求，按步骤产出文档、代码或 PR。</p><p>「本项目」的 LOOP 只在当前项目里用；共享后，其他项目可以在「团队共享」里选用；「内置」LOOP 由平台提供，复制到本项目后即可运行和修改。</p>
+          <p class="eyebrow">生产流程</p><h1>LOOP 流程</h1><p class="sop-explainer"><b>LOOP</b> 是可复用的 AI 协作流程，由 Agent、脚本和人工审批节点组成：输入一条需求，按步骤产出文档、代码或 MR。</p><p>「本项目」的 LOOP 只在当前项目里用；共享后，其他项目可以在「团队共享」里选用；「内置」LOOP 由平台提供，复制到本项目后即可运行和修改。</p>
         </div>
         <div class="heading-actions"><button id="refreshSOPs" class="button ghost" type="button">↻ 刷新</button><button id="newSOP" class="button primary" type="button">＋ 新建 LOOP</button></div>
       </div>
@@ -897,7 +891,7 @@
     <!-- 开放与平台：访问密钥 -->
     <section id="guideView" class="view page-view">
       <div class="page-heading">
-        <div><p class="eyebrow">开放与平台</p><h1>访问密钥</h1><p>使用访问密钥将 AI 客户端接入 LoopForge 平台 MCP，或在脚本中调用 REST API。</p></div>
+        <div><p class="eyebrow">开放与平台</p><h1>访问密钥</h1><p>使用访问密钥将 AI 客户端接入 数字员工 平台 MCP，或在脚本中调用 REST API。</p></div>
       </div>
       <div id="accessBody"></div>
     </section>
@@ -1033,34 +1027,14 @@
       </header>
       <div class="req-wizard-body">
         <section id="reqStepDescribe" class="req-pane" aria-label="描述需求">
-          <div class="req-field req-title-field">
-            <label class="req-f-label" for="reqTitle">需求标题</label>
-            <input id="reqTitle" class="input" type="text" maxlength="80" autocomplete="off" aria-describedby="reqTitleHint">
-            <p id="reqTitleHint" class="req-help">留空时使用需求描述的第一行。</p>
-          </div>
+          <label class="req-f-label" for="chatInput">需求描述</label>
           <div class="req-chat-composer" id="reqChatComposer">
-            <textarea id="chatInput" aria-label="需求描述" aria-describedby="reqMarkdownHint" placeholder="要做什么？例如：个人主页增加徽章，需要兼容现有成就体系。支持 Markdown、粘贴图片或拖拽附件与 HTML 原型。" rows="6"></textarea>
+            <textarea id="chatInput" aria-label="需求描述" aria-describedby="reqMarkdownHint" placeholder="要做什么？例如：主页增加徽章，兼容已有成就。" rows="4"></textarea>
             <div id="reqMarkdownPreview" class="req-markdown-preview markdown-body" aria-label="需求描述预览" hidden></div>
             <ul id="reqImages" class="req-attachments" aria-label="已添加的附件" hidden></ul>
             <div class="req-drop-overlay" aria-hidden="true"><span>松开以添加附件、图片、Markdown 或 HTML 原型</span></div>
             <input id="reqFileInput" type="file" multiple hidden>
             <div class="req-composer-toolbar">
-              <div id="reqRepoChip" class="req-ghost-sel">
-                <button type="button" id="reqRepoChipToggle" class="req-ghost-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="reqRepoPopover"><svg class="agent-icon harness-icon" data-icon="folder" width="13" height="13" aria-hidden="true"></svg><span id="reqRepoChipLabel" class="req-ghost-value"></span><svg class="agent-icon harness-icon req-chev" data-icon="chevron-down" width="13" height="13" aria-hidden="true"></svg></button>
-                <div id="reqRepoPopover" class="req-popover" role="dialog" aria-label="代码仓库与分支" hidden>
-                  <div id="reqRepoFields" class="req-repo-fields">
-                    <div class="req-field req-field-repo">
-                      <div class="req-f-label"><svg class="agent-icon harness-icon" data-icon="folder" width="13" height="13" aria-hidden="true"></svg>代码仓库</div>
-                      <div id="reqRepository" class="repo-picker"></div>
-                    </div>
-                    <div class="req-field req-field-branch">
-                      <label class="req-f-label" for="reqBaseBranch"><svg class="agent-icon harness-icon" data-icon="branch" width="13" height="13" aria-hidden="true"></svg>继续开发分支<span class="req-opt-tag">可选</span></label>
-                      <input id="reqBaseBranch" class="input" placeholder="留空从配置主分支新建工作分支" aria-describedby="reqBaseBranchHint" autocomplete="off">
-                      <p id="reqBaseBranchHint" class="req-help"></p>
-                    </div>
-                  </div>
-                </div>
-              </div>
               <button type="button" id="reqAttachBtn" class="button quiet small" title="上传图片、Markdown、HTML 原型或任意附件"><svg class="agent-icon harness-icon" data-icon="paperclip" width="13" height="13" aria-hidden="true"></svg>附件</button>
               <button type="button" id="reqAddHtmlBtn" class="button quiet small" title="粘贴或编写 HTML 交互原型并实时预览"><svg class="agent-icon harness-icon" data-icon="globe" width="13" height="13" aria-hidden="true"></svg>HTML 原型</button>
               <span class="req-toolbar-sp"></span>
@@ -1073,32 +1047,61 @@
             <div class="req-field req-wide">
               <div class="req-f-label" id="reqDeliveryLabel">交付方式</div>
               <div id="reqDelivery" class="req-dest" role="radiogroup" aria-labelledby="reqDeliveryLabel">
-                <button type="button" class="req-choice" role="radio" aria-checked="true" data-req-delivery="sop"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>按 LOOP 交付</b><span id="reqDeliverySOPHint">按选定的 LOOP 流程跑，可手动或定时触发</span></span></button>
-                <button type="button" class="req-choice" role="radio" aria-checked="false" data-req-delivery="none"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>不使用 LOOP</b><span>只建单，在对话里澄清、直接改代码</span></span></button>
+                <button type="button" class="req-choice" role="radio" aria-checked="true" data-req-delivery="sop"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>按 LOOP 交付</b><span id="reqDeliverySOPHint">创建后另行触发</span></span></button>
+                <button type="button" class="req-choice" role="radio" aria-checked="false" data-req-delivery="none"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>只建单</b><span>不使用 LOOP</span></span></button>
               </div>
             </div>
             <div id="reqWorkflowField" class="req-field req-wide">
               <label class="req-f-label" for="reqWorkflow"><svg class="agent-icon harness-icon" data-icon="workflow" width="13" height="13" aria-hidden="true"></svg>LOOP 流程</label>
               <select id="reqWorkflow" class="select"></select>
               <details class="req-workflow-preview" id="reqWorkflowPreview" hidden>
-                <summary>查看步骤、产物和运行条件</summary>
+                <summary>查看步骤和产物</summary>
                 <div data-req-workflow-content></div>
               </details>
             </div>
             <div class="req-field req-wide">
-              <div class="req-f-label" id="reqTargetLabel">建到哪里</div>
-              <div id="reqTarget" class="req-dest" role="radiogroup" aria-labelledby="reqTargetLabel">
-                <button type="button" class="req-choice" role="radio" aria-checked="true" data-req-target="local"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>平台需求</b><span>在本平台建单</span></span></button>
-                <button type="button" class="req-choice" role="radio" aria-checked="false" data-req-target="tapd"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>TAPD 需求</b><span id="reqTargetTAPDHint">先在平台建单，再同步到 TAPD</span></span></button>
+              <span class="req-f-label" id="reqRepoLabel">目标仓库</span>
+              <div id="reqRepoChip" class="req-ghost-sel">
+                <button type="button" id="reqRepoChipToggle" class="req-ghost-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="reqRepoPopover" aria-labelledby="reqRepoLabel reqRepoChipLabel"><svg class="agent-icon harness-icon" data-icon="folder" width="13" height="13" aria-hidden="true"></svg><span id="reqRepoChipLabel" class="req-ghost-value"></span><svg class="agent-icon harness-icon req-chev" data-icon="chevron-down" width="13" height="13" aria-hidden="true"></svg></button>
+                <div id="reqRepoPopover" class="req-popover" role="dialog" aria-label="代码仓库与分支" hidden>
+                  <div id="reqRepoFields" class="req-repo-fields">
+                    <div class="req-field req-field-repo">
+                      <div class="req-f-label"><svg class="agent-icon harness-icon" data-icon="folder" width="13" height="13" aria-hidden="true"></svg>代码仓库</div>
+                      <div id="reqRepository" class="repo-picker"></div>
+                    </div>
+                  </div>
+                </div>
               </div>
+              <div id="reqRepoEmpty" class="req-help" hidden></div>
             </div>
+            <div class="req-wide" id="reqReadiness" aria-live="polite" hidden></div>
+            <details class="req-wide" id="reqAdvanced">
+              <summary>更多选项</summary>
+              <div class="req-field req-title-field">
+                <label class="req-f-label" for="reqTitle">需求标题</label>
+                <input id="reqTitle" class="input" type="text" maxlength="80" autocomplete="off" aria-describedby="reqTitleHint">
+                <p id="reqTitleHint" class="req-help">留空时使用需求描述的第一行。</p>
+              </div>
+              <div class="req-field req-field-branch">
+                <label class="req-f-label" for="reqBaseBranch"><svg class="agent-icon harness-icon" data-icon="branch" width="13" height="13" aria-hidden="true"></svg>继续开发分支<span class="req-opt-tag">可选</span></label>
+                <input id="reqBaseBranch" class="input" placeholder="留空从配置主分支新建工作分支" aria-describedby="reqBaseBranchHint" autocomplete="off">
+                <p id="reqBaseBranchHint" class="req-help"></p>
+              </div>
+              <div class="req-field req-wide">
+                <div class="req-f-label" id="reqTargetLabel">建到哪里</div>
+                <div id="reqTarget" class="req-dest" role="radiogroup" aria-labelledby="reqTargetLabel">
+                  <button type="button" class="req-choice" role="radio" aria-checked="true" data-req-target="local"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>平台需求</b><span>在本平台建单</span></span></button>
+                  <button type="button" class="req-choice" role="radio" aria-checked="false" data-req-target="tapd"><span class="req-choice-ind" aria-hidden="true"></span><span class="req-choice-body"><b>TAPD 需求</b><span id="reqTargetTAPDHint">先在平台建单，再同步到 TAPD</span></span></button>
+                </div>
+              </div>
+            </details>
           </div>
         </section>
       </div>
       <footer id="reqFooter" class="req-wizard-foot">
         <span id="reqComposerHint" class="req-foot-note" aria-live="polite"></span>
-        <button id="reqCreate" type="button" class="button" title="请填写标题或描述">创建需求</button>
-        <button id="reqCreateChat" type="button" class="button primary" title="请填写标题或描述"><svg class="agent-icon harness-icon" data-icon="chat" width="13" height="13" aria-hidden="true"></svg>创建并去对话澄清</button>
+        <button id="reqCreate" type="button" class="button primary" title="请填写标题或描述">创建需求</button>
+        <button id="reqCreateChat" type="button" class="button" title="请填写标题或描述"><svg class="agent-icon harness-icon" data-icon="chat" width="13" height="13" aria-hidden="true"></svg>创建并去对话澄清</button>
       </footer>
     </div>
   </div>
@@ -1121,7 +1124,7 @@
 
   <div id="issueModal" class="modal"><form id="issueForm" class="modal-card issue-modal-card"><button type="button" class="modal-close issue-close">×</button><p class="eyebrow">需求</p><h2 id="issueModalTitle">新建 Issue</h2><input type="hidden" name="id"><div class="form-grid"><div><label>项目</label><select name="projectId" class="select"></select></div><div><label>优先级</label><select name="priority" class="select"><option value="urgent">Urgent</option><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></div><div><label>责任人</label><div id="issueAssigneePicker"></div></div></div><label>标题</label><input name="title" required><div class="issue-edit-desc-head"><label>说明（Markdown）</label><div class="issue-edit-desc-tools"><button type="button" id="issueEditPreviewToggle" class="button ghost small" aria-pressed="false">预览 Markdown</button></div></div><textarea name="description" rows="7" placeholder="支持 Markdown、粘贴图片或拖拽附件"></textarea><div id="issueEditMarkdownPreview" class="issue-edit-markdown-preview markdown-body" hidden></div><div id="issueEditAttachmentsWrap" class="issue-edit-attachments-wrap"><div class="issue-edit-att-head"><span>附件、图片与 HTML 原型</span><div class="issue-edit-att-btns"><input id="issueEditFileInput" type="file" multiple hidden><button type="button" id="issueEditAttachBtn" class="button ghost small">上传附件 / 图片</button><button type="button" id="issueEditHtmlBtn" class="button ghost small">添加 HTML 原型</button></div></div><ul id="issueEditAttachments" class="req-attachments" aria-label="需求附件" hidden></ul></div><div id="issueSyncTargetBox" class="sync-target-box"><span>创建方式</span><label><input type="radio" name="syncTarget" value="local"> 平台需求</label><p>平台需求不需要同步外部系统，也可以进入效能统计。</p></div><div id="issueBoundNote" class="sync-target-box" hidden><span>外部单据</span><p id="issueBoundNoteText">保存只改本平台记录，不会回写外部系统。</p></div><div id="issueManualTapdBinding" hidden><label>关联 TAPD ID（可选，仅统计）</label><input name="tapdId" inputmode="numeric" pattern="[0-9]*" placeholder="不填写也会按平台需求统计"><small>不会自动同步或回写 TAPD；以后可以补填或清空。</small></div><div class="form-grid"><div><label>代码仓库（可多选）</label><div id="issueRepoChecks" class="repo-checks"></div><small>默认全选；可调整本次需求涉及的仓库。留空时各仓库从配置主分支新建工作分支。</small></div><div><label for="issueBaseBranch">继续开发分支（可选）</label><input id="issueBaseBranch" name="baseBranch" placeholder="留空从配置主分支新建工作分支" aria-describedby="issueBaseBranchHint" autocomplete="off"><div id="issueRepositoryBranches" class="repository-branches" hidden></div><small id="issueBaseBranchHint"></small></div></div><div class="form-grid"><div><label>状态</label><select name="status" class="select"><option value="backlog">待规划</option><option value="todo">待处理</option><option value="in_progress">进行中</option><option value="in_review">评审中</option><option value="done">已完成</option><option value="blocked">已阻塞</option><option value="cancelled">已取消</option></select></div><div><label>工作流</label><select name="workflowId" class="select"></select></div></div><div class="form-grid"><div><label for="issueExecutionRunner">执行机器（可选）</label><select id="issueExecutionRunner" name="executionRunnerId" class="select" aria-describedby="issueExecutionRunnerHint"></select></div><small id="issueExecutionRunnerHint" class="issue-runner-hint"></small></div><div id="issueRelationFields"></div><label class="toggle-row"><input name="automationIgnored" type="checkbox"> 不参与定时 LOOP（适合已经人工处理的单据）</label><div id="issueTaskState" class="issue-task-state"></div><div class="modal-actions"><button type="button" class="button ghost issue-close">取消</button><button id="reopenDeliveredIssue" type="button" class="button ghost" hidden>重新打开</button><button id="dispatchIssue" type="button" class="button ghost">启动 LOOP</button><button type="submit" class="button primary">保存</button></div></form></div>
 
-  <div id="repositoryModal" class="modal"><form id="repositoryForm" class="modal-card issue-modal-card"><button type="button" class="modal-close repository-close">×</button><p class="eyebrow">代码仓库</p><h2>管理 Git 仓库</h2><p id="repositoryProjectHint" class="modal-hint"></p><input type="hidden" name="id"><input type="hidden" name="gongfengProjectId"><input type="hidden" name="webUrl"><input type="hidden" name="cloneUrl"><label>仓库地址</label><input name="repoUrl" placeholder="https://github.com/owner/repo 或 git@github.com:owner/repo.git" required><p class="modal-hint">粘贴 GitHub Web、SSH 或 clone URL 任一即可，会自动识别仓库路径并补全其余地址。</p><div id="repositoryNameField"><label>仓库名称</label><input name="name" placeholder="留空则自动取项目路径末段"></div><div class="form-grid"><div><label>主分支</label><input name="defaultBranch" value="main" required placeholder="main / master / release"></div><div><label>集成分支（可选）</label><input name="integrateBranch" placeholder="例如 agentflow/integration"></div></div><p class="modal-hint">集成分支用于检查多个 LOOP 执行后工作分支之间是否存在合并冲突。不填则跳过冲突对齐；部分仓库不允许创建 agentflow/ 分支。</p><input type="hidden" name="localPath"><label class="toggle-row"><input id="repositoryMakeDefault" name="makeDefault" type="checkbox" checked><span>设为当前项目默认仓库</span></label><div id="repositoryCredentialHint" class="repository-credential-hint" role="status"></div><div id="repositoryList" class="repository-list"></div><div class="modal-actions"><button type="button" class="button ghost repository-close">取消</button><button type="submit" class="button primary">保存仓库</button></div></form></div>
+  <div id="repositoryModal" class="modal"><form id="repositoryForm" class="modal-card issue-modal-card"><button type="button" class="modal-close repository-close">×</button><p class="eyebrow">代码仓库</p><h2>管理 Git 仓库</h2><p id="repositoryProjectHint" class="modal-hint"></p><input type="hidden" name="id"><input type="hidden" name="gongfengProjectId"><input type="hidden" name="webUrl"><input type="hidden" name="cloneUrl"><label>仓库地址</label><input name="repoUrl" placeholder="https://gitlab.intra/team/app.git" required><p class="modal-hint">粘贴 GitLab HTTP(S) 仓库地址即可，会自动识别仓库路径并补全其余地址。</p><div id="repositoryNameField"><label>仓库名称</label><input name="name" placeholder="留空则自动取项目路径末段"></div><div class="form-grid"><div><label>主分支</label><input name="defaultBranch" value="main" required placeholder="main / master / release"></div><div><label>集成分支（可选）</label><input name="integrateBranch" placeholder="例如 agentflow/integration"></div></div><p class="modal-hint">集成分支用于检查多个 LOOP 执行后工作分支之间是否存在合并冲突。不填则跳过冲突对齐；部分仓库不允许创建 agentflow/ 分支。</p><input type="hidden" name="localPath"><label class="toggle-row"><input id="repositoryMakeDefault" name="makeDefault" type="checkbox" checked><span>设为当前项目默认仓库</span></label><div id="repositoryCredentialHint" class="repository-credential-hint" role="status"></div><div id="repositoryList" class="repository-list"></div><div class="modal-actions"><button type="button" class="button ghost repository-close">取消</button><button type="submit" class="button primary">保存仓库</button></div></form></div>
   <div id="repoDrawerScrim" class="pa-scrim"></div>
   <aside id="repoDrawer" class="pa-drawer" role="dialog" aria-modal="true" aria-labelledby="repoDrawerTitle" aria-hidden="true" inert>
     <form id="repoDrawerForm" class="pa-drawer-form" novalidate autocomplete="off">
@@ -1130,16 +1133,16 @@
         <input type="hidden" name="id">
         <div class="pa-fs">
           <h5>仓库地址</h5>
-          <div data-github-repositories></div>
           <label class="pa-field"><span class="pa-field-l">Git 仓库地址</span>
-            <input class="pa-input mono" name="repoUrl" spellcheck="false" placeholder="https://github.com/owner/repo">
-            <span class="pa-fmt"><code>https://github.com/owner/repo</code><code>git@gitlab.com:group/repo.git</code><code>git clone http://git.example.org/team/repo.git</code></span>
+            <input class="pa-input mono" name="repoUrl" spellcheck="false" placeholder="https://gitlab.intra/team/app.git">
+            <span class="pa-fmt"><code>http://gitlab.internal:8080/team/app.git</code></span>
             <span class="pa-field-e" id="repoDrawerUrlError" hidden>请输入有效的 Git HTTP(S) 地址或 Git SSH 克隆地址。</span>
           </label>
+          <button type="button" class="button ghost small" id="repoDrawerGitLabToken" hidden>配置 GitLab 访问令牌</button>
           <div class="pa-detect" id="repoDrawerDetect" hidden><span class="pa-detect-ok"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></span><div class="pa-detect-m"><b id="repoDrawerDetectName"></b><code id="repoDrawerDetectPath"></code></div><button type="button" class="button ghost small" id="repoDrawerRename">改名</button></div>
           <label class="pa-field" id="repoDrawerNameField" hidden><span class="pa-field-l">仓库名称</span><input class="pa-input mono" name="name" placeholder="留空则自动取项目路径末段"></label>
           <div id="repoDrawerSSH" hidden>
-            <label class="pa-field"><span class="pa-field-l">仓库网页地址 <i>可选</i></span><input class="pa-input mono" name="webUrl" placeholder="https://gitlab.com/group/repo" autocomplete="off"></label>
+            <label class="pa-field"><span class="pa-field-l">仓库网页地址 <i>可选</i></span><input class="pa-input mono" name="webUrl" placeholder="https://gitlab.example.org/team/app" autocomplete="off"></label>
             <p id="repoDrawerSSHMissing" class="git-ssh-missing" role="alert" hidden></p>
           </div>
         </div>
@@ -1158,6 +1161,7 @@
             <span class="pa-field-l">工作分支命名</span>
             <select class="pa-input" name="workBranchNamingMode">
               <option value="prefix">按前缀生成</option>
+              <option value="issue_key">分支前缀 + 项目需求编号</option>
               <option value="ai">AI 生成</option>
             </select>
           </label>
@@ -1220,7 +1224,8 @@
     <div id="artifactToastContainer" class="toast-container" aria-live="polite"></div>
   </dialog>
 
-  <div id="syncModal" class="modal">
+  <div id="syncModal" class="modal" hidden inert>
+    <span id="syncBadge" hidden></span>
     <div class="modal-card sync-modal-card">
       <button type="button" class="modal-close sync-close">×</button>
       <div class="sync-panel-head">
