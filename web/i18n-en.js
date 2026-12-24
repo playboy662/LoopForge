@@ -6219,3 +6219,10 @@ Object.assign(window.LF_I18N_EN, {
 });
 
 Object.assign(window.LF_I18N_EN, {"配置 GitLab 访问令牌":"Configure GitLab token","粘贴 GitLab HTTP(S) 仓库地址":"Paste the GitLab HTTP(S) repository URL"});
+
+Object.assign(window.LF_I18N_EN,{
+  "当前项目已绑定的仓库与 TAPD 配置":"repositories and TAPD settings bound to this project",
+  "拉取。立即同步和自动同步只作用于当前项目；平台的连接地址与同步间隔由平台管理员在「平台管理 → 外部同步」配置。":". Sync now and auto-sync apply only to this project; platform connection addresses and the sync interval are configured by platform administrators under Platform → External sync.",
+  "为本项目启用自动同步":"Enable auto-sync for this project",
+  "保存项目同步配置":"Save project sync settings"
+});

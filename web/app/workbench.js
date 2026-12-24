@@ -1932,6 +1932,7 @@ const PLATFORM_TABS=[
   {id:'admins',zh:'平台管理员',en:'Admins'},
   {id:'sharedKey',zh:'共享 CodeBuddy Key',en:'Shared CodeBuddy Key'},
   {id:'gitHostTrust',zh:'Git 主机信任',en:'Git Host Trust'},
+  {id:'externalSync',zh:'外部同步',en:'External sync'},
   {id:'publicUrl',zh:'外部访问地址',en:'Public Address'},
 ];
 function platformTabsHTML(active){
@@ -2102,6 +2103,7 @@ function renderPlatformAdminPanel(){
     `)}
     ${platformTabPanel('sharedKey',tab,platformSharedKeyHTML())}
     ${platformTabPanel('gitHostTrust',tab,platformSSHHostTrustHTML()+platformHTTPSHostTrustHTML()+platformHTTPHostTrustHTML())}
+    ${platformTabPanel('externalSync',tab,platformSyncConfigHTML())}
     ${platformTabPanel('publicUrl',tab,platformPublicURLHTML())}
   `;
   bindPlatformTabs(host);
@@ -2109,6 +2111,7 @@ function renderPlatformAdminPanel(){
   loadPlatformSharedKey(host);
   loadPlatformSSHHosts(host);
   loadPlatformHTTPSHosts(host);
+  loadPlatformSyncConfig(host);
   loadPlatformPublicURL(host);
   loadPlatformHTTPHosts(host);
   loadPlatformAdmins(host);
@@ -2833,7 +2836,7 @@ function renderDashboard(){
   $('#dashResults').innerHTML=listBox(results,'还没有跑完的需求');
   bindIssueRows($('#dashAttention'));bindIssueRows($('#dashActive'));bindIssueRows($('#dashResults'));
   const cfg=state.data.syncConfig||{},logs=state.data.syncLogs||[];
-  const synced=knownTime(cfg.lastSyncAt),syncResult=logs[0]?.status==='success'?lfT('成功','Succeeded'):logs[0]?.status==='failed'?lfT('失败','Failed'):'';
+  const synced=knownTime(logs[0]?.finishedAt||logs[0]?.startedAt)||knownTime(cfg.lastSyncAt),syncResult=logs[0]?.status==='success'?lfT('成功','Succeeded'):logs[0]?.status==='failed'?lfT('失败','Failed'):'';
   $('#dashFeedHint').textContent=synced?lfT(`最近同步 ${synced.toLocaleString()}${syncResult?` · ${syncResult}`:''}`,`Last synced ${synced.toLocaleString()}${syncResult?` · ${syncResult}`:''}`):'从未同步';
   const feed=logs.slice(0,8).map(l=>`<div class="tl-item"><div><b>${l.direction==='pull'?'拉取':'推送'} · ${l.source==='github'?'GitHub':l.source==='gongfeng'?'工蜂':l.source==='tapd'?'TAPD':escapeHTML(l.source||'')}</b> <span class="muted">${escapeHTML(l.message||l.action)}</span></div><div class="muted" style="font-size:10.5px;margin-top:2px">${new Date(l.startedAt).toLocaleString()} · ${l.status==='success'?'成功':`失败 ${escapeHTML(l.message||'')}`}</div></div>`).join('');
   $('#dashFeed').innerHTML=feed||'<div class="tl-item"><div class="muted">暂无同步记录。</div></div>';
