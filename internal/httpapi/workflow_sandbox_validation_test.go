@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"agentflow/internal/domain"
@@ -68,6 +69,10 @@ func TestSandboxDeleteAndUnshareCheckWorkflowReferencesCaseInsensitively(t *test
 	}
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 
+	denied := requestJSON[map[string]string](t, h, http.MethodPost, "/api/sandboxes/team-box/enabled", map[string]bool{"enabled": false}, http.StatusConflict)
+	if p, ok := s.Sandbox("team-box"); !ok || p.Disabled || !strings.Contains(denied["error"], "引用") {
+		t.Fatalf("case-insensitive disable: %+v", denied)
+	}
 	// Unsharing the sandbox must be blocked even when the shared workflow differs in casing.
 	requestJSON[map[string]string](t, h, http.MethodPut, "/api/sandboxes", domain.SandboxProfile{
 		ID: "team-box", Name: "Team Box", ProjectID: "alpha", Shared: false, Driver: domain.SandboxDriverNative,

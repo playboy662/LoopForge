@@ -386,17 +386,20 @@ func (h *spacesHandlers) catalog(c *gin.Context) {
 		Sandboxes []sandboxItem `json:"sandboxes"`
 	}{[]wfItem{}, []agentItem{}, []sandboxItem{}}
 	for _, wf := range h.repo.Workflows() {
-		if wf.Status == "archived" || (!wf.Generic && !catalogVisible(wf.ProjectID, wf.Shared, room.ProjectID)) {
+		if wf.Status == "archived" || wf.Disabled || (!wf.Generic && !catalogVisible(wf.ProjectID, wf.Shared, room.ProjectID)) {
 			continue
 		}
 		out.Workflows = append(out.Workflows, wfItem{ID: wf.ID, Name: wf.Name, Description: wf.Description, Status: wf.Status, SOPLane: wf.SOPLane, Nodes: len(wf.Nodes), ProjectID: wf.ProjectID})
 	}
 	for _, a := range h.repo.Agents() {
-		if catalogVisible(a.ProjectID, a.Shared, room.ProjectID) {
+		if !a.Disabled && catalogVisible(a.ProjectID, a.Shared, room.ProjectID) {
 			out.Agents = append(out.Agents, agentItem{ID: a.ID, Name: a.Name, Description: a.Description})
 		}
 	}
 	for _, s := range h.repo.Sandboxes() {
+		if s.Disabled {
+			continue
+		}
 		if catalogVisible(s.ProjectID, s.Shared, room.ProjectID) {
 			out.Sandboxes = append(out.Sandboxes, sandboxItem{ID: s.ID, Name: fallbackName(s.Name, s.ID)})
 		}
@@ -497,12 +500,18 @@ func (h *spacesHandlers) saveFlow(c *gin.Context) {
 func (h *spacesHandlers) flowWorkflow(room domain.ChatRoom, req spaceFlowRequest) (domain.WorkflowDefinition, string) {
 	wf := domain.WorkflowDefinition{ID: strings.TrimSpace(req.WorkflowID), Name: req.Name, Version: 1, Status: "draft", ProjectID: room.ProjectID,
 		Description: strings.TrimSpace(req.Description), SOPLane: strings.TrimSpace(req.SOPLane), SandboxProfileID: strings.TrimSpace(req.SandboxProfileID)}
+	prevAgents := map[string]string{}
 	if wf.ID != "" {
 		old, ok := h.repo.Workflow(wf.ID)
 		if !ok || old.ProjectID != room.ProjectID {
 			return wf, "只能更新当前项目里由需求空间保存的 LOOP"
 		}
-		wf.Version, wf.Revision, wf.Status, wf.Tags, wf.Notifications = old.Version, old.Revision, old.Status, old.Tags, old.Notifications
+		wf.Version, wf.Revision, wf.Status, wf.Disabled, wf.Tags, wf.Notifications = old.Version, old.Revision, old.Status, old.Disabled, old.Tags, old.Notifications
+		for _, n := range old.Nodes {
+			if id := strings.TrimSpace(n.AgentID); id != "" {
+				prevAgents[n.ID] = id
+			}
+		}
 		if wf.SandboxProfileID == "" {
 			wf.SandboxProfileID, wf.AutoSelectSandbox = old.SandboxProfileID, old.AutoSelectSandbox
 		}
@@ -514,6 +523,9 @@ func (h *spacesHandlers) flowWorkflow(room domain.ChatRoom, req spaceFlowRequest
 	}
 	if !wf.AutoSelectSandbox && wf.SandboxProfileID == "" {
 		for _, s := range h.repo.Sandboxes() {
+			if s.Disabled {
+				continue
+			}
 			if s.ProjectID == room.ProjectID {
 				wf.SandboxProfileID = s.ID
 				break
@@ -540,6 +552,14 @@ func (h *spacesHandlers) flowWorkflow(room domain.ChatRoom, req spaceFlowRequest
 			agent, ok := h.repo.Agent(n.AgentID)
 			if !ok || !catalogVisible(agent.ProjectID, agent.Shared, room.ProjectID) {
 				return wf, fmt.Sprintf("第 %d 步「%s」还没有选定可用的角色", i+1, node.Name)
+			}
+			if agent.Disabled && prevAgents[id] != agent.ID {
+				return wf, fmt.Sprintf("第 %d 步「%s」选用的角色「%s」已禁用，请先启用或改选其他角色", i+1, node.Name, fallbackName(agent.Name, agent.ID))
+			}
+			if prevAgents[id] != agent.ID {
+				if err := h.repo.ValidateAgentAssetsEnabled(agent, domain.AgentDefinition{}, room.ProjectID); err != nil {
+					return wf, err.Error()
+				}
 			}
 			node.AgentID = agent.ID
 			node.MetricStage = "development"

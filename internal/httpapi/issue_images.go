@@ -24,6 +24,7 @@ const (
 )
 
 type issueWriteRequest struct {
+	BusinessModule *string `json:"businessModule"`
 	domain.Issue
 	SyncTarget string  `json:"syncTarget"`
 	TapdID     *string `json:"tapdId"`

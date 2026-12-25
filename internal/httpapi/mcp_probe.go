@@ -34,6 +34,10 @@ func (h *mcpHandlers) probeMCPServer(c *gin.Context) {
 	if !h.allowMCPServerWrite(c, server) {
 		return
 	}
+	if server.Disabled {
+		c.JSON(409, gin.H{"error": "MCP 已禁用，请先启用"})
+		return
+	}
 	if !strings.EqualFold(strings.TrimSpace(server.Transport), "http") {
 		c.JSON(http.StatusOK, gin.H{"code": "transport"})
 		return

@@ -93,12 +93,14 @@ func TestCatalogAssetLifecycle(t *testing.T) {
 	}, http.StatusOK)
 	request(http.MethodPost, "/api/agents/cvb-r2-delete-agent/clone",
 		map[string]any{"id": "cvb-r2-cloned-agent", "name": "Clone", "projectId": "platform"}, http.StatusCreated)
+	request(http.MethodPost, "/api/agents/cvb-r2-delete-agent/enabled", map[string]bool{"enabled": false}, http.StatusOK)
 	request(http.MethodDelete, "/api/agents/cvb-r2-delete-agent", nil, http.StatusNoContent)
 
 	unused := domain.RuleDefinition{ID: "cvb-r2-unused-rule", Name: "Unused", ProjectID: "platform"}
 	if err := f.s.PutRule(unused); err != nil {
 		t.Fatal(err)
 	}
+	request(http.MethodPost, "/api/rules/"+unused.ID+"/enabled", map[string]bool{"enabled": false}, http.StatusOK)
 	request(http.MethodDelete, "/api/rules?id="+unused.ID, nil, http.StatusNoContent)
 	request(http.MethodPut, "/api/skills", domain.SkillDefinition{
 		ID: skill.ID, Name: skill.Name, ProjectID: skill.ProjectID, Shared: false,
@@ -113,18 +115,18 @@ func TestCatalogAssetLifecycle(t *testing.T) {
 	}
 	global := domain.RuleDefinition{Global: true, ProjectID: "platform",
 		WorkflowIDs: []string{"", workflow.ID, workflow.ID}}
-	if err := normalizeGlobalRule(f.s, &global); err != nil || len(global.WorkflowIDs) != 1 {
+	if err := normalizeGlobalRule(f.s, &global, domain.RuleDefinition{}); err != nil || len(global.WorkflowIDs) != 1 {
 		t.Fatalf("normalized global rule: %+v %v", global, err)
 	}
 	if err := normalizeGlobalRule(f.s, &domain.RuleDefinition{Global: true, ProjectID: "platform",
-		WorkflowIDs: []string{"missing"}}); err == nil {
+		WorkflowIDs: []string{"missing"}}, domain.RuleDefinition{}); err == nil {
 		t.Fatal("missing global workflow accepted")
 	}
 	notGlobal := domain.RuleDefinition{WorkflowIDs: []string{"x"}}
-	if err := normalizeGlobalRule(f.s, &notGlobal); err != nil || notGlobal.WorkflowIDs != nil {
+	if err := normalizeGlobalRule(f.s, &notGlobal, domain.RuleDefinition{}); err != nil || notGlobal.WorkflowIDs != nil {
 		t.Fatalf("non-global normalization: %+v %v", notGlobal, err)
 	}
-	if err := normalizeGlobalRule(f.s, nil); err != nil {
+	if err := normalizeGlobalRule(f.s, nil, domain.RuleDefinition{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -504,9 +506,8 @@ func TestCatalogMCPAndGenericHelperBranches(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodDelete, "/asset?id=x", nil)
 	h.deleteCatalogAsset(c, "规则", "missing",
-		func(string) (bool, bool) { return false, true },
-		func(string) []string { return nil }, "角色",
-		func(string) error { return context.Canceled })
+		func(string) (string, bool, bool, bool) { return "platform", true, false, true },
+		func(string) []string { return nil }, "角色", func(string, string) error { return context.Canceled })
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("delete error status = %d: %s", rec.Code, rec.Body.String())
 	}

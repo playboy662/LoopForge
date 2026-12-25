@@ -57,7 +57,7 @@ func (r *CatalogRepo) PutMCPFiles(mcpID string, files []SkillFileInput) error {
 	}
 	now := time.Now().UTC()
 	return r.DB.Transaction(func(tx *gorm.DB) error {
-		if _, ok := payloadOne[domain.MCPServerDefinition](tx, "mcp_servers", mcpID); !ok {
+		if _, ok := payloadOne[domain.MCPServerDefinition](r.locking(tx), "mcp_servers", mcpID); !ok {
 			return fmt.Errorf("MCP %s not found", mcpID)
 		}
 		if err := tx.Where("mcp_id = ?", mcpID).Delete(&mcpFileRow{}).Error; err != nil {
@@ -79,7 +79,7 @@ func (r *CatalogRepo) PutMCPFiles(mcpID string, files []SkillFileInput) error {
 				return err
 			}
 		}
-		return refreshMCPFileRefs(tx, mcpID, now)
+		return r.refreshMCPFileRefs(tx, mcpID, now)
 	})
 }
 
@@ -92,12 +92,12 @@ func (r *CatalogRepo) DeleteMCPFile(mcpID, filePath string) error {
 		if err := tx.Where("mcp_id = ? AND path = ?", mcpID, filePath).Delete(&mcpFileRow{}).Error; err != nil {
 			return err
 		}
-		return refreshMCPFileRefs(tx, mcpID, now)
+		return r.refreshMCPFileRefs(tx, mcpID, now)
 	})
 }
 
-func refreshMCPFileRefs(tx *gorm.DB, mcpID string, now time.Time) error {
-	server, ok := payloadOne[domain.MCPServerDefinition](tx, "mcp_servers", mcpID)
+func (r *CatalogRepo) refreshMCPFileRefs(tx *gorm.DB, mcpID string, now time.Time) error {
+	server, ok := payloadOne[domain.MCPServerDefinition](r.locking(tx), "mcp_servers", mcpID)
 	if !ok {
 		return fmt.Errorf("MCP %s not found", mcpID)
 	}

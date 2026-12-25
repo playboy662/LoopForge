@@ -79,6 +79,11 @@ func TestPutIssueUsesProjectDefaultRequirementWorkflow(t *testing.T) {
 	}
 	t.Cleanup(func() { s.Close() })
 	const projectSOP = "igtm-requirement-dev"
+	for _, id := range []string{projectSOP, "custom-flow"} {
+		if err := s.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, AutoSelectSandbox: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := s.PutProject(domain.Project{ID: "igtm", Key: "IGTM", Name: "igtm", WorkflowID: projectSOP}); err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +154,9 @@ func TestPutIssueBindsGenericProjectDefaultForAllIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	if err := s.PutGenericTemplate(GenericTemplate{Workflow: domain.WorkflowDefinition{ID: GenericBackendDeliveryWorkflowID, Name: "Generic", AutoSelectSandbox: true}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.PutProject(domain.Project{ID: "newproj", Key: "NEW", Name: "new", WorkflowID: GenericBackendDeliveryWorkflowID}); err != nil {
 		t.Fatal(err)
 	}

@@ -300,17 +300,24 @@ func (h issuesHandlers) issueSOPs(c *gin.Context, issue domain.Issue) {
 	if !decode(c, &request) {
 		return
 	}
+	lang := locale.Request(c.Request)
+	previous := issue
 	project, _ := h.repo.Project(issue.ProjectID)
 	if id := strings.TrimSpace(request.PlaybookID); id != "" {
-		if _, ok := project.Playbook(id); !ok {
+		book, ok := project.Playbook(id)
+		if !ok {
 			c.JSON(http.StatusBadRequest, map[string]string{"error": "未知的需求套餐"})
+			return
+		}
+		if err := h.validateIssueEnabledSOPSelections(domain.Issue{ProjectID: issue.ProjectID, SOPBindings: book.Bindings}, previous, true, "", lang); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 		issue.PlaybookID = id
 		if request.Bindings == nil {
 			issue.SOPBindings = nil
 		}
-		if book, ok := project.Playbook(id); ok && len(book.Bindings) > 0 {
+		if len(book.Bindings) > 0 {
 			issue.WorkflowID = book.Bindings[0].WorkflowID
 		}
 	}
@@ -327,6 +334,10 @@ func (h issuesHandlers) issueSOPs(c *gin.Context, issue domain.Issue) {
 		if len(bindings) > 0 {
 			issue.WorkflowID = bindings[0].WorkflowID
 		}
+	}
+	if err := h.validateIssueEnabledSOPSelections(issue, previous, true, issue.WorkflowID, lang); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 	if issue.WithoutSOP() && strings.TrimSpace(issue.WorkflowID) != "" {
 		issue.SOPMode, issue.AutomationState = domain.IssueSOPUse, "eligible"

@@ -25,6 +25,7 @@ const ctx = {
   workflowPreviewExecutor: wf => wf?.preview?.executorId || 'codebuddy',
   catalogOwned: projectId => !!ctx.state.projectFilter && projectId === ctx.state.projectFilter,
   isPlatformAdmin: () => ctx.admin,
+  canManageWorkflowStatus: w => w.generic ? ctx.admin : w.status!=='archived' && ctx.catalogOwned(w.projectId) && ctx.issueProjectWritable(w.projectId),
   projectMemberRole: role => role,
   lfT: zh => zh,
   userById: () => ({}),
@@ -116,7 +117,10 @@ ctx.state = initialState;
 const ownMenu = ctx.sopCardMenuHTML(wf('own'));
 assert.ok(ownMenu.includes('data-share-workflow="own"') && ownMenu.includes('共享给其他项目'), ownMenu);
 assert.ok(ownMenu.includes('class="issue-popover-item danger" data-sop-action="delete" data-delete-workflow="own"'), ownMenu);
-assert.strictEqual(count(ownMenu, 'role="menuitem"'), 4, ownMenu);
+assert.strictEqual(count(ownMenu, 'role="menuitem"'), 5, ownMenu);
+assert.match(ownMenu,/data-delete-workflow="own" disabled/);
+assert.match(ctx.sopCardMenuHTML({...wf('own'),status:'archived'}),/请先恢复为草稿/);
+assert.doesNotMatch(ctx.sopCardMenuHTML({...wf('own'),status:'archived',disabled:true}),/data-delete-workflow="own" disabled/);
 assert.ok(ownMenu.includes('data-archive-workflow="own"') && ownMenu.includes('data-workflow-dependencies="own"'));
 assert.ok(ctx.sopCardMenuHTML(wf('own-shared')).includes('取消共享'));
 ctx.admin = false;

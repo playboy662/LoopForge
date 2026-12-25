@@ -86,6 +86,9 @@ func (e *Engine) resolveAssets(agent domain.AgentDefinition, projectID, workflow
 	bundle := domain.AgentAssetBundle{}
 	for _, id := range agent.Rules {
 		if v, ok := e.repo.Rule(id); ok {
+			if v.Disabled && workflowID == "" && (v.ProjectID == projectID || v.Shared) {
+				continue
+			}
 			if v.ProjectID != projectID && !v.Shared {
 				if tmpl, found := e.repo.GenericRuleByID(id); found {
 					bundle.Rules = append(bundle.Rules, tmpl)
@@ -101,6 +104,9 @@ func (e *Engine) resolveAssets(agent domain.AgentDefinition, projectID, workflow
 	}
 	for _, id := range agent.Skills {
 		if v, ok := e.repo.Skill(id); ok {
+			if v.Disabled && workflowID == "" && (v.ProjectID == projectID || v.Shared) {
+				continue
+			}
 			if v.ProjectID != projectID && !v.Shared {
 				if tmpl, found := e.repo.GenericSkillByID(id); found {
 					bundle.Skills = append(bundle.Skills, tmpl)
@@ -124,14 +130,14 @@ func (e *Engine) resolveAssets(agent domain.AgentDefinition, projectID, workflow
 	}
 	for _, id := range agent.MCPServers {
 		if v, ok := e.repo.MCPServer(id); ok {
-			if !roleMCPServerVisible(v, projectID, userID) {
+			if (v.Disabled && workflowID == "") || !roleMCPServerVisible(v, projectID, userID) {
 				continue
 			}
 			bundle.MCPServers = append(bundle.MCPServers, v)
 			e.loadMCPFiles(&bundle, v)
 			continue
 		}
-		if v, ok := e.projectMarketMCP(id, projectID); ok {
+		if v, ok := e.repo.ProjectMarketMCP(id, projectID); ok && (!v.Disabled || workflowID != "") {
 			bundle.MCPServers = append(bundle.MCPServers, v)
 		}
 	}
@@ -321,7 +327,7 @@ func (e *Engine) appendWorkflowGlobalRules(bundle *domain.AgentAssetBundle, proj
 		have[rule.ID] = struct{}{}
 	}
 	for _, rule := range e.repo.Rules() {
-		if !rule.Global {
+		if rule.Disabled || !rule.Global {
 			continue
 		}
 		if _, ok := have[rule.ID]; ok {
@@ -384,16 +390,22 @@ func workflowAgent(st *repo.Store, wf domain.WorkflowDefinition, id string) (dom
 // explicitly visible preferred profile, then shared/platform profiles.
 func projectSandbox(st *repo.Store, preferred, projectID string) (domain.SandboxProfile, bool) {
 	if profile, ok := st.Sandbox(preferred); ok && (profile.ProjectID == projectID || profile.ProjectID == "" || profile.Shared) {
-		return profile, true
+		return profile, !profile.Disabled
 	}
 	profiles := st.Sandboxes()
 	sort.Slice(profiles, func(i, j int) bool { return profiles[i].ID < profiles[j].ID })
 	for _, profile := range profiles {
+		if profile.Disabled {
+			continue
+		}
 		if profile.ProjectID == projectID {
 			return profile, true
 		}
 	}
 	for _, profile := range profiles {
+		if profile.Disabled {
+			continue
+		}
 		if profile.ProjectID == "" || profile.Shared {
 			return profile, true
 		}
@@ -401,39 +413,13 @@ func projectSandbox(st *repo.Store, preferred, projectID string) (domain.Sandbox
 	return domain.SandboxProfile{}, false
 }
 
-// projectMarketMCP finds the project-scoped install of a market MCP. Generic
-// roles bind catalog ids (61) or aliases (gongfeng); the install stores the
-// catalog id on MarketID, so alias lookup also matches the market URL path.
-func (e *Engine) projectMarketMCP(marketID, projectID string) (domain.MCPServerDefinition, bool) {
-	marketID = strings.TrimSpace(marketID)
-	if marketID == "" || strings.TrimSpace(projectID) == "" {
-		return domain.MCPServerDefinition{}, false
-	}
-	for _, v := range e.repo.MCPServers() {
-		if v.Scope == "project" && v.ProjectID == projectID && projectMarketMCPMatches(v, marketID) {
-			return v, true
-		}
-	}
-	return domain.MCPServerDefinition{}, false
-}
-
-func projectMarketMCPMatches(server domain.MCPServerDefinition, ref string) bool {
-	ref = strings.TrimSpace(ref)
-	marketID := strings.TrimSpace(server.MarketID)
-	if ref == "" || marketID == "" {
-		return false
-	}
-	if strings.EqualFold(marketID, ref) {
-		return true
-	}
-	u := strings.ToLower(strings.TrimRight(strings.TrimSpace(server.URL), "/"))
-	return strings.HasSuffix(u, "/"+strings.ToLower(ref))
-}
-
 func (e *Engine) resolveScriptMCPAssets(projectID string, userID int64) domain.AgentAssetBundle {
 	bundle := domain.AgentAssetBundle{}
 	projectID = strings.TrimSpace(projectID)
 	for _, v := range e.repo.MCPServers() {
+		if v.Disabled {
+			continue
+		}
 		if v.Scope == "project" && strings.TrimSpace(v.ProjectID) == projectID {
 			bundle.MCPServers = append(bundle.MCPServers, v)
 			e.loadMCPFiles(&bundle, v)

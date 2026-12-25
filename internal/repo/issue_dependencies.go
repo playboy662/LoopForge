@@ -62,6 +62,12 @@ func (r *IssuesRepo) PutIssueWithRelations(issue domain.Issue, images []IssueIma
 		if err := relate(&issue, current); err != nil {
 			return err
 		}
+		// Recheck newly selected LOOPs while holding the same locks as the
+		// catalog switch/delete. Retained issue bindings may now be stale.
+		old, _ := payloadOne[domain.Issue](r.locking(tx), "issues", issue.ID)
+		if err := checkNewBindings(tx, issue, old); err != nil {
+			return err
+		}
 		if len(images) == 0 && len(attachments) == 0 {
 			return upsert(tx, "issues", issueValues(issue))
 		}

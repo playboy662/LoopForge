@@ -42,7 +42,7 @@ function bindUserSearches(root=document){
   });
 }
 // Project admin has two levels: #/projects lists cards, #/projects/<id>[/<tab>] edits one project.
-const PROJECT_ADMIN_TABS=[{id:'basic',label:'基本信息'},{id:'repos',label:'代码仓库'},{id:'members',label:'项目成员'},{id:'tapd',label:'高级设置'}];
+const PROJECT_ADMIN_TABS=[{id:'basic',label:'基本信息'},{id:'repos',label:'代码仓库'},{id:'modules',label:'业务模块'},{id:'members',label:'项目成员'},{id:'tapd',label:'高级设置'}];
 // TAPD is a legacy tracker: its settings appear only once the platform has a TAPD integration or the project already uses one.
 function tapdIntegrationAvailable(project){
   if(project&&(String(project.tapdWorkspaceId||'').trim()||String(project.tapdIterationId||'').trim()))return true;
@@ -109,13 +109,19 @@ function parseProjectAdminRoute(hash){
 }
 function projectAdminHash(id,tab){return id?`#/projects/${encodeURIComponent(id)}${id!=='new'&&tab&&tab!=='basic'?'/'+(tab==='tapd'?'advanced':tab):''}`:'#/projects'}
 function projectPeopleIds(p){return [...new Set([p?.ownerId,...(p?.members||[]).map(m=>m.userId)].map(Number).filter(Boolean))]}
-function blankProjectDraft(){return {id:'',key:'',name:'',description:'',color:PROJECT_SWATCHES[0],ownerId:Number(state.currentUser?.id)||'',workflowId:'generic-backend-delivery',defaultRepositoryId:'',businessDomainId:'',members:[],runEval:defaultRunEval(),tapdWorkspaceId:'',tapdIterationId:'',tapdClear:false}}
+function defaultNewProjectWorkflowId(){
+  const workflows=state.data?.workflows||[];
+  const eligible=workflows.filter(w=>w.status!=='archived'&&!w.disabled&&(w.generic||!w.projectId||w.shared));
+  if(eligible.some(w=>w.id==='generic-backend-delivery'))return 'generic-backend-delivery';
+  return (eligible.find(w=>w.generic)||eligible[0])?.id||'';
+}
+function blankProjectDraft(){return {id:'',key:'',name:'',description:'',color:PROJECT_SWATCHES[0],ownerId:Number(state.currentUser?.id)||'',workflowId:defaultNewProjectWorkflowId(),defaultRepositoryId:'',businessDomainId:'',members:[],runEval:defaultRunEval(),tapdWorkspaceId:'',tapdIterationId:'',tapdClear:false}}
 const PROJECT_MEMBER_ROLES=[{id:'maintainer',label:'维护者'},{id:'member',label:'成员'},{id:'viewer',label:'只读'}];
 function projectMemberRole(role){const r=String(role||'').trim().toLowerCase();return PROJECT_MEMBER_ROLES.some(x=>x.id===r)?r:'member'}
 function projectDraftFrom(project){const d=clone(project)||{};d.members=(d.members||[]).filter(m=>Number(m.userId)!==Number(d.ownerId)).map(m=>({userId:Number(m.userId)||0,role:projectMemberRole(m.role)}));d.tapdClear=false;return d}
 function projectDraftSignature(d){
   d=d||{};
-  return JSON.stringify({id:String(d.id||''),key:String(d.key||'').trim().toUpperCase(),name:String(d.name||'').trim(),description:String(d.description||''),color:String(d.color||'').toLowerCase(),ownerId:Number(d.ownerId)||0,workflowId:String(d.workflowId||''),defaultRepositoryId:String(d.defaultRepositoryId||''),businessDomainId:String(d.businessDomainId||''),tapdWorkspaceId:String(d.tapdWorkspaceId||'').trim(),tapdIterationId:String(d.tapdIterationId||'').trim(),tapdClear:!!d.tapdClear,members:(d.members||[]).map(m=>[Number(m.userId)||0,projectMemberRole(m.role)])});
+  return JSON.stringify({businessModules:d.businessModules||[],id:String(d.id||''),key:String(d.key||'').trim().toUpperCase(),name:String(d.name||'').trim(),description:String(d.description||''),color:String(d.color||'').toLowerCase(),ownerId:Number(d.ownerId)||0,workflowId:String(d.workflowId||''),defaultRepositoryId:String(d.defaultRepositoryId||''),businessDomainId:String(d.businessDomainId||''),tapdWorkspaceId:String(d.tapdWorkspaceId||'').trim(),tapdIterationId:String(d.tapdIterationId||'').trim(),tapdClear:!!d.tapdClear,members:(d.members||[]).map(m=>[Number(m.userId)||0,projectMemberRole(m.role)])});
 }
 function projectDraftDirty(draft,base){return !!draft&&!!base&&projectDraftSignature(draft)!==projectDraftSignature(base)}
 function projectAdminDirty(){return !!state.projectAdminDetailId&&state.projectDraftFor===state.projectAdminDetailId&&projectDraftDirty(state.projectDraft,state.projectDraftBase)}
@@ -262,7 +268,7 @@ function projectAdminFormHTML(d,ctx){
       ${paRow('Workspace ID','TAPD 项目 URL 中 /tapd_fe/ 后的数字。',`<input class="pa-input mono" name="tapdWorkspaceId" value="${escapeHTML(d.tapdWorkspaceId||'')}" placeholder="例如 20375341" spellcheck="false">`)}
       ${paRow('Iteration ID','可选，只导入该迭代内的需求。',`<input class="pa-input mono" name="tapdIterationId" value="${escapeHTML(d.tapdIterationId||'')}" placeholder="留空导入全部" spellcheck="false">`)}
     </div>`):'')+paSection('危险操作','',`<div class="pa-rows">${projectDeleteRow(saved)}${configured?paRow(`清除已保存的 TAPD 配置${configured?' <span class="pa-chip">当前已配置</span>':''}`,'保存项目设置时同时清空 Workspace 与 Iteration，已导入的需求不受影响。',`<label class="pa-switch-wrap"><input type="checkbox" name="tapdClear" role="switch" ${d.tapdClear?'checked':''} aria-label="清除已保存的 TAPD 配置"><span class="pa-switch danger"></span></label>`,{attrs:' data-pa-row-inline'}):''}</div>`);
-  const panels={basic,repos:paSection('代码仓库','Agent 执行 LOOP 时会克隆这些仓库。仓库保存后立即生效，无需点「保存项目设置」。',`<div data-pa-repo-box>${projectRepoListHTML(repos,saved?.defaultRepositoryId||'')}</div>`,repos.length?'<button type="button" class="button ghost small" data-repo-add>＋ 添加仓库</button>':''),members:projectMembersPanelHTML(d,saved),tapd:tapdPanel};
+  const panels={basic,modules:creating?'':projectModulesHTML(d,repos),repos:paSection('代码仓库','Agent 执行 LOOP 时会克隆这些仓库。仓库保存后立即生效，无需点「保存项目设置」。',`<div data-pa-repo-box>${projectRepoListHTML(repos,saved?.defaultRepositoryId||'')}</div>`,repos.length?'<button type="button" class="button ghost small" data-repo-add>＋ 添加仓库</button>':''),members:projectMembersPanelHTML(d,saved),tapd:tapdPanel};
   const tab=state.projectAdminTab||'basic';
   return PROJECT_ADMIN_TABS.map(t=>`<section class="pa-panel" data-pa-panel="${t.id}" id="paPanel-${t.id}" role="tabpanel" aria-labelledby="paTab-${t.id}"${t.id===tab?'':' hidden'}>${creating&&t.id!=='basic'?'':panels[t.id]}</section>`).join('')
     +`<div class="pa-savebar-dock"><div class="pa-savebar" data-pa-savebar inert><span class="pa-savebar-tx"><i></i><span data-pa-savebar-text>有未保存的修改</span></span><button type="button" class="button ghost" data-pa-discard>放弃修改</button><button type="submit" class="button primary" data-pa-submit>保存项目设置</button></div></div>`;
@@ -303,7 +309,7 @@ function syncProjectAdminTabs(){
     const id=b.dataset.paTab,on=id===tab,locked=creating&&id!=='basic',n=b.querySelector('.pa-tab-n'),dot=b.querySelector('.pa-tab-dot');
     b.classList.toggle('on',on);b.classList.toggle('locked',locked);b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1;
     if(locked){b.setAttribute('aria-disabled','true');b.title='保存项目后可用'}else{b.removeAttribute('aria-disabled');b.removeAttribute('title')}
-    const count=id==='repos'?repoCount:id==='members'?projectPeopleIds(d).length:null;
+    const count=id==='modules'?(d.businessModules||[]).length:id==='repos'?repoCount:id==='members'?projectPeopleIds(d).length:null;
     n.hidden=creating||count==null;n.textContent=count==null?'':String(count);dot.hidden=!errors[id];
   });
   moveProjectAdminTabIndicator();
@@ -378,6 +384,11 @@ function projectAdminFail(form,name,message){
 }
 function onProjectAdminInput(e){
   const t=e.target,form=$('#projectAdminForm');if(!form||!t?.name&&!t?.dataset)return;
+  if(t.closest?.('[data-pa-panel]')?.dataset?.paPanel==='modules'){
+    const box=form.querySelector('[data-bm-result]');box.request=null;box.textContent='';
+    if(t.closest('[data-bm-row]'))changeModuleField(t);
+    return;
+  }
   if(t.matches?.('[data-join-role]')){
     const id=t.closest('[data-join-row]')?.dataset.joinRow;
     if(id)(state.projectJoinRoles||(state.projectJoinRoles={}))[id]=projectMemberRole(t.value);
@@ -403,11 +414,25 @@ function setProjectAdminColor(color){
 }
 function bindProjectAdminForm(form){
   if(form.dataset.paBound)return;form.dataset.paBound='true';
+  form.addEventListener('keydown',e=>{
+    if(e.target.matches?.('[data-bm-text]')&&e.key==='Enter'&&!e.isComposing){e.preventDefault();previewProjectModules(form)}
+  });
   form.addEventListener('input',onProjectAdminInput);
   form.addEventListener('change',onProjectAdminInput);
   form.addEventListener('invalid',e=>projectAdminRevealField(e.target),true);
   form.addEventListener('click',e=>{
     const t=e.target instanceof Element?e.target:null;if(!t)return;
+    const sample=t.closest('[data-bm-demo]');
+    if(sample||t.closest('[data-bm-preview]')){previewProjectModules(form,sample?.dataset.bmDemo);return}
+    const remove=t.closest('[data-bm-remove]');
+    if(remove||t.closest('[data-bm-add]')){
+      const rows=state.projectDraft.businessModules??=[];
+      if(remove)rows.splice(Number(remove.dataset.bmRemove),1);
+      else rows.push({name:'',description:'',keywords:[],repositoryIds:[],productRepositoryId:'',productDir:'',workflowId:''});
+      renderProjectDetail({force:true});
+      if(!remove)form.querySelector('[data-bm-row]:last-of-type [data-bm="name"]')?.focus();
+      return;
+    }
     const sw=t.closest('[data-pa-color]');if(sw){setProjectAdminColor(sw.dataset.paColor);return}
     if(t.closest('[data-pa-ident-edit]')){state.projectIdentCustom=true;syncProjectIdentity();(state.projectAdminDetailId==='new'?form.elements.id:form.elements.key)?.focus();return}
     if(t.closest('[data-pa-ident-auto]')){state.projectIdentCustom=false;form.elements.id?.classList.remove('bad');form.elements.key?.classList.remove('bad');syncProjectIdentity();renderProjectAdminHead();syncProjectAdminSaveBar();return}
@@ -765,14 +790,19 @@ function workflowStepDisplayName(workflow,node){
   return name===builtinName?lfT(name,englishName):name;
 }
 function projectDefaultSOPField(project){
-  const current=String(project.workflowId||(!project.id?'generic-backend-delivery':'')).trim();
-  const choices=(state.data.workflows||[]).filter(w=>w.generic||!w.projectId||w.projectId===project.id||w.shared);
-  const missing=current&&!choices.some(w=>w.id===current);
+  const current=String(project.workflowId||(!project.id?defaultNewProjectWorkflowId():'')).trim();
+  const visible=(state.data.workflows||[]).filter(w=>w.generic||!w.projectId||w.projectId===project.id||w.shared);
+  const choices=visible.filter(w=>w.status!=='archived'&&!w.disabled);
+  const currentDef=current?visible.find(w=>w.id===current):null;
+  const staleCurrent=current&&!choices.some(w=>w.id===current);
+  const staleOption=!staleCurrent?'':currentDef?.disabled&&project.id
+    ?`<option value="${escapeHTML(current)}" selected data-i18n-skip>${currentDef.generic?lfT('通用 · ','General · '):''}${escapeHTML(workflowDisplayName(currentDef))}${lfT('（已禁用，请启用或重新选择）',' (disabled — enable or choose another)')}</option>`
+    :`<option value="${escapeHTML(current)}" selected disabled>${currentDef?.disabled?lfT(`已禁用：${workflowDisplayName(currentDef)}（请重新选择）`,`Disabled: ${workflowDisplayName(currentDef)} (choose another)`):`已失效：${escapeHTML(current)}（请重新选择）`}</option>`;
   const options=choices.map(w=>{
     const name=workflowDisplayName(w);
     return `<option value="${escapeHTML(w.id)}" ${w.id===current?'selected':''} data-i18n-skip>${w.generic?lfT('通用 · ','General · '):''}${escapeHTML(name)}</option>`;
   }).join('');
-  return `<select name="workflowId" class="select" required><option value="">请选择默认 LOOP</option>${missing?`<option value="${escapeHTML(current)}" selected disabled>已失效：${escapeHTML(current)}（请重新选择）</option>`:''}${options}</select>`;
+  return `<select name="workflowId" class="select" required><option value="">请选择默认 LOOP</option>${staleOption}${options}</select>`;
 }
 function applyProjectDefaultSOP(project,workflowId){
   project.workflowId=workflowId;
@@ -806,7 +836,9 @@ function validateProjectPayload(value,{creating,projects=[],workflows=[],saved}=
   if(creating){const problem=resourceIdProblem(value.id);if(problem)return {field:'id',message:'项目'+problem};}
   if(creating&&(value.id.toLowerCase()==='new'||projects.some(p=>String(p.id).toLowerCase()===value.id.toLowerCase())))return {field:'id',message:lfT(`项目标识「${value.id}」已被占用，请换一个`,`Project ID “${value.id}” is already in use. Choose another.`)};
   if(!creating&&!saved)return {field:'',message:'项目不存在或无权访问'};
-  if(!value.workflowId||!workflows.some(w=>w.id===value.workflowId))return {field:'workflowId',message:'请选择有效的默认 LOOP'};
+  const selectedWf=workflows.find(w=>w.id===value.workflowId);
+  if(!value.workflowId||!selectedWf)return {field:'workflowId',message:'请选择有效的默认 LOOP'};
+  if(selectedWf.disabled&&(creating||value.workflowId!==saved?.workflowId))return {field:'workflowId',message:lfT(`LOOP「${workflowDisplayName(selectedWf)}」已禁用，请先启用或选择其他默认 LOOP`,`LOOP “${workflowDisplayName(selectedWf)}” is disabled. Enable it or choose another default LOOP.`)};
   if(!value.ownerId)return {field:'ownerId',message:'请选择项目 Owner'};
   if(value.members.some(m=>!m.userId))return {field:'members',message:'请选择有效的项目成员'};
   if(new Set(value.members.map(m=>m.userId)).size!==value.members.length)return {field:'members',message:'项目成员不能重复'};
@@ -853,4 +885,79 @@ async function saveProjectAdmin(e){
     toast(creating?'项目已创建，下一步绑定代码仓库':'项目设置已保存','ok');
   }catch(err){toast(err.message,'err')}
   finally{if(submit)submit.disabled=false}
+}
+
+// Previews never populate the project draft. Only the editor below mutates it.
+function projectModulesHTML(d,repos){
+  const rows=d.businessModules||[], e=escapeHTML;
+  const allWorkflows=state.data.workflows||[];
+  const choices=allWorkflows.filter(w=>w.status==='published'&&!w.disabled&&(w.generic||w.shared||!w.projectId||w.projectId===d.id));
+  const options=(items,id,isWorkflow=false)=>items.map(x=>`<option value="${e(x.id)}" ${x.id===id?'selected':''}>${e(x.name||x.id)}</option>`).join('')+
+    (id&&!items.some(x=>x.id===id)?(()=>{const wf=isWorkflow?allWorkflows.find(w=>w.id===id):null;return wf?.disabled?`<option selected value="${e(id)}">${e(lfT(`已禁用 · ${wf.name||id}（请启用或改选）`,`Disabled · ${wf.name||id} (enable or choose another)`))}</option>`:`<option selected disabled value="${e(id)}">已失效 · ${e(id)}</option>`})():'');
+  const cards=rows.map((m,i)=>{
+    const ids=m.repositoryIds||[];
+    return `<details class="bm-card" data-bm-row="${i}" ${!m.name?'open':''}>
+      <summary><b data-bm-title>${e(m.name||'新模块')}</b><span data-bm-path>${e(m.productRepositoryId?moduleLanding(m):'待绑定交付仓')}</span></summary>
+      <div class="bm-grid">
+        <label>模块名称或编码<input class="pa-input" data-bm="name" maxlength="48" placeholder="如 WMS" value="${e(m.name||'')}"></label>
+        <label>关键词 · 逗号分隔<input class="pa-input" data-bm="keywords" placeholder="仓储，入库，上架" value="${e((m.keywords||[]).join('，'))}"></label>
+        <label class="bm-wide">业务说明<input class="pa-input" data-bm="description" maxlength="400" placeholder="供对话和 LOOP 了解业务范围" value="${e(m.description||'')}"></label>
+        <div class="bm-wide">关联代码仓库<div class="bm-checks">${repos.map(r=>`<label><input type="checkbox" data-bm-repo value="${e(r.id)}" ${ids.includes(r.id)?'checked':''}>${e(r.name||r.id)}</label>`).join('')||'请先在「代码仓库」中绑定仓库'}</div></div>
+        <label class="bm-wide">推荐 LOOP<select class="select" data-bm="workflowId"><option value="">沿用需求或项目默认流程</option>${options(choices,m.workflowId,true)}</select></label>
+        <label>产品交付仓<select class="select" data-bm="productRepositoryId"><option value="">选择关联仓库</option>${options(repos.filter(r=>ids.includes(r.id)),m.productRepositoryId)}</select></label>
+        <label>仓内相对目录<input class="pa-input" data-bm="productDir" placeholder="docs/product/wms" value="${e(m.productDir||'')}"></label>
+        <div><button type="button" class="button ghost small" data-bm-remove="${i}">移除模块</button></div>
+      </div></details>`;
+  }).join('');
+  const preview=`<div class="bm-preview"><div class="bm-samples"><span>试用示例</span>
+    <button type="button" class="button ghost small" data-bm-demo="WMS 入库时增加批次校验">WMS 入库</button>
+    <button type="button" class="button ghost small" data-bm-demo="TMS 运输途中更新运单状态">TMS 运输</button>
+    <button type="button" class="button ghost small" data-bm-demo="WMS 出库后自动生成 TMS 运输单">跨模块</button>
+    </div><div class="bm-search"><input class="pa-input" data-bm-text aria-label="预览需求" placeholder="输入需求，按本项目配置匹配"><button class="button primary" type="button" data-bm-preview>匹配预览</button></div>
+    <div data-bm-result aria-live="polite"></div></div>`;
+  return paSection('需求匹配预览','示例使用模拟仓库和流程。预览不会保存配置、创建需求或启动 LOOP。',preview)+
+    paSection('业务模块','按模块名称或关键词匹配。业务说明仅作上下文，跨模块需求需确认。',cards||'<div class="bm-empty">尚未配置业务模块，继续使用原有流程与仓库设置。</div>','<button type="button" class="button ghost small" data-bm-add>＋ 添加模块</button>')+
+    '<p class="bm-note">启用后，未命中时需手选模块。旧版自定义脚本会被拦截，请先预览并在流程副本适配产品交付。</p>';
+}
+function moduleLanding(m,demo=false){
+  const r=!demo&&(state.data.repositories||[]).find(r=>r.id===m.productRepositoryId);
+  return (r?.name||m.productRepositoryId)+' / '+(m.productDir||'待填目录');
+}
+function changeModuleField(t){
+  const row=t.closest('[data-bm-row]'), m=state.projectDraft.businessModules[row.dataset.bmRow];
+  if(t.hasAttribute('data-bm-repo')){
+    m.repositoryIds=[...row.querySelectorAll('[data-bm-repo]:checked')].map(x=>x.value);
+    if(!m.repositoryIds.includes(m.productRepositoryId))m.productRepositoryId='';
+    const select=row.querySelector('[data-bm="productRepositoryId"]');
+    select.innerHTML='<option value="">选择关联仓库</option>';
+    for(const id of m.repositoryIds){
+      const r=state.data.repositories.find(x=>x.id===id);
+      select.add(new Option(r?.name||id,id,false,m.productRepositoryId===id));
+    }
+  }else if(t.dataset.bm){
+    m[t.dataset.bm]=t.dataset.bm==='keywords'?t.value.split(/[,，、;；]/).map(x=>x.trim()).filter(Boolean):t.value.trim();
+  }
+  row.querySelector('[data-bm-title]').textContent=m.name||'新模块';
+  row.querySelector('[data-bm-path]').textContent=m.productRepositoryId?moduleLanding(m):'待绑定交付仓';
+  syncProjectAdminSaveBar();
+}
+async function previewProjectModules(form,example){
+  const box=form.querySelector('[data-bm-result]'),input=form.querySelector('[data-bm-text]'),d=state.projectDraft;
+  if(example)input.value=example;
+  const text=input.value.trim(),demo=!!example,modules=d.businessModules||[];
+  if(!text||(!demo&&!modules.length)){
+    box.textContent=!text?'请先输入需求。':'当前项目尚未配置，点击上方示例试用，或先添加模块。';return;
+  }
+  const run=Symbol();box.request=run;box.textContent='正在匹配…';
+  try{
+    const result=await api('/api/projects/'+encodeURIComponent(d.id)+'/module-preview',{method:'POST',silent:true,body:JSON.stringify({text,demo,modules:demo?undefined:modules})});
+    if(box.request!==run||!box.isConnected)return;
+    const hits=result.matches,e=escapeHTML;
+    const status=!hits.length?'未命中 · 需手选模块':hits.length>1?'跨模块 · 需确认主模块或拆分需求':result.warnings.length?'命中 1 个模块 · 暂不可派发':'命中 1 个模块';
+    box.innerHTML=`<div class="bm-status ${result.needsConfirmation?'warn':''}">${demo?'模拟示例':'项目草稿'} · ${status}</div>`+hits.map(({module:m,keyword})=>{
+      const wf=m.workflowId||d.workflowId;
+      const names=m.repositoryIds.map(id=>demo?id:(state.data.repositories.find(r=>r.id===id)?.name||id));
+      return `<div class="bm-hit"><div><b>${e(m.name)}</b><span class="pa-chip">命中 · ${e(keyword)}</span></div><dl><dt>候选 LOOP</dt><dd>${e((demo?wf:projectWorkflowName(wf))||wf||'按需求选择')}</dd><dt>关联仓库</dt><dd>${e(names.join('、'))}</dd><dt>产品交付</dt><dd><code>${e(moduleLanding(m,demo))}</code></dd></dl></div>`;
+    }).join('')+result.warnings.map(w=>`<p class="bm-note">${e(w)}</p>`).join('');
+  }catch(err){if(box.request===run)box.textContent=err.message}
 }

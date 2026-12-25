@@ -12,6 +12,8 @@ import (
 	"agentflow/internal/apperr"
 	"agentflow/internal/cronexpr"
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/tracker"
 )
@@ -395,6 +397,18 @@ func (s *Service) executeJob(job domain.ScheduleJob, triggerOrigin string, exec 
 		job.LastError = ""
 		job.Blockers = nil
 		return finish(job, nil)
+	}
+	if !job.UseIssueWorkflow && strings.TrimSpace(job.WorkflowID) != "" {
+		if wf, ok := s.repo.Workflow(job.WorkflowID); ok {
+			if err := engine.ValidateWorkflowEnabledForProject(s.repo, wf, job.ProjectID, locale.Chinese); err != nil {
+				job.LastStatus = "failed"
+				job.LastError = err.Error()
+				job.LastPulled = 0
+				job.LastDispatched = 0
+				job.Blockers = nil
+				return finish(job, err)
+			}
+		}
 	}
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()

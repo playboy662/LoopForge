@@ -9,6 +9,7 @@ import (
 )
 
 type Issue struct {
+	BusinessModule string `json:"businessModule,omitempty"`
 	ID             string `json:"id"`
 	ProjectID      string `json:"projectId"`
 	Number         int    `json:"number"`

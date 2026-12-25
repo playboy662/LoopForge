@@ -122,6 +122,10 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 					c.JSON(400, map[string]string{"error": err.Error()})
 					return
 				}
+				if err := h.validateScheduleReferencesEnabled(job.ProjectID, refs, existingJob.References, existingJob.ID == "" || job.ProjectID != existingJob.ProjectID || (job.Enabled && !existingJob.Enabled)); err != nil {
+					c.JSON(400, map[string]string{"error": err.Error()})
+					return
+				}
 				job.References = refs
 			}
 		} else {
@@ -143,9 +147,16 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 			}
 		}
 		if job.WorkflowID != "" {
-			if _, ok := h.repo.Workflow(job.WorkflowID); !ok {
+			wf, ok := h.repo.Workflow(job.WorkflowID)
+			if !ok {
 				c.JSON(400, map[string]string{"error": "workflow not found"})
 				return
+			}
+			if existingJob.ID == "" || job.WorkflowID != existingJob.WorkflowID || job.ProjectID != existingJob.ProjectID || (job.Enabled && !existingJob.Enabled) {
+				if err := engine.ValidateWorkflowEnabledForProject(h.repo, wf, job.ProjectID, locale.Chinese); err != nil {
+					c.JSON(400, gin.H{"error": err.Error()})
+					return
+				}
 			}
 		}
 		if job.Cron != "" {
@@ -391,6 +402,63 @@ func scheduleUserName(user domain.User) string {
 	return firstNonEmpty(strings.TrimSpace(user.LoginName), strings.TrimSpace(user.ChineseName), fmt.Sprintf("用户 %d", user.ID))
 }
 
+func validateScheduleReferenceEnabled(st *repo.Store, projectID string, ref domain.AssistantReference) error {
+	id := strings.TrimSpace(ref.ID)
+	switch strings.TrimSpace(ref.Type) {
+	case "skill":
+		if skill, ok := st.Skill(id); ok && skill.Disabled {
+			return fmt.Errorf("引用的技能 %q 已禁用，请先启用或更新引用", id)
+		}
+	case "agent":
+		if role, ok := st.Agent(id); ok {
+			if role.Disabled {
+				return fmt.Errorf("引用的角色「%s」已禁用，请先启用或选择其他角色", fallbackName(role.Name, role.ID))
+			}
+			return st.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, projectID)
+		}
+	case "sop":
+		if wf, ok := st.Workflow(id); ok {
+			return engine.ValidateWorkflowEnabledForProject(st, wf, projectID, locale.Chinese)
+		}
+	}
+	return nil
+}
+
+func (h *deps) validateScheduleReferencesEnabled(projectID string, refs, prevRefs []domain.AssistantReference, checkAll bool) error {
+	prev := make(map[string]bool, len(prevRefs))
+	if !checkAll {
+		for _, r := range prevRefs {
+			prev[strings.TrimSpace(r.Type)+"\x00"+strings.TrimSpace(r.ID)] = true
+		}
+	}
+	for _, ref := range refs {
+		key := strings.TrimSpace(ref.Type) + "\x00" + strings.TrimSpace(ref.ID)
+		if prev[key] {
+			continue
+		}
+		if err := validateScheduleReferenceEnabled(h.repo, projectID, ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *scheduleHandlers) validateScheduleJobAssetsEnabled(job domain.ScheduleJob) error {
+	if !job.SkipDispatch {
+		if wfID := strings.TrimSpace(job.WorkflowID); wfID != "" {
+			return validateScheduleReferenceEnabled(h.repo, job.ProjectID, domain.AssistantReference{Type: "sop", ID: wfID})
+		}
+		return nil
+	}
+	refs := job.References
+	if job.SharedTaskID != "" {
+		if version, err := h.repo.SharedScheduleVersion(job.SharedTaskID, job.SharedTaskVersion); err == nil {
+			refs = version.References
+		}
+	}
+	return h.validateScheduleReferencesEnabled(job.ProjectID, refs, nil, true)
+}
+
 // 路由: g.DELETE("/api/schedule-jobs/:id", h.scheduleJob)
 func (h *scheduleHandlers) scheduleJob(c *gin.Context) {
 	// master 子树语义：仅 DELETE 单段路径执行删除，其余方法（含 GET 单个）
@@ -435,6 +503,12 @@ func (h *scheduleHandlers) scheduleJobEnabled(c *gin.Context) {
 	if !h.requireScheduleJob(c, job, true) {
 		return
 	}
+	if *body.Enabled {
+		if err := h.validateScheduleJobAssetsEnabled(job); err != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+	}
 	saved, err := h.repo.SetScheduleJobEnabled(job.ID, *body.Enabled)
 	if err != nil {
 		respond(c, err)
@@ -456,8 +530,14 @@ func (h *scheduleHandlers) scheduleJobRun(c *gin.Context) {
 		respond(c, fmt.Errorf("scheduler is unavailable"))
 		return
 	}
-	if job, ok := h.repo.ScheduleJob(c.Param("id")); ok && !h.requireScheduleJob(c, job, true) {
-		return
+	if job, ok := h.repo.ScheduleJob(c.Param("id")); ok {
+		if !h.requireScheduleJob(c, job, true) {
+			return
+		}
+		if err := h.validateScheduleJobAssetsEnabled(job); err != nil {
+			c.JSON(http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	job, err := h.schedule.StartNow(c.Param("id"))
 	if errors.Is(err, schedule.ErrAlreadyRunning) {

@@ -188,7 +188,12 @@ func (r *IssuesRepo) CreateDefectIssue(ctx context.Context, issue domain.Issue, 
 		return domain.Issue{}, err
 	}
 	issue.DefectOrigin = &origin
-	if err := r.DB.WithContext(ctx).Table("issues").Create(issueValues(issue)).Error; err != nil {
+	if err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := checkNewBindings(tx, issue, nil); err != nil {
+			return err
+		}
+		return tx.Table("issues").Create(issueValues(issue)).Error
+	}); err != nil {
 		// Another engine may have created it just before a lease takeover.
 		if stored, lookupErr := loadExisting(); !errors.Is(lookupErr, ErrIssueNotFound) {
 			return stored, lookupErr
@@ -268,14 +273,7 @@ func (r *IssuesRepo) saveIssueLocked(v domain.Issue, fromSync, existingOnly bool
 	if err != nil {
 		return err
 	}
-	if existingOnly {
-		result := r.DB.Model(&issueRow{}).Where("id = ?", v.ID).Updates(issueValues(v))
-		if result.Error == nil && result.RowsAffected == 0 {
-			return ErrIssueNotFound
-		}
-		return result.Error
-	}
-	return r.writeIssue(v)
+	return r.persistIssue(v, existingOnly)
 }
 
 func (r *IssuesRepo) prepareIssueForSave(v domain.Issue, fromSync, existingOnly bool) (domain.Issue, error) {
@@ -386,7 +384,24 @@ func (r *IssuesRepo) prepareIssueForSave(v domain.Issue, fromSync, existingOnly 
 }
 
 func (r *IssuesRepo) writeIssue(v domain.Issue) error {
-	return upsert(r.DB, "issues", issueValues(v))
+	return r.persistIssue(v, false)
+}
+
+func (r *IssuesRepo) persistIssue(v domain.Issue, existingOnly bool) error {
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		old, _ := payloadOne[domain.Issue](r.locking(tx), "issues", v.ID)
+		if err := checkNewBindings(tx, v, old); err != nil {
+			return err
+		}
+		if existingOnly {
+			result := tx.Model(&issueRow{}).Where("id = ?", v.ID).Updates(issueValues(v))
+			if result.Error == nil && result.RowsAffected == 0 {
+				return ErrIssueNotFound
+			}
+			return result.Error
+		}
+		return upsert(tx, "issues", issueValues(v))
+	})
 }
 
 func issueValues(v domain.Issue) map[string]any {

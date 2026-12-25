@@ -25,6 +25,7 @@ func routingRoleFingerprint(role domain.AgentDefinition) string {
 
 func legacyRoutingRoleFingerprint(role domain.AgentDefinition) string {
 	role.Version, role.UpdatedAt = 0, time.Time{}
+	role.Disabled = false
 	payload, err := json.Marshal(role)
 	if err != nil {
 		return ""

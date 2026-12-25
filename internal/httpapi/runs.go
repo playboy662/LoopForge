@@ -306,6 +306,7 @@ func (h *runsHandlers) authorizePreflightDraft(c *gin.Context, draft *domain.Wor
 	draft.Status = "draft"
 	if exists {
 		draft.Status = stored.Status
+		draft.Disabled = stored.Disabled
 	}
 	if !draft.Generic {
 		if err := h.repo.ValidateWorkflowAgentScopes(*draft); err != nil {

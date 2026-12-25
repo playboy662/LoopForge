@@ -86,3 +86,12 @@ describe("conversation environment selection", () => {
     expect(select).toHaveBeenCalledWith("business");
   });
 });
+
+test("disabled environments stay visible only for an existing selection", () => {
+  const off = sandboxes.map(s => ({ ...s, disabled: true }));
+  expect(conversationSandboxOptions(off, project).map(o => o.value)).toEqual([""]);
+  const bound = conversationSandboxOptions(off, project, "business").at(-1);
+  expect(bound.disabled).toBe(true);
+  expect(bound.label).toMatch(/已禁用|disabled/);
+  expect(conversationSandboxOptions(sandboxes, project).map(o => o.value)).toContain("business");
+});

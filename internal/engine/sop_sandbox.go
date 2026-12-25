@@ -93,7 +93,10 @@ func (e *Engine) selectSOPSandboxForTargets(ctx context.Context, wf domain.Workf
 	}
 	if preferred != "" {
 		profile, err := e.repo.ConversationSandbox(ec.ProjectID, preferred)
-		if err != nil || profile.Privileged || !supported(profile) || (bind != nil && !bind(profile)) {
+		if err != nil {
+			return domain.SandboxProfile{}, "", fmt.Errorf("仓库首选沙箱 %q 不可用: %w", preferred, err)
+		}
+		if profile.Privileged || !supported(profile) || (bind != nil && !bind(profile)) {
 			return domain.SandboxProfile{}, "", fmt.Errorf("当前执行机器或项目无法使用仓库首选沙箱 %q，请更新仓库配置或在 LOOP 中明确指定沙箱", preferred)
 		}
 		return profile, "使用仓库首选沙箱 " + profile.ID, nil

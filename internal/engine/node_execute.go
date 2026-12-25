@@ -977,6 +977,18 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				script = node.Command
 				language = "shell"
 			}
+			if current.ExecutionContext.ProductTarget != nil {
+				if err := node.CheckModuleScript(); err != nil {
+					return "", err
+				}
+				bound, err := productDeliveryCommand(current.ExecutionContext.ProductTarget, current.RepositoryContexts())
+				if err != nil {
+					return "", err
+				}
+				script, language = bound, "shell"
+			} else if strings.TrimSpace(script) == domain.ProductDeliveryCommand {
+				return "", fmt.Errorf("产品交付需要已确认的业务模块")
+			}
 			started := time.Now()
 			command := script
 			if language == "python" {

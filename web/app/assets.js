@@ -27,6 +27,141 @@ function assetProjectName(a){return assetOwnerProjectName(a)||'平台'}
 function assetProjectNameHTML(a){const name=assetOwnerProjectName(a);return name?`<span data-i18n-skip>${escapeHTML(name)}</span>`:'平台'}
 function assetUserDataAttr(value){return value?' data-i18n-skip':''}
 function assetIsBuiltin(a,type=state.assetType){return type==='sandboxes'&&a?.id==='generic-docker'}
+const assetStatusPending=new Set();
+function assetIsBuiltinProtected(a,type=state.assetType){
+  if(!a?.id)return true;
+  if(type==='sandboxes'){
+    const id=String(a.id).toLowerCase();
+    return assetIsBuiltin(a,type)||id==='generic-docker'||id==='local';
+  }
+  return false;
+}
+function canManageAssetStatus(a,type=state.assetType){
+  if(!a?.id||assetIsBuiltinProtected(a,type))return false;
+  if(!a.projectId||a.projectId==='platform')return typeof isPlatformAdmin==='function'&&isPlatformAdmin();
+  return catalogOwned(a.projectId)&&(typeof issueProjectWritable!=='function'||issueProjectWritable(a.projectId));
+}
+function assetEnabledStatusLabel(disabled){return disabled?lfT('已禁用','Disabled'):lfT('已启用','Enabled')}
+function assetEnabledSwitchLabel(a,type=state.assetType){
+  const disabled=!!a?.disabled,name=assetDisplayName(a,type);
+  return lfT(`${disabled?'启用':'禁用'}${assetKindLabel(type)} ${name}`,`${disabled?'Enable':'Disable'} ${assetKindLabelEn(false,type)} ${name}`);
+}
+function catalogMoreButton(item){
+  return `<button type="button" class="catalog-more" data-catalog-more="${escapeHTML(item.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="${escapeHTML(lfT('更多操作','More actions')+' · '+(item.name||item.id))}"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>`;
+}
+let closeCatalogMenu=null;
+function bindCatalogMore(host,type){
+  host.querySelectorAll('[data-catalog-more]').forEach(btn=>btn.onclick=e=>{
+    e.stopPropagation();
+    const open=btn.getAttribute('aria-expanded')==='true';
+    closeCatalogMenu?.();
+    if(open)return;
+    const id=btn.dataset.catalogMore,item=state.data[type]?.find(x=>x.id===id);
+    if(!item)return;
+    const mcp=type==='mcpServers';
+    const why=mcp?mcpDeleteReason(item):assetDeleteBlocked(item);
+    const menu=document.createElement('div');
+    menu.className='issue-action-popover catalog-delete-menu';
+    menu.setAttribute('role','menu');menu.tabIndex=-1;
+    menu.setAttribute('aria-label',btn.getAttribute('aria-label'));
+    menu.innerHTML=`<button type="button" role="menuitem" class="issue-popover-item danger" ${mcp?'data-mcp-remove':'data-asset-delete'}="${escapeHTML(id)}" ${why?`disabled title="${escapeHTML(why)}" aria-description="${escapeHTML(why)}"`:''}>${huiIcon('trash','popover-icon')}${lfT('删除','Delete')}</button>`;
+    document.body.appendChild(menu);btn.setAttribute('aria-expanded','true');
+    window.AgentFlowHarnessIcons?.hydrate?.(menu);
+    const r=btn.getBoundingClientRect(),h=menu.offsetHeight;
+    menu.style.left=Math.max(8,Math.min(r.right-menu.offsetWidth,innerWidth-menu.offsetWidth-8))+'px';
+    menu.style.top=Math.max(8,r.bottom+h+6<=innerHeight-8?r.bottom+6:r.top-h-6)+'px';
+    const listeners=new AbortController(),signal=listeners.signal;
+    const close=focus=>{
+      listeners.abort();menu.remove();btn.setAttribute('aria-expanded','false');closeCatalogMenu=null;
+      if(focus)btn.focus({preventScroll:true});
+    };
+    closeCatalogMenu=close;
+    const outside=ev=>{if(!menu.contains(ev.target)&&!btn.contains(ev.target))close(false)};
+    document.addEventListener('pointerdown',outside,{capture:true,signal});
+    window.addEventListener('scroll',ev=>{if(btn.getBoundingClientRect().top!==r.top)outside(ev)},{capture:true,signal});
+    window.addEventListener('resize',()=>close(false),{signal});
+    menu.onkeydown=ev=>{if(ev.key==='Escape'||ev.key==='Tab'){ev.preventDefault();ev.stopPropagation();close(true)}};
+    const action=menu.querySelector('button');
+    action.onclick=ev=>{
+      ev.stopPropagation();if(action.disabled)return;
+      close(true);
+      if(mcp)removeInstalledMCP(id);
+      else if(type===state.assetType)deleteAsset(id);
+    };
+    (why?menu:action).focus({preventScroll:true});
+  });
+}
+function assetCardEnableControlHTML(a,type=state.assetType){
+  const disabled=!!a?.disabled,label=assetEnabledStatusLabel(disabled);
+  const badge=`<span class="hui-badge" data-size="sm" data-tone="${disabled?'neutral':'success'}" data-asset-status-badge><span class="hui-badge-label">${escapeHTML(label)}</span></span>`;
+  const key=`${type}:${a.id}`;
+  const toggle=canManageAssetStatus(a,type)
+    ?`<span data-asset-toggle-wrap style="display:inline-flex;align-items:center;padding:2px 0;margin:-2px 0;flex:none"><input type="checkbox" role="switch" class="hui-switch asset-status-switch" data-asset-toggle="${escapeHTML(a.id)}" data-asset-toggle-type="${escapeHTML(type)}" ${disabled?'':'checked'} ${assetStatusPending.has(key)?'disabled':''} aria-label="${escapeHTML(assetEnabledSwitchLabel(a,type))}" data-i18n-data-attrs="aria-label"></span>`
+    :'';
+  return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;min-width:0">${badge}<span class="catalog-card-tools">${toggle}${toggle&&catalogOwned(a.projectId)?catalogMoreButton(a):''}</span></div>`;
+}
+function syncAssetCardEnabledState(card,item,type=state.assetType){
+  if(!card||!item)return;
+  const disabled=!!item.disabled;
+  card.classList.toggle('is-disabled',disabled);
+  const title=card.querySelector('h3');
+  if(title)title.style.color=disabled?'var(--hui-muted)':'';
+  const badge=card.querySelector('[data-asset-status-badge]');
+  if(badge){
+    badge.dataset.tone=disabled?'neutral':'success';
+    const labelEl=badge.querySelector('.hui-badge-label');
+    if(labelEl)labelEl.textContent=assetEnabledStatusLabel(disabled);
+  }
+  const sw=card.querySelector('[data-asset-toggle]');
+  if(sw){
+    sw.checked=!disabled;
+    sw.setAttribute('aria-label',assetEnabledSwitchLabel(item,type));
+  }
+}
+async function toggleAssetEnabled(type,id,nextEnabled,control){
+  if(!isProjectSharedAsset(type)||!id)return;
+  const key=`${type}:${id}`;
+  if(assetStatusPending.has(key))return;
+  const current=(state.data?.[type]||[]).find(x=>x.id===id);
+  if(!current)return;
+  if(!canManageAssetStatus(current,type)){
+    if(control?.isConnected)control.checked=!current.disabled;
+    toast(lfT(`无权限修改该${assetKindLabel(type)}状态`,`You do not have permission to change this ${assetKindLabelEn(false,type)}’s status`),'err');
+    return;
+  }
+  const enabled=typeof nextEnabled==='boolean'?nextEnabled:!!current.disabled;
+  assetStatusPending.add(key);
+  if(control?.isConnected)control.disabled=true;
+  const showingList=()=>!state.selectedAsset&&state.assetType===type&&!(type==='skills'&&state.skillScope==='skillhub');
+  try{
+    const saved=await api(`/api/${type}/${encodeURIComponent(id)}/enabled`,{method:'POST',body:JSON.stringify({enabled})});
+    const nextDisabled=typeof saved?.disabled==='boolean'?saved.disabled:!enabled;
+    const target=(state.data?.[type]||[]).find(x=>x.id===id);
+    if(target)target.disabled=nextDisabled;
+    const card=control?.isConnected?control.closest('[data-asset-id]'):null;
+    if(card&&target){
+      syncAssetCardEnabledState(card,target,type);
+      if(showingList())renderAssetCountLine(assetFilteredItems());
+    }else if(showingList()){
+      renderAssetGrid();
+    }
+    const kind=assetKindLabel(type),kindEn=assetKindLabelEn(false,type).replace(/^./,c=>c.toUpperCase());
+    toast(nextDisabled?lfT(`${kind}已禁用`,`${kindEn} disabled`):lfT(`${kind}已启用`,`${kindEn} enabled`),'ok');
+  }catch(err){
+    const latest=(state.data?.[type]||[]).find(x=>x.id===id);
+    const fallbackChecked=latest?!latest.disabled:!enabled;
+    if(control?.isConnected){control.disabled=false;control.checked=fallbackChecked}
+    else if(showingList())renderAssetGrid();
+    toast(catalogStatusError(err,enabled,lfT(`${assetKindLabel(type)}状态切换失败`,`Could not update ${assetKindLabelEn(false,type)} status`)),'err');
+  }finally{
+    assetStatusPending.delete(key);
+    if(control?.isConnected)control.disabled=false;
+    else if(typeof document!=='undefined'&&typeof CSS!=='undefined'&&CSS.escape){
+      const live=document.querySelector(`#assetList [data-asset-toggle="${CSS.escape(id)}"][data-asset-toggle-type="${CSS.escape(type)}"]`);
+      if(live)live.disabled=false;
+    }
+  }
+}
 function assetStatusHTML(a){
   if(!catalogOwned(a.projectId))return `<span class="asset-status is-from"><i></i>来自 ${assetProjectNameHTML(a)}</span>`;
   return `<span class="asset-status ${a.shared?'is-on':''}"><i></i>${a.shared?'已共享':'未共享'}</span>`;
@@ -56,8 +191,19 @@ function assetDisplayName(a,type=state.assetType){
 }
 function assetCardHTML(a){
   const readonly=!catalogOwned(a.projectId);const go=readonly?'查看':'编辑';
+  const disabled=!!a?.disabled;
   const name=assetDisplayName(a),label=lfT(`${go}${assetKindLabel()}「${name}」`,`${readonly?'View':'Edit'} ${assetKindLabelEn()} "${name}"`);
-  return `<article class="asset-card" role="link" tabindex="0" data-asset-id="${escapeHTML(a.id)}" aria-label="${escapeHTML(label)}" data-i18n-data-attrs="aria-label"><div class="asset-card-top"><span class="asset-tile">${huiIcon(assetIconName())}</span><div class="asset-card-name"><h3 data-i18n-skip>${escapeHTML(name)}</h3><code class="asset-mono">${escapeHTML(a.id)}</code></div></div><p class="asset-card-desc"${assetUserDataAttr(a.description)}>${escapeHTML(a.description||'暂无说明')}</p><div class="asset-meta">${assetMetaHTML(a)}</div><div class="asset-card-foot">${assetStatusHTML(a)}<span class="asset-card-go">${go}${huiIcon('chevron-right')}</span></div></article>`;
+  return `<article class="asset-card${disabled?' is-disabled':''}" role="link" tabindex="0" data-asset-id="${escapeHTML(a.id)}" aria-label="${escapeHTML(label)}" data-i18n-data-attrs="aria-label">${assetCardEnableControlHTML(a)}<div class="asset-card-top"><span class="asset-tile">${huiIcon(assetIconName())}</span><div class="asset-card-name"><h3 data-i18n-skip${disabled?' style="color:var(--hui-muted)"':''}>${escapeHTML(name)}</h3><code class="asset-mono">${escapeHTML(a.id)}</code></div></div><p class="asset-card-desc"${assetUserDataAttr(a.description)}>${escapeHTML(a.description||'暂无说明')}</p><div class="asset-meta">${assetMetaHTML(a)}</div><div class="asset-card-foot">${assetStatusHTML(a)}<span class="asset-card-go">${go}${huiIcon('chevron-right')}</span></div></article>`;
+}
+function renderAssetCountLine(items,scope=state[assetScopeKey(state.assetType)]){
+  const count=$('#assetCount');if(!count)return;
+  const disabledCount=items.filter(a=>a.disabled).length;
+  const statusSummary=items.length
+    ?(disabledCount
+      ?` · ${escapeHTML(lfT('已启用','Enabled'))}<b>${items.length-disabledCount}</b> · ${escapeHTML(lfT('已禁用','Disabled'))}<b>${disabledCount}</b>`
+      :` · ${escapeHTML(lfT('已启用','Enabled'))}<b>${items.length}</b>`)
+    :'';
+  count.innerHTML=`${escapeHTML(lfT(`${scope==='shared'?'共享':'本项目'}${assetKindLabel()}`,scope==='shared'?`Shared ${assetKindLabelEn(true)}`:`${assetKindLabelEn(true).replace(/^./,c=>c.toUpperCase())} in this project`))}<b>${items.length}</b>${statusSummary}`;
 }
 function assetGridEmptyHTML(){
   const kind=assetKindLabel(),copy=assetPageCopy();
@@ -66,16 +212,30 @@ function assetGridEmptyHTML(){
   return `<div class="asset-empty"><b>当前项目还没有${/^[A-Za-z]/.test(kind)?' ':''}${escapeHTML(kind)}</b><p>${assetEmptyHint()}</p><button type="button" class="button primary" data-empty-new>${huiIcon('plus')}${escapeHTML(copy.create)}</button></div>`;
 }
 function renderAssetGrid(){
+  closeCatalogMenu?.();
   const list=$('#assetList');if(!list)return;
   const scope=state[assetScopeKey(state.assetType)];
   const items=assetFilteredItems();
-  const count=$('#assetCount');if(count)count.innerHTML=`${escapeHTML(lfT(`${scope==='shared'?'共享':'本项目'}${assetKindLabel()}`,scope==='shared'?`Shared ${assetKindLabelEn(true)}`:`${assetKindLabelEn(true).replace(/^./,c=>c.toUpperCase())} in this project`))}<b>${items.length}</b>`;
+  renderAssetCountLine(items,scope);
   list.innerHTML=items.map(assetCardHTML).join('')||assetGridEmptyHTML();
   const emptyAction=list.querySelector('[data-empty-new]');
   if($('#newAsset'))$('#newAsset').hidden=scope!=='project'||!!emptyAction;
   emptyAction?.addEventListener('click',()=>openAssetDetail('__new__'));
+  bindCatalogMore(list,state.assetType);
+  list.querySelectorAll('[data-asset-toggle-wrap]').forEach(wrap=>{
+    wrap.onclick=e=>e.stopPropagation();
+    wrap.onkeydown=e=>e.stopPropagation();
+  });
+  list.querySelectorAll('[data-asset-toggle]').forEach(sw=>{
+    sw.onclick=e=>e.stopPropagation();
+    sw.onkeydown=e=>e.stopPropagation();
+    sw.onchange=e=>{e.stopPropagation();toggleAssetEnabled(sw.dataset.assetToggleType||state.assetType,sw.dataset.assetToggle,sw.checked,sw)};
+  });
   list.querySelectorAll('[data-asset-id]').forEach(card=>{
-    card.onclick=()=>openAssetDetail(card.dataset.assetId);
+    card.onclick=e=>{
+      if(e?.target instanceof Element&&e.target.closest('[data-asset-toggle-wrap],[data-asset-toggle]'))return;
+      openAssetDetail(card.dataset.assetId);
+    };
     card.onkeydown=e=>{if(e.key==='Enter'&&e.target===card){e.preventDefault();openAssetDetail(card.dataset.assetId)}};
   });
 }
@@ -91,7 +251,7 @@ function renderAssetListChrome(){
   $$('[data-asset-scope-count]').forEach(el=>el.textContent=String(assetScopeItems(el.dataset.assetScopeCount).length));
   const search=$('#assetSearch');if(search&&search.value!==(state.assetQuery||''))search.value=state.assetQuery||'';
 }
-function resetAssetDetailState(){state.assetCreateDefaults={};state.selectedAsset=null;state.assetDirty=false;state.assetDetailKey='';state.assetTab=null;closeAssetMenu()}
+function resetAssetDetailState(){state.assetCreateDefaults={};state.selectedAsset=null;state.assetDirty=false;state.assetDetailKey='';state.assetTab=null;closeCatalogMenu?.()}
 function renderAssets(){
   if(!$('#assetsView')||!state.data)return;
   const selected=state.selectedAsset;
@@ -125,11 +285,8 @@ function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
   if(creating)actions=`<button type="button" class="button" data-asset-cancel>取消</button><button type="submit" form="assetForm" class="button primary" data-asset-save>${huiIcon('plus')}创建${escapeHTML(kind)}</button>`;
   else if(readonly)actions=`<span class="asset-badge is-ro">${huiIcon('lock')}只读 · 可直接在本项目使用</span>`;
   else{
-    const blocked=assetDeleteBlocked(a);
     actions=`<span class="asset-dirty" data-asset-dirty ${dirty?'':'hidden'}><i></i>未保存</span>`+
       `<button type="button" class="button" data-asset-share>${huiIcon(a.shared?'close':'arrow-up')}${a.shared?'取消共享':'共享给其他项目'}</button>`+
-      `<div class="asset-more"><button type="button" class="button hui-icon-button" id="assetMoreBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="assetMoreMenu" aria-label="更多操作" title="更多操作">${huiIcon('more-horizontal')}</button>`+
-      `<div id="assetMoreMenu" class="hui-menu asset-menu" role="menu" inert><button type="button" role="menuitem" class="hui-menu-item is-danger" data-asset-delete ${blocked?'disabled aria-disabled="true"':''}>${huiIcon('trash')}<span class="hui-menu-label">删除${escapeHTML(kind)}</span></button>${blocked?`<p class="asset-menu-reason" data-asset-delete-reason data-i18n-data>${escapeHTML(blocked)}</p>`:''}</div></div>`+
       (assetMetaLocked(a)?`<span class="asset-badge is-ro">${huiIcon('lock')}来自 SkillHub · 只读</span>`:`<button type="submit" form="assetForm" class="button primary" data-asset-save>${huiIcon('save')}保存修改</button>`);
   }
   const backLabel=lfT(`返回${copy.page}`,`Back to ${copy.page}`);
@@ -140,31 +297,15 @@ function renderAssetDetailHead(a){
   const crumbs=$('#assetCrumbs');
   if(crumbs)crumbs.innerHTML=`<a href="${assetViewHash(state.assetType)}" data-asset-back>${escapeHTML(copy.crumb||`${copy.page} · ${copy.tab}`)}</a>${huiIcon('chevron-right')}<span class="is-current"${creating?'':' data-i18n-skip'}>${escapeHTML(creating?`新建${assetKindLabel()}`:assetDisplayName(a))}</span>`;
   const head=$('#assetDetailHead');if(!head)return;
-  closeAssetMenu();
   head.innerHTML=assetDetailHeadHTML(a,{creating,dirty:!!state.assetDirty});
   $$('#assetDetailPane [data-asset-back], #assetDetailPane [data-asset-cancel]').forEach(el=>el.onclick=e=>{e.preventDefault();closeAssetDetail()});
   const share=head.querySelector('[data-asset-share]');if(share)share.onclick=()=>toggleAssetShare(a.id);
-  const more=$('#assetMoreBtn');if(more)more.onclick=e=>{e.stopPropagation();$('#assetMoreMenu')?.classList.contains('is-open')?closeAssetMenu(true):openAssetMenu()};
-  const del=head.querySelector('[data-asset-delete]');if(del)del.onclick=()=>{if(del.disabled)return;closeAssetMenu();deleteAsset(a.id)};
   bindAssetDetailChrome();
   updateAssetStuck();
-}
-function openAssetMenu(){
-  const menu=$('#assetMoreMenu'),btn=$('#assetMoreBtn');if(!menu||!btn)return;
-  window.HuiSelect?.closeAll?.();
-  menu.inert=false;menu.classList.add('is-open');btn.setAttribute('aria-expanded','true');
-  menu.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
-}
-function closeAssetMenu(focusTrigger=false){
-  const menu=$('#assetMoreMenu'),btn=$('#assetMoreBtn');if(!menu||!menu.classList.contains('is-open'))return;
-  menu.classList.remove('is-open');menu.inert=true;btn?.setAttribute('aria-expanded','false');
-  if(focusTrigger)btn?.focus();
 }
 let assetDetailChromeBound=false;
 function bindAssetDetailChrome(){
   if(assetDetailChromeBound)return;assetDetailChromeBound=true;
-  document.addEventListener('pointerdown',e=>{if(!(e.target instanceof Element)||!e.target.closest('.asset-more'))closeAssetMenu()});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#assetMoreMenu')?.classList.contains('is-open')){e.preventDefault();closeAssetMenu(true)}});
   document.addEventListener('scroll',updateAssetStuck,{capture:true,passive:true});
 }
 function updateAssetStuck(){
@@ -289,8 +430,8 @@ async function toggleAssetShare(id){
   }catch(e){toast(e.message)}
 }
 function assetEmptyHint(){return ({rules:'规则是写给 Agent 的行为约束，例如编码规范、禁止事项。建好后在「角色定义」里绑定到角色。',skills:'技能是 Agent 可按需加载的说明和附加文件，例如某个框架的操作手册。建好后在「角色定义」里绑定到角色。',sandboxes:'沙箱决定 LOOP 节点和对话工作区在什么隔离环境里执行：docker 沙箱自带 Dockerfile，native 沙箱使用执行机器上已安装的工具。建好后在流程设置里选用；也可以直接用「共享」里的现成配置。'})[state.assetType]||''}
-function assetKindLabel(){return ({rules:'规则',skills:'技能',sandboxes:'沙箱'})[state.assetType]||'资产'}
-function assetKindLabelEn(plural=false){return (plural?{rules:'rules',skills:'skills',sandboxes:'sandboxes'}:{rules:'rule',skills:'skill',sandboxes:'sandbox'})[state.assetType]||(plural?'assets':'asset')}
+function assetKindLabel(type=state.assetType){return ({rules:'规则',skills:'技能',sandboxes:'沙箱'})[type]||'资产'}
+function assetKindLabelEn(plural=false,type=state.assetType){return (plural?{rules:'rules',skills:'skills',sandboxes:'sandboxes'}:{rules:'rule',skills:'skill',sandboxes:'sandbox'})[type]||(plural?'assets':'asset')}
 function assetRefKindLabel(){return ({rules:'角色',skills:'角色',sandboxes:'流程'})[state.assetType]||'引用'}
 function assetRefKindLabelEn(n){return n===1?(state.assetType==='sandboxes'?'LOOP':'role'):(state.assetType==='sandboxes'?'LOOPs':'roles')}
 function assetReferenceNames(a){
@@ -302,7 +443,9 @@ function assetReferenceNames(a){
 }
 function assetDeleteBlocked(a){
   if(!a?.id)return '无法删除';
-  if(state.assetType==='sandboxes'&&a.id==='generic-docker')return `内置沙箱 ${a.id} 不能删除`;
+  if(assetIsBuiltinProtected(a))return `内置沙箱 ${a.id} 不能删除`;
+  if(!catalogOwned(a.projectId)||!canManageAssetStatus(a))return '只能删除有管理权限的本项目资产';
+  if(!a.disabled)return lfT('请先停用','Disable first');
   if(a.shared)return lfT(`共享状态的${assetKindLabel()}不能删除，请先取消共享`,`A shared ${assetKindLabelEn()} can't be deleted. Stop sharing it first`);
   const refs=assetReferenceNames(a);
   if(refs.length)return lfT(`${assetKindLabel()}仍被 ${refs.length} 个${assetRefKindLabel()}引用（${refs.join('、')}），请先解除引用`,`This ${assetKindLabelEn()} is still used by ${refs.length} ${assetRefKindLabelEn(refs.length)} (${refs.join(', ')}). Remove those references first`);
@@ -311,36 +454,50 @@ function assetDeleteBlocked(a){
 async function deleteAsset(id){
   const item=(state.data[state.assetType]||[]).find(x=>x.id===id);
   if(!item)return toast('资产不存在或已删除');
-  if(!catalogOwned(item.projectId))return toast('只能删除本项目的资产');
-  const blocked=assetDeleteBlocked(item);
-  if(blocked)return toast(blocked);
-  const label=assetKindLabel();
-  if(!await afConfirm({title:lfT(`删除${label}确认`,`Delete ${assetKindLabelEn()}`),message:lfT(`确认删除${label}「${item.name}」？此操作不可恢复。`,`Delete ${assetKindLabelEn()} "${item.name}"? This can't be undone.`),messageData:true,confirmText:'确认删除',danger:true}))return;
-  try{
-    await api(`/api/${state.assetType}?id=${encodeURIComponent(id)}`,{method:'DELETE'});
-    state.data[state.assetType]=(state.data[state.assetType]||[]).filter(x=>x.id!==id);
-    if(state.selectedAsset===id)await closeAssetDetail({force:true});
-    else renderAssets();
-    toast(lfT(`${label}已删除`,`${assetKindLabelEn().replace(/^./,c=>c.toUpperCase())} deleted`));
-  }catch(e){toast(e.message||'删除失败')}
+  const type=state.assetType,label=assetKindLabel(),labelEn=assetKindLabelEn();
+  return deleteCatalogItem(type,item,a=>state.assetType===type?assetDeleteBlocked(a):'请返回原列表重试',{
+    title:lfT(`删除${label}确认`,`Delete ${labelEn}`),
+    message:lfT(`确认删除${label}「${item.name||id}」？此操作不可恢复。`,`Delete ${labelEn} "${item.name||id}"? This can't be undone.`),messageData:true
+  },async()=>{
+    if(state.assetType===type){
+      if(state.selectedAsset===id)await closeAssetDetail({force:true});
+      else if(!state.selectedAsset)renderAssets();
+    }
+    toast(lfT(`${label}已删除`,`${labelEn.replace(/^./,c=>c.toUpperCase())} deleted`));
+  });
 }
 function assetKind(){return assetKindLabel()}
 function ruleGlobalFields(a){const on=!!a.global;return `<div class="rule-global-block"><label class="rule-global-row"><span><b>作为全局规则</b><small>开启后选择要生效的 LOOP。该 LOOP 的每个节点执行时都会带上这条规则。</small></span><input name="global" type="checkbox" class="rule-global-input" role="switch" ${on?'checked':''}></label><div id="ruleSOPPickerWrap" class="rule-global-sops" ${on?'':'hidden'}><label>应用到 LOOP</label><div id="ruleSOPPicker" class="repo-picker"></div><div class="json-help">从下拉框添加，点击标签移除。选中的 LOOP 在运行时，其全部节点都会注入本规则。</div></div></div>`}
 function ruleSOPChoices(){return runnableWorkflowOptions()}
+function ruleKnownWorkflows(){
+  return new Map([
+    ...catalogWorkflows().filter(w=>w.status!=='archived').map(w=>[w.id,w]),
+    ...(state.data?.workflows||[]).filter(w=>catalogGeneric(w)&&w.status!=='archived').map(w=>[w.id,{...w,name:`${lfT('通用','Built-in')} · ${w.name}`}])
+  ]);
+}
 function selectedRuleWorkflowIds(){try{const ids=JSON.parse($('#ruleSOPPicker')?.dataset.ids||'[]');return Array.isArray(ids)?ids:[]}catch{return []}}
-function setRuleWorkflowIds(ids){const host=$('#ruleSOPPicker');if(!host)return;const known=new Set(ruleSOPChoices().map(w=>w.id));host.dataset.ids=JSON.stringify([...new Set((ids||[]).map(id=>String(id||'').trim()).filter(id=>id&&known.has(id)))]);renderRuleSOPPicker();markAssetDirty()}
+function setRuleWorkflowIds(ids){
+  const host=$('#ruleSOPPicker');if(!host)return;
+  const selectable=new Set(ruleSOPChoices().map(w=>w.id));
+  const preserved=new Set(selectedRuleWorkflowIds());
+  const known=ruleKnownWorkflows();
+  host.dataset.ids=JSON.stringify([...new Set((ids||[]).map(id=>String(id||'').trim()).filter(id=>id&&(selectable.has(id)||(preserved.has(id)&&known.has(id)))))]);
+  renderRuleSOPPicker();
+  markAssetDirty();
+}
 function renderRuleSOPPicker(){
   const host=$('#ruleSOPPicker');if(!host)return;
-  const sops=ruleSOPChoices(),selected=selectedRuleWorkflowIds(),chosen=new Set(selected);
+  const sops=ruleSOPChoices(),known=ruleKnownWorkflows(),selected=selectedRuleWorkflowIds(),chosen=new Set(selected);
   const leftover=sops.filter(w=>!chosen.has(w.id));
   const label=(workflow,id)=>{
     const name=workflow?.name||id,count=workflow?.nodes?.length||0;
-    if(!count)return name;
-    return `${name}${lfT(` · ${count} 个节点`,` · ${count} ${count===1?'step':'steps'}`)}`;
+    const status=workflow?.disabled?lfT('（已禁用）',' (disabled)'):'';
+    if(!count)return `${name}${status}`;
+    return `${name}${status}${lfT(` · ${count} 个节点`,` · ${count} ${count===1?'step':'steps'}`)}`;
   };
   const removeTitle=escapeHTML(lfT('点击移除','Click to remove'));
   const tags=selected.map(id=>{
-    const workflow=sops.find(w=>w.id===id);
+    const workflow=sops.find(w=>w.id===id)||known.get(id);
     return `<button type="button" class="repo-picker-tag" data-remove-rule-sop="${escapeHTML(id)}" data-i18n-skip title="${removeTitle}">${escapeHTML(label(workflow,id))}<span aria-hidden="true">×</span></button>`;
   }).join('');
   const options=leftover.map(w=>`<option value="${escapeHTML(w.id)}" data-i18n-skip>${escapeHTML(label(w,w.id))}</option>`).join('');
@@ -350,7 +507,7 @@ function renderRuleSOPPicker(){
   const select=host.querySelector('select');
   if(select)select.onchange=()=>{if(select.value)setRuleWorkflowIds([...selected,select.value])};
 }
-function bindRuleGlobalPicker(a){const host=$('#ruleSOPPicker');if(!host)return;const known=new Set(ruleSOPChoices().map(w=>w.id));host.dataset.ids=JSON.stringify((Array.isArray(a.workflowIds)?a.workflowIds:[]).filter(id=>known.has(id)));const toggle=document.querySelector('#assetForm [name="global"]');const wrap=$('#ruleSOPPickerWrap');const sync=()=>{if(wrap)wrap.hidden=!(toggle&&toggle.checked)};if(toggle)toggle.onchange=sync;sync();renderRuleSOPPicker()}
+function bindRuleGlobalPicker(a){const host=$('#ruleSOPPicker');if(!host)return;const known=ruleKnownWorkflows();host.dataset.ids=JSON.stringify((Array.isArray(a.workflowIds)?a.workflowIds:[]).filter(id=>known.has(id)));const toggle=document.querySelector('#assetForm [name="global"]');const wrap=$('#ruleSOPPickerWrap');const sync=()=>{if(wrap)wrap.hidden=!(toggle&&toggle.checked)};if(toggle)toggle.onchange=sync;sync();renderRuleSOPPicker()}
 // seatbelt / bwrap are the per-OS forms of native; rows saved before the merge still carry them.
 // Rows saved as local before it was removed read as native.
 function sandboxDriverOption(driver){return ['seatbelt','bwrap','native','local'].includes(driver)?'native':'docker'}
@@ -905,7 +1062,7 @@ async function openSkillFilePreview(skill, path, opener){
     toast(err.message,'err');
   }
 }
-async function saveAsset(e){e.preventDefault();const f=e.currentTarget,items=state.data[state.assetType]||[],projectScoped=isProjectSharedAsset(state.assetType),identity=resolveAssetSaveIdentity(items,state.selectedAsset,f.elements.id.value.trim());if(identity.error)return toast(identity.error);const existing=identity.existing;if(existing&&projectScoped&&catalogForeign(existing.projectId))return toast('共享资产只读');if(existing&&assetMetaLocked(existing))return toast('来自 SkillHub 的技能只读；如需新版本请点更新');let value={id:identity.id,name:f.elements.name.value.trim(),description:f.elements.description.value,projectId:existing?(existing.projectId||''):(state.projectFilter||''),shared:projectScoped&&!!existing?.shared};if(!value.id||!value.name)return toast('标识和名称不能为空');try{
+async function saveAsset(e){e.preventDefault();const f=e.currentTarget,items=state.data[state.assetType]||[],projectScoped=isProjectSharedAsset(state.assetType),identity=resolveAssetSaveIdentity(items,state.selectedAsset,f.elements.id.value.trim());if(identity.error)return toast(identity.error);const existing=identity.existing;if(existing&&projectScoped&&catalogForeign(existing.projectId))return toast('共享资产只读');if(existing&&assetMetaLocked(existing))return toast('来自 SkillHub 的技能只读；如需新版本请点更新');let value={id:identity.id,name:f.elements.name.value.trim(),description:f.elements.description.value,projectId:existing?(existing.projectId||''):(state.projectFilter||''),shared:projectScoped&&!!existing?.shared};if(existing?.disabled)value.disabled=true;if(!value.id||!value.name)return toast('标识和名称不能为空');try{
   if(state.assetType==='rules'){const global=!!f.elements.global?.checked;Object.assign(value,{priority:Number(f.elements.priority.value),content:f.elements.content.value,global,workflowIds:global?selectedRuleWorkflowIds():[]})}
   if(state.assetType==='skills'){/* 文件经独立上传接口承载；此处只提交元数据。服务端会强制保留 Content/Files/FileRefs。 */}
   if(state.assetType==='sandboxes'){

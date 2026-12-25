@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -68,7 +69,7 @@ func (h *assistantHandlers) preferences(c *gin.Context) {
 		}
 	}
 	if request.Skills != nil {
-		skills, err := h.assistantBindableSkills(c, user.ID, *request.Skills, lang)
+		skills, err := h.assistantBindableSkills(c, user.ID, *request.Skills, existing.Skills, lang)
 		if err != nil {
 			c.JSON(400, gin.H{"error": err.Error()})
 			return
@@ -91,6 +92,7 @@ func (h *assistantHandlers) preferences(c *gin.Context) {
 
 // assistantBindableSkill is one entry of the settings page's skill picker.
 type assistantBindableSkill struct {
+	Disabled    bool   `json:"disabled"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -103,7 +105,7 @@ type assistantBindableSkill struct {
 // skills, and skills of projects whose conversations the user can open,
 // since a project skill only loads in that project's conversations. The
 // settings picker (bindableSkills) and binding validation share this rule,
-// so every listed skill can be bound and every bound skill can load.
+// including retained disabled bindings, which can only be removed.
 func (h *assistantHandlers) skillBindable(c *gin.Context, skill domain.SkillDefinition, userID int64) bool {
 	if skill.Shared && skill.ProjectID == "" {
 		return true
@@ -124,19 +126,20 @@ func (h *assistantHandlers) bindableSkills(c *gin.Context) {
 	for _, p := range h.repo.Projects() {
 		projectNames[p.ID] = p.Name
 	}
+	bound := h.repo.AssistantPreferences(user.ID).Skills
 	out := []assistantBindableSkill{}
 	for _, skill := range h.repo.Skills() {
-		if !h.skillBindable(c, skill, user.ID) {
+		if (skill.Disabled && !slices.Contains(bound, skill.ID)) || !h.skillBindable(c, skill, user.ID) {
 			continue
 		}
-		out = append(out, assistantBindableSkill{ID: skill.ID, Name: skill.Name, Description: skill.Description, ProjectID: skill.ProjectID, ProjectName: projectNames[skill.ProjectID], Shared: skill.Shared})
+		out = append(out, assistantBindableSkill{Disabled: skill.Disabled, ID: skill.ID, Name: skill.Name, Description: skill.Description, ProjectID: skill.ProjectID, ProjectName: projectNames[skill.ProjectID], Shared: skill.Shared})
 	}
 	c.JSON(200, out)
 }
 
 // assistantBindableSkills dedupes the skills to bind to Main Bot and keeps
 // them to ones skillBindable allows.
-func (h *assistantHandlers) assistantBindableSkills(c *gin.Context, userID int64, ids []string, lang locale.Language) ([]string, error) {
+func (h *assistantHandlers) assistantBindableSkills(c *gin.Context, userID int64, ids, existing []string, lang locale.Language) ([]string, error) {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, raw := range ids {
@@ -148,6 +151,9 @@ func (h *assistantHandlers) assistantBindableSkills(c *gin.Context, userID int64
 		skill, ok := h.repo.Skill(id)
 		if !ok || !h.skillBindable(c, skill, userID) {
 			return nil, fmt.Errorf(lang.Text("技能 %s 不存在或你没有权限使用", "Skill %s does not exist or you cannot use it."), id)
+		}
+		if skill.Disabled && !slices.Contains(existing, id) {
+			return nil, fmt.Errorf("技能 %q 已禁用，请先启用或更换技能", id)
 		}
 		out = append(out, id)
 	}

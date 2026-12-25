@@ -99,7 +99,7 @@ async function api(path, options={}) {
     const body = await res.json().catch(()=>({}));
     if (!res.ok) {
       if(res.status===403 && path!=='/api/projects')void checkProjectAccess();
-      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';
+      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';err.status=res.status;
       if(body.code==='repository_required'&&body.error)toastActions.set(body.error,{label:lfT('绑定仓库','Add repository'),run:()=>typeof openRepositoryModal==='function'&&openRepositoryModal()});
       throw err;
     }
@@ -801,6 +801,62 @@ function catalogVisible(projectId,shared){return catalogOwned(projectId)||catalo
 function isPlatformAdmin(){return !!(state.currentUser&&!state.currentUser.isGuest&&state.currentUser.isPlatformAdmin)}
 function canEditGeneric(wf){return catalogGeneric(wf)&&isPlatformAdmin()}
 function catalogGeneric(item){return !!item?.generic}
+const catalogDeletes=new Set();
+async function deleteCatalogItem(type,item,blocked,confirmation,onDeleted){
+  const id=item.id,key=type+':'+id;
+  if(catalogDeletes.has(key))return;
+  const reason=blocked(item);
+  if(reason)return toast(reason,'warn');
+  const endpoint='/api/'+(type==='mcpServers'?'mcp-servers':type);
+  const url=endpoint+(['agents','workflows'].includes(type)?'/':'?id=')+encodeURIComponent(id);
+  catalogDeletes.add(key);
+  try{
+    if(!await afConfirm({...confirmation,confirmText:lfT('确认删除','Delete'),danger:true}))return;
+    const current=state.data[type]?.find(x=>x.id===id);
+    if(!current||current.name!==item.name||current.projectId!==item.projectId)return toast(lfT('配置已变化，请刷新后重试','Configuration changed. Refresh and try again.'),'warn');
+    const changed=blocked(current);
+    if(changed)return toast(changed,'warn');
+    await api(url,{method:'DELETE'});
+    state.data[type]=state.data[type].filter(x=>x.id!==id);
+    await onDeleted();
+  }catch(error){
+    toast(error.message||lfT('删除失败','Deletion failed'),'err');
+    if(error.status===409){
+      try{
+        const rows=await api(endpoint,{silent:true});
+        const fresh=rows.find(row=>row.id===id);
+        const current=state.data[type]?.find(row=>row.id===id);
+        if(!fresh||!current)return;
+        current.disabled=!!fresh.disabled;
+        current.shared=!!fresh.shared;
+        if(type==='workflows'){
+          current.status=fresh.status;
+          if(state.workflow?.id===id)state.workflow.disabled=current.disabled;
+          renderSOPCatalog();
+        }else if(type==='agents')renderAgents();
+        else if(type==='mcpServers')renderMCPManagement();
+        else if(state.assetType===type&&!state.selectedAsset)renderAssetGrid();
+      }catch{toast(lfT('状态刷新失败，请重新加载页面','Could not refresh status. Reload the page.'),'warn')}
+    }
+  }finally{catalogDeletes.delete(key)}
+}
+function catalogStatusError(error,enabled,fallback){
+  if(enabled||error?.status!==409)return error?.message||fallback;
+  const message=error.message||'';
+  if(/解除引用|解除全部绑定|解绑|移除引用|remove .*references|unlink/i.test(message))return message;
+  const hint=lfT('请先解除引用，再禁用。','Remove the references before disabling.');
+  return message&&message!=='HTTP 409'?`${message} ${hint}`:hint;
+}
+function canManageAgentStatus(a){
+  if(!a?.id||a.id==='baseline-align-resolver')return false;
+  if(!a.projectId||a.projectId==='platform')return isPlatformAdmin();
+  return catalogOwned(a.projectId)&&typeof issueProjectWritable==='function'&&issueProjectWritable(a.projectId);
+}
+function canManageWorkflowStatus(w){
+  if(!w?.id||w.status==='archived'||w.id==='scheduled-baseline-align')return false;
+  if(catalogGeneric(w))return isPlatformAdmin();
+  return catalogOwned(w.projectId)&&typeof issueProjectWritable==='function'&&issueProjectWritable(w.projectId);
+}
 // Generic roles live in generic_templates, but the first project that
 // adopted a template often reused the same role id. Looking the wizard
 // subject up in the project catalog then marks that role as foreign and
@@ -823,7 +879,11 @@ function genericTemplateMCPOptions(selected){
   const add=(id,name,description)=>{
     if(!id||seen.has(id))return;
     seen.add(id);
-    out.push({id,name:name||id,description:description||'通用模板按市场别名绑定，运行时解析到当前项目已安装的 MCP'});
+    const market=(state.mcpMarket||[]).find(m=>m.id===id||m.aliases?.includes(id));
+    const keys=new Set([id,...(market?[market.id,...(market.aliases||[])]:[])]);
+    const installed=(state.data?.mcpServers||[]).filter(s=>s.scope==='project'&&s.projectId===state.projectFilter&&(s.id===id||keys.has(s.marketId)));
+    const disabled=installed.length>0&&installed.every(s=>s.disabled);
+    out.push({id,disabled,name:name||id,description:description||'通用模板按市场别名绑定，运行时解析到当前项目已安装的 MCP'});
   };
   for(const item of state.mcpMarket||[]){
     const alias=(item.aliases||[]).find(key=>wanted.includes(key));
@@ -849,7 +909,7 @@ function assetVisible(item){return !item?.projectId||item.projectId===state.proj
 function catalogWorkflows(){return (state.data?.workflows||[]).filter(w=>!catalogGeneric(w)&&catalogVisible(w.projectId,w.shared))}
 // Runnable options = stored LOOPs + platform generic templates (run by reference).
 function runnableWorkflowOptions(){
-  return catalogWorkflows().filter(w=>w.status!=='archived').concat((state.data?.workflows||[]).filter(w=>catalogGeneric(w)&&w.status!=='archived').map(w=>({...w,name:`${lfT('通用','Built-in')} · ${w.name}`})));
+  return catalogWorkflows().filter(w=>w.status!=='archived'&&!w.disabled).concat((state.data?.workflows||[]).filter(w=>catalogGeneric(w)&&w.status!=='archived'&&!w.disabled).map(w=>({...w,name:`${lfT('通用','Built-in')} · ${w.name}`})));
 }
 function scopedWorkflows(){
   const all=state.data?.workflows||[];
@@ -1010,8 +1070,8 @@ function scopedRuns(runs){const pid=state.projectFilter,list=runs||[];return pid
 function isSOPRun(r){return r?.kind!=='workspace'}
 function sopRuns(runs){return (runs||[]).filter(isSOPRun)}
 function preferredWorkflow(){
-  const usable=catalogWorkflows().filter(w=>w.status!=='archived'), mine=usable.filter(w=>catalogOwned(w.projectId));
-  return mine.find(w=>w.id==='issue-fix-production')||mine[0]||usable.find(w=>w.id==='issue-fix-production')||usable[0]||null;
+  const usable=catalogWorkflows().filter(w=>w.status!=='archived'),enabled=usable.filter(w=>!w.disabled),mine=enabled.filter(w=>catalogOwned(w.projectId)),ownAll=usable.filter(w=>catalogOwned(w.projectId));
+  return mine.find(w=>w.id==='issue-fix-production')||mine[0]||enabled.find(w=>w.id==='issue-fix-production')||enabled[0]||ownAll.find(w=>w.id==='issue-fix-production')||ownAll[0]||usable[0]||null;
 }
 function syncWorkflowToProject(){
   if(state.workflow&&!catalogGeneric(state.workflow)&&catalogVisible(state.workflow.projectId,state.workflow.shared))return;

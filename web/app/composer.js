@@ -119,7 +119,7 @@ function trackerMCPMatchesKind(server,kind){
 }
 function projectTrackerMCP(project,kind){
   if(!project?.id)return null;
-  return (state.data.mcpServers||[]).find(server=>server.scope==='project'&&server.projectId===project.id&&trackerMCPMatchesKind(server,kind))||null;
+  return (state.data.mcpServers||[]).find(server=>!server.disabled&&server.scope==='project'&&server.projectId===project.id&&trackerMCPMatchesKind(server,kind))||null;
 }
 function mcpHasAuthorization(server){
   return Object.keys(server?.headers||{}).some(key=>key.toLowerCase()==='authorization'&&String(server.headers[key]||'').trim());
@@ -169,11 +169,17 @@ function fillReqWorkflow(preferred){
   const select=$('#reqWorkflow');
   if(!select)return;
   const opts=runnableWorkflowOptions();
-  const preferredId=String(preferred||select.value||'').trim();
+  const moduleName=$('#reqModuleSelect')?.value;
+  const recommended=moduleName&&currentProject()?.businessModules?.find(m=>m.name===moduleName)?.workflowId;
+  const preferredId=String(preferred||recommended||select.value||'').trim();
+  // A module recommendation must not silently turn into the project default.
+  const available=opts.some(w=>w.id===preferredId);
+  const needsChoice=recommended&&!available;
   const fallback=defaultSOPForIssue({projectId:state.projectFilter,kind:'requirement'});
-  const selected=opts.some(w=>w.id===preferredId)?preferredId:(opts.some(w=>w.id===fallback)?fallback:(opts[0]?.id||''));
-  select.innerHTML=opts.map(w=>`<option value="${escapeHTML(w.id)}" ${w.id===selected?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('')||'<option value="">暂无可选 LOOP</option>';
-  if(selected)select.value=selected;
+  const selected=available?preferredId:needsChoice?'':(opts.some(w=>w.id===fallback)?fallback:(opts[0]?.id||''));
+  const placeholder=needsChoice?`<option value="" disabled selected>${lfT('请手动选择可用 LOOP','Choose an available LOOP')}</option>`:'';
+  select.innerHTML=placeholder+opts.map(w=>`<option value="${escapeHTML(w.id)}" ${w.id===selected?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('')||'<option value="">暂无可选 LOOP</option>';
+  select.value=selected;
   window.enhanceSelect?.(select)?.refresh?.();
 }
 function renderReqWorkflowPreview(){
@@ -208,6 +214,11 @@ function renderReqReadiness(){
   host.replaceChildren();
   if(missing){
     host.innerHTML=lfT('没有可运行的流程，仍可只建单。','No runnable workflow. You can still create a requirement.')+' '+reqConfigLink('sops',lfT('配置流程','Set up workflows'));
+    return;
+  }
+  if(reqUsesSOP()&&!workflowId){
+    host.hidden=false;
+    host.textContent=lfT('业务模块推荐或原选的 LOOP 已禁用或不可用，请手动选择可用流程，或改为不使用 LOOP。','The recommended or previously selected LOOP is unavailable. Choose another LOOP or create without one.');
     return;
   }
   if(!workflow)return;
@@ -367,6 +378,7 @@ function toggleReqRepoPopover(open){
   $('#reqRepoChipToggle')?.setAttribute('aria-expanded',String(next));
 }
 function renderReqContext(){
+  setupRequirementModule();
   const host=$('#reqRepository');
   if(host){
     if(reqProjectRepositories().length)fillReqRepository();
@@ -381,7 +393,8 @@ function reqFooterNote(){
 }
 function renderReqFooter(){
   const creating=!!state.reqCreating;
-  const reason=reqTitle()||reqDescription()||reqAttachments.length?'':'请填写标题或描述';
+  const reason=!reqTitle()&&!reqDescription()&&!reqAttachments.length?'请填写标题或描述':
+    reqUsesSOP()&&!selectedReqWorkflowId()?lfT('请选择可用 LOOP，或改为不使用 LOOP','Choose an available LOOP or create without one'):'';
   $('#reqTitle').readOnly=creating;
   $('#chatInput').readOnly=creating;
   if($('#reqAttachBtn'))$('#reqAttachBtn').disabled=creating;
@@ -472,6 +485,7 @@ function persistRequirementComposer(){
     input:$('#chatInput')?.value||'',
     target:state.reqTarget||'local',
     delivery:reqUsesSOP()?'sop':'none',
+    businessModule:$('#reqModuleSelect')?.value||'',
     repoIds:selectedReqRepositoryIds(),
     baseBranch:selectedReqBaseBranch(),
     workflowId:selectedReqWorkflowId(),
@@ -506,6 +520,7 @@ function applyRequirementComposerDraft(raw){
   state.reqTarget=raw.target==='tapd'?'tapd':'local';
   state.reqDelivery=raw.delivery==='none'?'none':'sop';
   renderReqContext();
+  setupRequirementModule(raw.businessModule);
   if(Array.isArray(raw.repoIds))setReqRepositoryIds(raw.repoIds);
   const baseBranch=$('#reqBaseBranch');if(baseBranch)baseBranch.value=baseBranch.disabled?'':(raw.baseBranch||'');
   renderReqRepoChip();
@@ -623,6 +638,7 @@ async function createIssueFromChat(target,mode){
   try{
     let body=JSON.stringify({
       projectId:project?.id,
+      businessModule:$('#reqModuleSelect')?.value||'',
       status:'backlog',
       kind:'requirement',
       sopMode:useSOP?'':'none',
@@ -660,4 +676,51 @@ async function createIssueFromChat(target,mode){
     else openIssueDetail(issue.id);
   }catch(err){toast(err.message,'err')}
   finally{state.reqCreating='';renderReqFooter()}
+}
+
+// A button, not a typing listener, applies a suggested scope. The user can
+// further narrow the repositories or choose a different published workflow.
+function setupRequirementModule(selected=''){
+  const host=$('#reqBusinessModule');
+  if(!host)return;
+  const project=currentProject(),modules=project?.businessModules||[];
+  host.hidden=!modules.length;
+  host.innerHTML='';
+  if(!modules.length)return;
+  host.innerHTML=`<label class="req-f-label" for="reqModuleSelect">业务模块</label>
+    <div class="bm-search"><select class="select" id="reqModuleSelect"><option value="">按需求自动匹配</option>
+    ${modules.map(m=>`<option value="${escapeHTML(m.name)}" ${m.name===selected?'selected':''}>${escapeHTML(m.name)}</option>`).join('')}</select>
+    <button type="button" class="button ghost small">匹配并填入</button></div><small class="req-help" aria-live="polite"></small>`;
+  const select=host.querySelector('select'),hint=host.querySelector('small');
+  const show=m=>{hint.textContent=m?'产品交付 · '+moduleLanding(m):'按标题和描述匹配。点击填入将替换当前流程和仓库选择。'};
+  show(modules.find(m=>m.name===selected));
+  select.onchange=()=>{
+    host.request=null;
+    const m=modules.find(m=>m.name===select.value);
+    show(m);
+    if(m?.workflowId||!$('#reqWorkflow').value)fillReqWorkflow(m?.workflowId);
+    if(m){
+      setReqRepositoryIds(m.repositoryIds);
+      $('#reqBaseBranch').value='';
+      renderReqRepoChip();
+    }
+    renderReqDelivery();renderReqFooter();
+    persistRequirementComposer();
+  };
+  host.querySelector('button').onclick=async()=>{
+    const text=reqTitle()+'\n'+reqDescription(),ticket=Symbol();
+    host.request=ticket;
+    try{
+      const result=await api('/api/projects/'+encodeURIComponent(project.id)+'/module-preview',{method:'POST',silent:true,body:JSON.stringify({text})});
+      if(host.request!==ticket||!select.isConnected||text!==reqTitle()+'\n'+reqDescription())return;
+      if(result.matches.length!==1){
+        hint.textContent=result.matches.length?'命中多个模块，请手选主模块或拆分需求。':'未匹配，请手选业务模块。';
+        return;
+      }
+      select.value=result.matches[0].module.name;
+      select.onchange();
+      window.enhanceSelect?.(select)?.refresh?.();
+      if(result.warnings.length)hint.textContent+=' · '+result.warnings.join(' ');
+    }catch(err){hint.textContent=err.message}
+  };
 }

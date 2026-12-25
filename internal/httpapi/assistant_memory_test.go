@@ -189,7 +189,7 @@ func TestBindableSkillsMatchBindingRule(t *testing.T) {
 	h, user := workbenchFixture(t)
 	putMemoryTestSkills(t, h)
 	for _, p := range []domain.Project{
-		{ID: "open", Name: "Open"},
+		{ID: "open", Name: "Open", OwnerID: user.ID},
 		{ID: "closed", Name: "Closed", Members: []domain.ProjectMember{{UserID: 999999, Role: "member"}}},
 	} {
 		if err := h.repo.PutProject(p); err != nil {
@@ -214,12 +214,12 @@ func TestBindableSkillsMatchBindingRule(t *testing.T) {
 	for _, skill := range listed {
 		ids[skill.ID] = skill
 	}
-	for _, id := range []string{"workbench-deploy", "elsewhere-review", "open-lint"} {
+	for _, id := range []string{"workbench-deploy", "open-lint"} {
 		if _, ok := ids[id]; !ok {
 			t.Fatalf("%s missing from the picker: %+v", id, listed)
 		}
 	}
-	for _, id := range []string{"elsewhere-secret", "closed-ops"} {
+	for _, id := range []string{"elsewhere-secret", "elsewhere-review", "closed-ops"} {
 		if _, ok := ids[id]; ok {
 			t.Fatalf("%s listed although the user cannot open its project", id)
 		}
@@ -296,4 +296,68 @@ func TestMemoryToolSavesOnlyWhenEnabled(t *testing.T) {
 	if !slices.Contains(subagentBlockedTools, "mcp__agentflow_session__"+assistantMemoryTool) {
 		t.Fatal("subagents can rewrite Main Bot's memory")
 	}
+}
+
+func TestDisabledBoundSkillLifecycle(t *testing.T) {
+	h, user := workbenchFixture(t)
+	putMemoryTestSkills(t, h)
+	const id = "workbench-deploy"
+	if err := h.repo.PutSkill(domain.SkillDefinition{ID: "second", Name: "Other", ProjectID: "workbench"}); err != nil {
+		t.Fatal(err)
+	}
+	save := func(body string, want int, ids ...string) {
+		t.Helper()
+		code, prefs := savePreferences(t, h, user, body)
+		if code != want || !slices.Equal(prefs.Skills, ids) {
+			t.Fatalf("save: %d %v", code, prefs.Skills)
+		}
+	}
+	check := func(listed, disabled, loaded bool) {
+		t.Helper()
+		c, rec := workbenchContext(user, "GET", "/api/assistant/preferences/skills", bytes.NewBuffer(nil))
+		h.bindableSkills(c)
+		var items []assistantBindableSkill
+		if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || rec.Code != 200 {
+			t.Fatalf("list: %d %v", rec.Code, err)
+		}
+		i := slices.IndexFunc(items, func(item assistantBindableSkill) bool { return item.ID == id })
+		if (i >= 0) != listed || i >= 0 && items[i].Disabled != disabled {
+			t.Fatalf("picker: %+v", items)
+		}
+		req := assistantRequest{ProjectID: "workbench", language: locale.Chinese, Messages: []assistantMessage{{Role: "user", Content: "hi"}}}
+		c, _ = workbenchContext(user, "POST", "/", bytes.NewBuffer(nil))
+		if err := h.prepareWorkbenchContext(c, &req, user); err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(req.skills, func(v domain.SkillDefinition) bool { return v.ID == id }) != loaded || strings.Contains(req.contextText, "skill="+runtime.SkillName(id)) != loaded {
+			t.Fatal("load did not follow status")
+		}
+	}
+	save(`{"skills":["workbench-deploy"]}`, 200, id)
+	if err := h.repo.SetAssetDisabled("skills", id, "workbench", "", 0, true); err == nil || !strings.Contains(err.Error(), "引用") {
+		t.Fatalf("bound skill disable: %v", err)
+	}
+	check(true, false, true)
+	// Legacy data may already contain a disabled binding.
+	skill, _ := h.repo.Skill(id)
+	skill.Disabled = true
+	raw, err := json.Marshal(skill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.DB.Table("skills").Where("id = ?", id).Update("payload", raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(true, true, false)
+	save(`{"skills":["workbench-deploy","second"]}`, 200, id, "second")
+	check(true, true, false)
+	save(`{"skills":["second"]}`, 200, "second")
+	check(false, false, false)
+	save(`{"skills":["workbench-deploy"]}`, 400)
+	if err := h.repo.SetAssetDisabled("skills", id, "workbench", "", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false, false)
+	save(`{"skills":["workbench-deploy"]}`, 200, id)
+	check(true, false, true)
 }

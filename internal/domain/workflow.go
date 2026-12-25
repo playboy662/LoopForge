@@ -219,6 +219,7 @@ type WorkflowDefinition struct {
 	Revision          int                   `json:"revision"`
 	PublishedRevision int                   `json:"publishedRevision,omitempty"`
 	Status            string                `json:"status"` // draft, published, archived
+	Disabled          bool                  `json:"disabled,omitempty"`
 	ProjectID         string                `json:"projectId,omitempty"`
 	Shared            bool                  `json:"shared,omitempty"`
 	Sharing           *WorkflowSharing      `json:"sharing,omitempty"`

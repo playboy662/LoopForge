@@ -432,6 +432,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.PUT("/api/projects", api.projects.projects)
 	g.POST("/api/projects", api.projects.projects)
 	g.GET("/api/projects/:id", api.projects.project)
+	g.POST("/api/projects/:id/module-preview", api.projects.previewBusinessModules)
 	g.GET("/api/projects/:id/credentials", api.credentials.list)
 	g.POST("/api/projects/:id/credentials", api.credentials.save)
 	g.PUT("/api/projects/:id/credentials/:credentialId", api.credentials.save)
@@ -523,15 +524,19 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/agents/:id/revisions/:rev", api.catalog.agent)
 	g.POST("/api/agents/:id/revisions/:rev/restore", api.catalog.agent)
 	g.POST("/api/agents/:id/clone", api.catalog.agent)
+	g.POST("/api/agents/:id/enabled", api.catalog.agent)
+	g.POST("/api/rules/:id/enabled", api.catalog.assetEnabled("rules"))
 	g.GET("/api/rules", api.catalog.rules)
 	g.PUT("/api/rules", api.catalog.rules)
 	g.DELETE("/api/rules", api.catalog.rules)
+	g.POST("/api/skills/:id/enabled", api.catalog.assetEnabled("skills"))
 	g.GET("/api/skills", api.catalog.skills)
 	g.PUT("/api/skills", api.catalog.skills)
 	g.DELETE("/api/skills", api.catalog.skills)
 	g.POST("/api/skills/:id/files", api.catalog.skillFiles)
 	g.GET("/api/skills/:id/files/*path", api.catalog.skillFile)
 	g.DELETE("/api/skills/:id/files/*path", api.catalog.skillFile)
+	g.POST("/api/mcp-servers/:id/enabled", api.mcp.mcpEnabled)
 	g.GET("/api/mcp-servers", api.mcp.mcpServers)
 	g.PUT("/api/mcp-servers", api.mcp.mcpServers)
 	g.DELETE("/api/mcp-servers", api.mcp.mcpServers)
@@ -553,6 +558,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/skillhub/install", api.skillhub.install)
 	g.POST("/api/skillhub/update", api.skillhub.update)
 	g.GET("/api/executors", api.catalog.executors)
+	g.POST("/api/sandboxes/:id/enabled", api.catalog.assetEnabled("sandboxes"))
 	g.GET("/api/sandboxes", api.catalog.sandboxes)
 	g.PUT("/api/sandboxes", api.catalog.sandboxes)
 	g.DELETE("/api/sandboxes", api.catalog.sandboxes)
@@ -568,6 +574,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.PUT("/api/workflows/:id/agents", api.catalog.workflow)
 	g.GET("/api/workflows/:id/executor-requirements", api.catalog.workflow)
 	g.POST("/api/workflows/:id/clone", api.catalog.workflow)
+	g.POST("/api/workflows/:id/enabled", api.catalog.workflow)
 	g.GET("/api/workflow-metrics", api.runs.workflowMetrics)
 	g.POST(insightIngestPath, api.insights.ingest)
 	g.GET("/api/insights/v1/sources", api.insights.sources)
@@ -1021,7 +1028,7 @@ func catalogAgents(agents []domain.AgentDefinition, languages ...locale.Language
 			agent = agent.LocalizedTemplateRole(lang)
 		}
 		out[i] = domain.AgentDefinition{
-			ID: agent.ID, Name: agent.Name, Version: agent.Version, ProjectID: agent.ProjectID, Shared: agent.Shared,
+			ID: agent.ID, Name: agent.Name, Version: agent.Version, ProjectID: agent.ProjectID, Shared: agent.Shared, Disabled: agent.Disabled,
 			Description:     clipRunText(agent.Description, 160),
 			ExecutorID:      agent.ExecutorID,
 			Model:           agent.Model,

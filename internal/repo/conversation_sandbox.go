@@ -27,6 +27,9 @@ func validateConversationSandbox(projectID string, profile domain.SandboxProfile
 		}
 		return fmt.Errorf("请选择本项目或共享的沙箱配置")
 	}
+	if profile.Disabled {
+		return fmt.Errorf("沙箱 %q 已禁用，请先启用或更换沙箱", profile.ID)
+	}
 	switch profile.Driver {
 	case domain.SandboxDriverDocker:
 		if profile.Dockerfile == nil || strings.TrimSpace(profile.Dockerfile.Content) == "" {

@@ -36,6 +36,11 @@ func TestFirstTurnMentioningAnIssueLinksItAndStarts(t *testing.T) {
 				return `{"message":"好的","drafts":[]}`, nil
 			}
 			issue := tc.issue
+			if issue.WorkflowID != "" {
+				if err := h.repo.PutGenericTemplate(repo.GenericTemplate{Workflow: domain.WorkflowDefinition{ID: issue.WorkflowID, Name: "Generic", AutoSelectSandbox: true}}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			issue.ID, issue.ProjectID, issue.Title = "clarify-issue", "workbench", "test1"
 			if err := h.repo.PutIssue(issue); err != nil {
 				t.Fatal(err)

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/locale"
 	"agentflow/internal/runtime"
 
@@ -255,9 +256,14 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 	}
 	req.attachmentIDs = map[string]bool{}
 	req.attachmentOwners = map[string]int64{}
-	engine, _ := assistantModelEngine(req.Model)
-	isPi := engine == runtime.AgentCLIPi
+	modelEngine, _ := assistantModelEngine(req.Model)
+	isPi := modelEngine == runtime.AgentCLIPi
 	var context strings.Builder
+	if req.ProjectID != "" {
+		if project, ok := h.repo.Project(req.ProjectID); ok {
+			context.WriteString(project.BusinessContext(lastAssistantUserContent(req.Messages), ""))
+		}
+	}
 	if s, ok := h.repo.AssistantSession(assistantStorageOwner(h.repo, req.SessionID, user.ID), req.SessionID); ok && s.IssueID != "" && !s.Shared && req.RunID == "" {
 		_, data, err := h.workbenchReference(domain.AssistantReference{Type: "issue", ID: s.IssueID}, req.ProjectID, req.language)
 		if err != nil {
@@ -313,11 +319,14 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 		req.roles = append(req.roles, resolved)
 		return resolved
 	}
+	roleAvailable := func(role domain.AgentDefinition) bool {
+		return !role.Disabled && h.repo.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, req.ProjectID) == nil
+	}
 	// Make project roles available for explicit or enabled proactive dispatch.
 	// Shared roles join once mentioned.
 	if req.ProjectID != "" {
 		for _, role := range h.repo.Agents() {
-			if role.ProjectID == req.ProjectID {
+			if role.ProjectID == req.ProjectID && roleAvailable(role) {
 				addRole(role)
 			}
 		}
@@ -331,12 +340,12 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 			if i != len(req.Messages)-1 {
 				// Shared roles and skills mentioned earlier stay available for follow-ups.
 				if ref.Type == "agent" {
-					if role, ok := h.repo.Agent(ref.ID); ok && req.ProjectID != "" && (role.ProjectID == req.ProjectID || role.Shared) {
+					if role, ok := h.repo.Agent(ref.ID); ok && req.ProjectID != "" && (role.ProjectID == req.ProjectID || role.Shared) && (req.RunID != "" || roleAvailable(role)) {
 						addRole(role)
 					}
 				}
 				if ref.Type == "skill" {
-					if skill, ok := h.repo.Skill(ref.ID); ok && (req.ProjectID == "" || skill.ProjectID == req.ProjectID || skill.Shared) {
+					if skill, ok := h.repo.Skill(ref.ID); ok && !skill.Disabled && (req.ProjectID == "" || skill.ProjectID == req.ProjectID || skill.Shared) {
 						addSkill(skill)
 					}
 				}
@@ -370,17 +379,33 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 			}
 			if ref.Type == "agent" {
 				if role, ok := h.repo.Agent(ref.ID); ok {
+					if req.RunID == "" && role.Disabled {
+						return fmt.Errorf(req.language.Text("角色「%s」已禁用，请先启用或选择其他角色", "Role %q is disabled. Enable it or select another role."), fallbackName(role.Name, role.ID))
+					}
+					if req.RunID == "" {
+						if err := h.repo.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, req.ProjectID); err != nil {
+							return err
+						}
+					}
 					mentioned = append(mentioned, addRole(role))
 				}
 			}
 			if ref.Type == "skill" {
 				if skill, ok := h.repo.Skill(ref.ID); ok {
+					if req.RunID == "" && skill.Disabled {
+						return fmt.Errorf("技能 %q 已禁用，请先启用或更换技能", skill.ID)
+					}
 					addSkill(skill)
 					mentionedSkills = append(mentionedSkills, skill)
 				}
 			}
 			if ref.Type == "sop" {
 				if wf, ok := h.repo.Workflow(ref.ID); ok {
+					if req.RunID == "" {
+						if err := engine.ValidateWorkflowEnabledForProject(h.repo, wf, req.ProjectID, req.language); err != nil {
+							return err
+						}
+					}
 					mentionedSOPs = append(mentionedSOPs, wf.LocalizedTemplate(req.language))
 				}
 			}
@@ -438,7 +463,7 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 	var boundSkills []domain.SkillDefinition
 	for _, id := range prefs.Skills {
 		// A project's skills stay inside its conversations.
-		if skill, ok := h.repo.Skill(id); ok && (skill.Shared || (req.ProjectID != "" && skill.ProjectID == req.ProjectID)) {
+		if skill, ok := h.repo.Skill(id); ok && !skill.Disabled && (skill.Shared || (req.ProjectID != "" && skill.ProjectID == req.ProjectID)) {
 			addSkill(skill)
 			boundSkills = append(boundSkills, skill)
 		}
@@ -771,16 +796,25 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 	wants := func(kind string) bool { return kindFilter == "" || kindFilter == kind }
 	if wants("agent") {
 		for _, v := range h.repo.Agents() {
+			if task == nil && v.Disabled {
+				continue
+			}
 			add("agent", v.ID, v.Name, v.ProjectID, v.Shared)
 		}
 	}
 	if wants("sop") {
 		for _, v := range h.repo.Workflows() {
+			if task == nil && v.Disabled {
+				continue
+			}
 			add("sop", v.ID, v.Name, v.ProjectID, v.Shared || v.Generic)
 		}
 	}
 	if wants("skill") {
 		for _, v := range h.repo.Skills() {
+			if task == nil && v.Disabled {
+				continue
+			}
 			add("skill", v.ID, v.Name, v.ProjectID, v.Shared)
 		}
 	}

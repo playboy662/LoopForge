@@ -60,12 +60,27 @@ func (e *Engine) StartWithRepositoriesContext(workflowID, input string, reposito
 // StartWithRepositories allows cancellation while resolving an automatic
 // sandbox. Once admitted, the run continues independently of the caller.
 func (e *Engine) StartWithRepositories(ctx context.Context, workflowID, input string, repositories []domain.RepositoryContext, executionContext domain.TelemetryContext) (domain.Run, error) {
+	return e.startWithRepositories(ctx, workflowID, input, repositories, executionContext, false)
+}
+
+// Only executeSOPNode may continue an admitted run. Request metadata such as
+// ParentRunID must never bypass the catalog check for a new start.
+func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input string, repositories []domain.RepositoryContext, executionContext domain.TelemetryContext, admittedChild bool) (domain.Run, error) {
 	wf, ok := e.repo.Workflow(workflowID)
 	if !ok {
 		return domain.Run{}, fmt.Errorf("workflow not found")
 	}
 	if wf.Status == "archived" {
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
+	}
+	if !admittedChild && !executionContext.IsEvolutionReplay() {
+		lang := locale.FromContext(ctx)
+		if executionContext.Language != "" {
+			lang = locale.Language(executionContext.Language)
+		}
+		if err := ValidateWorkflowEnabledForProject(e.repo, wf, executionContext.ProjectID, lang); err != nil {
+			return domain.Run{}, err
+		}
 	}
 	if executionContext.SharedScheduleID != "" {
 		version, err := e.repo.SharedScheduleVersion(executionContext.SharedScheduleID, executionContext.SharedScheduleVersion)
@@ -103,6 +118,16 @@ func (e *Engine) startWorkflowDefinition(ctx context.Context, wf domain.Workflow
 // startWorkflowDefinitionSeeded lets seed adjust the new run (node states,
 // artifacts) after every node is initialized and before it is persisted.
 func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.WorkflowDefinition, input string, repositories []domain.RepositoryContext, executionContext domain.TelemetryContext, workspace bool, seed func(*domain.Run)) (domain.Run, error) {
+	if executionContext.ProductTarget != nil {
+		if wf.Status != "published" {
+			return domain.Run{}, fmt.Errorf("业务模块仅允许已发布的 LOOP")
+		}
+		for _, node := range wf.Nodes {
+			if err := node.CheckModuleScript(); err != nil {
+				return domain.Run{}, err
+			}
+		}
+	}
 	if executionContext.IsEvolutionReplay() {
 		if err := e.validateEvolutionReplayDefinition(wf, repositories); err != nil {
 			return domain.Run{}, err
@@ -259,8 +284,22 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 		if err := e.assignSOPWorkBranches(ctx, executionContext, repositories, input, time.Now().UTC(), nil); err != nil {
 			return domain.Run{}, err
 		}
+		if target := executionContext.ProductTarget; target != nil {
+			if _, err := productDeliveryCommand(target, repositories); err != nil {
+				return domain.Run{}, err
+			}
+		}
 		if err := e.requireRunnerRepositoryCapabilities(executionContext.ExecutionRunnerID, repositories); err != nil {
 			return domain.Run{}, err
+		}
+	}
+	if !workspace && executionContext.ProjectID != "" && executionContext.ParentRunID == "" {
+		if p, ok := e.repo.Project(executionContext.ProjectID); ok {
+			selected := ""
+			if m := executionContext.ProductTarget; m != nil {
+				selected = m.Name
+			}
+			input += p.BusinessContext(input, selected)
 		}
 	}
 	now := time.Now().UTC()

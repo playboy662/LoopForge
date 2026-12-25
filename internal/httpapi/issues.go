@@ -97,6 +97,12 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 		return
 	}
 	previous := issue
+	if requested := strings.TrimSpace(req.WorkflowID); requested != "" && requested != strings.TrimSpace(previous.WorkflowID) {
+		if wf, ok := h.repo.Workflow(requested); ok && wf.Disabled {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("LOOP「%s」已禁用，请先启用或选择其他流程", fallbackName(wf.Name, wf.ID))})
+			return
+		}
+	}
 	if err := h.assignIssueWorkflow(&issue, req.WorkflowID); err != nil {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -240,6 +246,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		v := req.Issue
+		explicitWorkflowID := strings.TrimSpace(v.WorkflowID)
 		v.Operations = nil
 		branchesProvided := v.RepositoryBranches != nil
 		existing, found := h.repo.Issue(v.ID)
@@ -315,6 +322,30 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		applyIssueRelationEdit(&v, req, existing, found)
 		if err := domain.ValidateIssueRelations(v, h.repo.ProjectIssues(v.ProjectID), locale.Request(c.Request)); err != nil {
 			c.JSON(400, map[string]string{"error": err.Error()})
+			return
+		}
+		if req.BusinessModule != nil {
+			v.BusinessModule = *req.BusinessModule
+		} else if found && existing.ProjectID == v.ProjectID {
+			v.BusinessModule = existing.BusinessModule
+		}
+		if project, ok := h.repo.Project(v.ProjectID); ok && len(project.BusinessModules) > 0 {
+			m, err := resolveBusinessModule(project, v, "")
+			// Ambiguous drafts are editable. They may never auto-dispatch.
+			if err == nil {
+				if !found || req.BusinessModule != nil {
+					if err = applyBusinessModule(&v, m); err != nil {
+						c.JSON(400, gin.H{"error": err.Error()})
+						return
+					}
+				}
+			} else if v.BusinessModule != "" {
+				c.JSON(400, gin.H{"error": err.Error()})
+				return
+			}
+		}
+		if err := h.validateIssueEnabledSOPSelections(v, existing, found, explicitWorkflowID, locale.Request(c.Request)); err != nil {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		h.bindRequirementPlaybook(&v)
@@ -992,6 +1023,44 @@ func (h issuesHandlers) normalizeIssueSOPBindings(projectID string, in []domain.
 	return normalizeSOPBindings(h.repo, projectID, in)
 }
 
+func (h issuesHandlers) validateIssueEnabledSOPSelections(v, existing domain.Issue, found bool, explicitWorkflowID string, lang locale.Language) error {
+	if !found || v.ProjectID != existing.ProjectID || existing.WithoutSOP() {
+		existing = domain.Issue{}
+	}
+	check := func(id, previous string) error {
+		id = strings.TrimSpace(id)
+		if id == "" || id == strings.TrimSpace(previous) {
+			return nil
+		}
+		wf, ok := h.repo.Workflow(id)
+		if !ok {
+			return fmt.Errorf(lang.Text("LOOP %s 不存在，请重新选择流程", "LOOP %s does not exist. Select another LOOP."), id)
+		}
+		if wf.Disabled {
+			return fmt.Errorf(
+				lang.Text("LOOP「%s」已禁用，请先启用或选择其他流程", "LOOP %q is disabled. Enable it or select another LOOP."),
+				fallbackName(wf.Name, wf.ID),
+			)
+		}
+		return nil
+	}
+	if explicitWorkflowID != "" {
+		if err := check(explicitWorkflowID, existing.WorkflowID); err != nil {
+			return err
+		}
+	}
+	previous := map[string]string{}
+	for _, b := range domain.NormalizeSOPBindings(existing.SOPBindings) {
+		previous[b.ID] = b.WorkflowID
+	}
+	for _, b := range domain.NormalizeSOPBindings(v.SOPBindings) {
+		if err := check(b.WorkflowID, previous[b.ID]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func normalizeSOPBindings(store *repo.Store, projectID string, in []domain.IssueSOPBinding) ([]domain.IssueSOPBinding, error) {
 	bindings := domain.NormalizeSOPBindings(in)
 	for i, binding := range bindings {
@@ -1049,8 +1118,8 @@ func (h issuesHandlers) assignIssueWorkflow(issue *domain.Issue, workflowID stri
 	if workflowID == "" {
 		return nil
 	}
-	if !knownWorkflow(h.repo, workflowID) {
-		return fmt.Errorf("workflow not found")
+	if _, ok := h.repo.Workflow(workflowID); !ok {
+		return fmt.Errorf("所选 LOOP 不存在，请重新选择流程")
 	}
 	issue.WorkflowID = workflowID
 	return nil

@@ -17,6 +17,20 @@ type mcpHandlers struct {
 	*deps
 }
 
+func (h *mcpHandlers) mcpEnabled(c *gin.Context) {
+	v, ok := h.repo.MCPServer(strings.TrimSpace(c.Param("id")))
+	if !ok {
+		c.JSON(404, gin.H{"error": "MCP 不存在"})
+		return
+	}
+	if !h.allowMCPServerWrite(c, v) {
+		return
+	}
+	if setAssetEnabled(c, h.repo, "mcp-servers", v.ID, v.ProjectID, v.Scope, v.OwnerUserID) {
+		h.configureSync(h.repo.SyncConfig())
+	}
+}
+
 func (h *mcpHandlers) mcpServers(c *gin.Context) {
 	switch c.Request.Method {
 	case http.MethodGet:
@@ -37,7 +51,7 @@ func (h *mcpHandlers) mcpServers(c *gin.Context) {
 		if !h.allowMCPServerWrite(c, server) {
 			return
 		}
-		respond(c, h.repo.DeleteMCPServer(id))
+		respond(c, h.repo.DeleteDisabledAsset("mcp-servers", server.ID, server.ProjectID, server.Scope, server.OwnerUserID))
 	case http.MethodPut:
 		var v domain.MCPServerDefinition
 		if !decode(c, &v) {

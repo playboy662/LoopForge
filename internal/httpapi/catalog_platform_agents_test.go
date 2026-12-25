@@ -124,6 +124,9 @@ func TestPlatformAgentWritesRequirePlatformAdmin(t *testing.T) {
 	}
 
 	// Administrators manage platform roles.
+	if w := call(admin, "POST", "/api/agents/platform-role/enabled", `{"enabled":false}`); w.Code != http.StatusOK {
+		t.Fatalf("disable platform role: %d %s", w.Code, w.Body.String())
+	}
 	if w := call(admin, "DELETE", "/api/agents/platform-role", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("admin DELETE platform role: %d %s", w.Code, w.Body.String())
 	}

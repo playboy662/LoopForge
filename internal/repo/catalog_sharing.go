@@ -10,12 +10,7 @@ import (
 // PutAgentWithSharing preserves the catalog save path: a shared agent shares
 // its owned rules and skills before its definition is saved.
 func (r *CatalogRepo) PutAgentWithSharing(v domain.AgentDefinition) error {
-	if v.Shared {
-		if err := r.ShareAgentAssets(v); err != nil {
-			return err
-		}
-	}
-	return r.PutAgent(v)
+	return r.putAgent(v, true)
 }
 
 // ShareAgent shares a stored agent through the same boundary as catalog saves.

@@ -4195,3 +4195,64 @@ func TestAlignOnlyApprovalDoesNotWait(t *testing.T) {
 		t.Fatalf("align-only confirm = %+v, want auto-succeeded", current.Nodes["confirm"])
 	}
 }
+
+func TestCatalogAssetLegacyDisabledAdmission(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pid = "ref-p"
+	role := domain.AgentDefinition{ID: "legacy-role", Name: "Legacy", ProjectID: pid, Rules: []string{"ref-r"}, Skills: []string{"ref-s"}, MCPServers: []string{"ref-m"}}
+	must(s.PutAgent(role))
+	wf := domain.WorkflowDefinition{ID: "legacy-loop", ProjectID: pid, Name: "Legacy", AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "a", Name: "Step", Type: "agent", AgentID: role.ID}}}
+	must(s.PutWorkflow(wf))
+	// Seed pre-guard disabled dependencies without going through the status API.
+	must(s.PutRule(domain.RuleDefinition{ID: "ref-r", Name: "Rule", ProjectID: pid, Disabled: true, Global: true, WorkflowIDs: []string{wf.ID}}))
+	must(s.PutSkill(domain.SkillDefinition{ID: "ref-s", Name: "Skill", ProjectID: pid, Disabled: true}))
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "ref-m", Name: "Server", ProjectID: pid, Scope: "project", Transport: "stdio", Command: "mock", Disabled: true}))
+	must(s.PutSandbox(domain.SandboxProfile{ID: "ref-box", ProjectID: pid, Name: "box", Driver: domain.SandboxDriverNative, Disabled: true}))
+	e := New(s, nil)
+	role.Name = "Edited"
+	must(s.PutAgent(role))
+	if b := e.RoleAssets(role, pid, 0); len(b.Skills)+len(b.MCPServers)+len(b.Rules) != 0 {
+		t.Fatal("chat used disabled assets")
+	}
+	if b := e.resolveScriptMCPAssets(pid, 0); len(b.MCPServers) != 0 {
+		t.Fatal("script used disabled MCP")
+	}
+	if b := e.resolveAssets(domain.AgentDefinition{}, pid, wf.ID, 0); len(b.Rules) != 0 {
+		t.Fatal("disabled global rule injected")
+	}
+	if b := e.resolveAssets(role, pid, wf.ID, 0); len(b.Rules) != 1 || len(b.Skills) != 1 || len(b.MCPServers) != 1 {
+		t.Fatal("admitted role lost its explicit bindings")
+	}
+	for _, tc := range []struct{ kind, id, scope string }{{"rules", "ref-r", ""}, {"skills", "ref-s", ""}, {"mcp-servers", "ref-m", "project"}} {
+		if _, err := e.Start(wf.ID, ""); err == nil || !strings.Contains(err.Error(), tc.id) {
+			t.Fatalf("%s start: %v", tc.id, err)
+		}
+		if _, err := e.PreflightSOPDefinition(t.Context(), wf, nil, domain.TelemetryContext{ProjectID: pid}); err == nil || !strings.Contains(err.Error(), tc.id) {
+			t.Fatalf("%s preflight: %v", tc.id, err)
+		}
+		must(s.SetAssetDisabled(tc.kind, tc.id, pid, tc.scope, 0, false))
+	}
+	must(ValidateWorkflowEnabled(s, wf, "zh"))
+	wf.AutoSelectSandbox = false
+	wf.SandboxProfileID = "ref-box"
+	if err := ValidateWorkflowEnabled(s, wf, "zh"); err == nil || !strings.Contains(err.Error(), "禁用") {
+		t.Fatalf("fixed profile: %v", err)
+	}
+	for _, p := range s.ConversationSandboxes(pid) {
+		if p.ID == "ref-box" {
+			t.Fatal("disabled automatic sandbox")
+		}
+	}
+	must(s.SetAssetDisabled("sandboxes", "ref-box", pid, "", 0, false))
+	must(ValidateWorkflowEnabled(s, wf, "zh"))
+}

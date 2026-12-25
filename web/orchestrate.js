@@ -175,7 +175,9 @@ function shellForAIWorkflow(raw) {
     || (raw.autoSelectSandbox == null && !requestedSandbox && Boolean(current?.autoSelectSandbox));
   const chosenSandbox = requestedSandbox || String(current?.sandboxProfileId || '').trim();
   const fallbackSandbox = typeof defaultSOPSandbox === 'function' ? defaultSOPSandbox()?.id : '';
-  const sandboxProfileId = autoSelectSandbox ? '' : (chosenSandbox || fallbackSandbox || 'generic-docker');
+  const candidate = chosenSandbox || fallbackSandbox || 'generic-docker';
+  const disabled = state.data?.sandboxes?.some(s => s.id === candidate && s.disabled);
+  const sandboxProfileId = autoSelectSandbox || (disabled && candidate !== current?.sandboxProfileId) ? '' : candidate;
   const shell = existing ? clone(existing) : {
     id: raw.id || uid('sop'),
     name: raw.name || 'AI 编排 LOOP',

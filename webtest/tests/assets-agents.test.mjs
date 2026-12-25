@@ -31,6 +31,7 @@ test('asset catalog filters, opens, marks dirty, shares, saves, and deletes asse
   assert.equal(save.body.name, 'Strict style');
   assert.equal(save.body.priority, 250);
 
+  app.evaluate(`state.data.rules.find(a=>a.id==='rule-1').disabled=true`);
   app.router.delete('/api/rules?id=rule-1', { ok: true });
   await app.evaluate(`deleteAsset('rule-1')`);
   assert.equal(app.evaluate(`state.data.rules.some(x=>x.id==='rule-1')`), false);
@@ -228,6 +229,7 @@ test('agent catalog search, presets, validation, persistence, clone, and delete 
   app.router.post('/api/agents/agent-1/clone', { id: 'agent-copy', projectId: 'project-1', name: 'Developer copy' });
   await app.evaluate(`cloneAgent('agent-1')`);
   assert.ok(app.evaluate(`state.data.agents.some(a=>a.id==='agent-copy')`));
+  app.evaluate(`state.data.agents.find(a=>a.id==='agent-copy').disabled=true`);
   app.router.delete('/api/agents/agent-copy', { ok: true });
   await app.evaluate(`deleteAgent('agent-copy')`);
   assert.equal(app.evaluate(`state.data.agents.some(a=>a.id==='agent-copy')`), false);
@@ -509,4 +511,80 @@ test('platform roles are read-only for project members and can be copied', async
   app.evaluate(`state.currentUser.isPlatformAdmin=true;openAgentWizard(state.data.agents[0])`);
   await settle();
   assert.equal(app.document.querySelector('#agentSave').hidden, false);
+});
+
+test('catalog switches honor server reference conflicts and allow retry despite stale usage', async t=>{
+  const app=await loadApp();
+  t.after(app.close);
+  app.evaluate(`state.data.mcpServers[0].scope='project';
+    Object.assign(state.data.agents[0],{rules:['rule-1'],skills:['skill-1'],mcpServers:['mcp-1']});
+    state.data.workflows[0].sandboxProfileId='sandbox-1';renderAll()`);
+  for(const [key,attr] of [['agents','agent'],['workflows','sop'],['rules','asset'],['skills','asset'],['sandboxes','asset'],['mcpServers','mcp']]){
+    if(attr==='asset')app.evaluate(`state.assetType='${key}';renderAssets()`);
+    const item=app.evaluate(`state.data.${key}[0]`);
+    const path='/api/'+(key==='mcpServers'?'mcp-servers':key)+'/'+item.id+'/enabled';
+    let referenced=true;
+    app.router.post(path,call=>referenced?{status:409,body:{error:'仍被引用'}}:{status:200,body:{...item,disabled:!call.body.enabled}});
+    const control=()=>app.document.querySelector(`[data-${attr}-toggle="${item.id}"]`);
+    for(const checked of [true,false,true]){
+      control().click();
+      await settle();
+      assert.equal(control().checked,checked,key);
+      assert.equal(control().disabled,false,key);
+      assert.equal(app.evaluate(`!!state.data.${key}[0].disabled`),!checked,key);
+      if(referenced)assert.match(app.document.querySelector('#toastContainer').lastElementChild.textContent,/仍被引用.*解除引用/);
+      referenced=false;
+    }
+    assert.deepEqual(app.router.calls.filter(c=>c.path===path).map(c=>c.body.enabled),[false,false,true]);
+  }
+  assert.equal(app.evaluate("catalogStatusError({status:409,message:'请先解除引用'},false)"),'请先解除引用');
+  assert.equal(app.evaluate("catalogStatusError({status:409,message:'请先更换或解除全部绑定。'},false)"),'请先更换或解除全部绑定。');
+  assert.equal(app.evaluate("catalogStatusError({status:409,message:'版本冲突'},true)"),'版本冲突');
+});
+
+test('all six catalog deletes require explicit disable, deduplicate confirmation and refresh after conflict',async t=>{
+  const app=await loadApp();t.after(app.close);
+  app.evaluate(`state.data.workflows[0].nodes=[];state.data.mcpServers[0].scope='project';
+    window.confirmations=[];afConfirm=async opts=>{window.confirmations.push(opts.message);return true}`);
+  for(const [key,fn] of [['agents','deleteAgent'],['workflows','deleteWorkflow'],['rules','deleteAsset'],['skills','deleteAsset'],['sandboxes','deleteAsset'],['mcpServers','removeInstalledMCP']]){
+    if(fn==='deleteAsset')app.evaluate(`state.assetType='${key}'`);
+    const item=app.evaluate(`state.data.${key}[0]`),before=app.window.confirmations.length;
+    const collection='/api/'+(key==='mcpServers'?'mcp-servers':key);
+    const url=collection+(['agents','workflows'].includes(key)?'/':'?id=')+item.id;
+    const invoke=()=>app.evaluate(`${fn}('${item.id}')`);
+    const calls=()=>app.router.calls.filter(c=>c.method==='DELETE'&&c.path+c.search===url);
+    delete item.disabled;
+    await invoke();
+    assert.equal(app.window.confirmations.length,before,key);
+    assert.equal(calls().length,0,key);
+    item.disabled=true;
+    app.router.delete(url,{error:'服务端已启用，请先停用'},409);
+    app.router.get(collection,[{...item,disabled:false}]);
+    await Promise.all([invoke(),invoke()]);
+    assert.equal(app.window.confirmations.length,before+1,key);
+    assert.ok(app.window.confirmations.at(-1).includes(item.name));
+    assert.equal(calls().length,1,key);
+    assert.equal(item.disabled,false,key);
+    assert.match(app.document.querySelector('#toastContainer').textContent,/服务端已启用/);
+  }
+});
+
+test('catalog delete shows the disabled reason only on hover, without a second row',async t=>{
+  const app=await loadApp();t.after(app.close);
+  app.evaluate(`state.currentUser.isPlatformAdmin=true;state.sopScope="project";state.data.mcpServers[0].scope='project';renderAll()`);
+  for(const key of ["agents","workflows","mcpServers","rules","skills","sandboxes"])app.router.get("/api/"+(key==="mcpServers"?"mcp-servers":key),app.evaluate(`state.data.${key}`));
+  for(const view of ['agents','sops','mcp','rules','skills','sandboxes']){
+    app.evaluate(`switchView('${view}')`);
+    await settle();
+    const doc=app.document;
+    const more=doc.querySelector('.view.active [data-agent-more],.view.active [data-sop-menu],.view.active [data-catalog-more]');
+    assert.ok(more,view);
+    more.click();
+    const del=doc.querySelector('[data-agent-act="delete"],[data-delete-workflow],[data-mcp-remove],[data-asset-delete]');
+    assert.ok(del?.disabled,view);
+    assert.equal(del.title,'请先停用',view);
+    assert.equal(del.getAttribute('aria-description'),del.title,view);
+    assert.equal(del.parentElement.querySelector('small,.issue-delete-reason'),null,view);
+    more.click();
+  }
 });

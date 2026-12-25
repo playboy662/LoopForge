@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
 
@@ -100,7 +101,82 @@ func (r *CatalogRepo) Agent(id string) (domain.AgentDefinition, bool) {
 	return payloadOne[domain.AgentDefinition](r.DB, "agents", id)
 }
 
+// ValidateAgentAssetsEnabled checks a new use of a role. An ordinary edit
+// skips retained references so a disabled dependency can be repaired in place.
+func (r *CatalogRepo) ValidateAgentAssetsEnabled(v, previous domain.AgentDefinition, projectID string) error {
+	for _, id := range v.Rules {
+		if slices.Contains(previous.Rules, id) {
+			continue
+		}
+		if item, ok := r.Rule(id); ok && item.Disabled && (item.Shared || item.ProjectID == projectID || item.ProjectID == "") {
+			return fmt.Errorf("规则 %q 已禁用，请先启用或更换规则", id)
+		}
+	}
+	for _, id := range v.Skills {
+		if slices.Contains(previous.Skills, id) {
+			continue
+		}
+		if item, ok := r.Skill(id); ok && item.Disabled && (item.Shared || item.ProjectID == projectID || item.ProjectID == "") {
+			return fmt.Errorf("技能 %q 已禁用，请先启用或更换技能", id)
+		}
+	}
+	for _, id := range v.MCPServers {
+		if slices.Contains(previous.MCPServers, id) {
+			continue
+		}
+		item, ok := r.MCPServer(id)
+		if !ok {
+			item, ok = r.ProjectMarketMCP(id, projectID)
+		}
+		if ok && item.Disabled && (item.Scope != "project" || item.ProjectID == projectID) {
+			return fmt.Errorf("MCP %q 已禁用，请先启用或更换 MCP", id)
+		}
+	}
+	return nil
+}
+
+// ProjectMarketMCP finds the project-scoped install of a market MCP. Generic
+// roles bind catalog ids (61) or aliases (gongfeng); the install stores the
+// catalog id on MarketID, so alias lookup also matches the market URL path.
+func (r *CatalogRepo) ProjectMarketMCP(marketID, projectID string) (domain.MCPServerDefinition, bool) {
+	marketID = strings.TrimSpace(marketID)
+	if marketID == "" || strings.TrimSpace(projectID) == "" {
+		return domain.MCPServerDefinition{}, false
+	}
+	for _, v := range r.MCPServers() {
+		if v.Scope == "project" && v.ProjectID == projectID && projectMarketMCPMatches(v, marketID) {
+			return v, true
+		}
+	}
+	return domain.MCPServerDefinition{}, false
+}
+
+func projectMarketMCPMatches(server domain.MCPServerDefinition, ref string) bool {
+	ref = strings.TrimSpace(ref)
+	marketID := strings.TrimSpace(server.MarketID)
+	if ref == "" || marketID == "" {
+		return false
+	}
+	if strings.EqualFold(marketID, ref) {
+		return true
+	}
+	u := strings.ToLower(strings.TrimRight(strings.TrimSpace(server.URL), "/"))
+	return strings.HasSuffix(u, "/"+strings.ToLower(ref))
+}
+
 func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
+	return r.putAgent(v, false)
+}
+
+func (r *CatalogRepo) putAgent(v domain.AgentDefinition, share bool) error {
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		catalog := *r
+		catalog.deps = &deps{DB: tx}
+		return catalog.saveAgent(v, share)
+	})
+}
+
+func (r *CatalogRepo) saveAgent(v domain.AgentDefinition, share bool) error {
 	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
 		return errors.New("agent id and name are required")
 	}
@@ -159,8 +235,24 @@ func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
 	v.UpdatedAt = time.Now().UTC()
 	v.Rules = normalizeRefs(v.Rules, "rules/")
 	v.Skills = normalizeRefs(v.Skills, "skills/")
-	if old, ok := r.Agent(v.ID); ok {
+	old, exists := payloadOne[domain.AgentDefinition](r.locking(r.DB), "agents", v.ID)
+	if err := checkNewBindings(r.DB, v, old); err != nil {
+		return err
+	}
+	if exists {
 		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
+	}
+	if err := r.ValidateAgentAssetsEnabled(v, old, v.ProjectID); err != nil {
+		return err
+	}
+	if share && v.Shared {
+		if err := r.ShareAgentAssets(v); err != nil {
+			return err
+		}
+	}
+	if exists {
+		// Ordinary edits must not undo a separate status change.
+		v.Disabled = old.Disabled
 		if err := r.snapshotRevision("agent", old.ID, old.Name, old.Version, 0, old); err != nil {
 			return err
 		}
@@ -171,6 +263,97 @@ func (r *CatalogRepo) PutAgent(v domain.AgentDefinition) error {
 }
 
 // ---------- Rules / Skills / MCP servers ----------
+
+// putAsset keeps status independent of ordinary edits, including older clients
+// that omit disabled. Read the latest value under the same lock as the write.
+func (r *CatalogRepo) putAsset(table, id, name string, value any, disabled *bool, updated *time.Time) error {
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		var row payloadRow
+		err := r.locking(tx.Table(table)).Select("payload").Where("id = ?", id).Take(&row).Error
+		if err == nil {
+			var current struct{ Disabled bool }
+			if err := json.Unmarshal(row.Payload, &current); err != nil {
+				return err
+			}
+			*disabled = current.Disabled
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if rule, ok := value.(*domain.RuleDefinition); ok {
+			var previous domain.RuleDefinition
+			if len(row.Payload) > 0 {
+				if err := json.Unmarshal(row.Payload, &previous); err != nil {
+					return err
+				}
+			}
+			if err := checkNewBindings(tx, *rule, previous); err != nil {
+				return err
+			}
+		}
+		values := map[string]any{"id": id, "name": name, "payload": mustJSON(value)}
+		if updated != nil {
+			values["updated_at"] = updated
+		}
+		return upsert(tx, table, values)
+	})
+}
+
+// SetAssetDisabled verifies the scope authorized by the caller under lock.
+// Patch only the state bit: file manifests, secrets and definition revisions
+// belong to separate write paths.
+func (r *CatalogRepo) SetAssetDisabled(kind, id, project, scope string, owner int64, disabled bool) error {
+	table := kind
+	switch kind {
+	case "rules", "skills":
+	case "mcp-servers":
+		table = "mcp_servers"
+	case "sandboxes":
+		reserved, err := r.IsReservedSandboxID(id)
+		if err != nil {
+			return err
+		}
+		if reserved || strings.EqualFold(id, "local") {
+			return errors.New("内置沙箱不能切换状态")
+		}
+	default:
+		return errors.New("不支持的资产类型")
+	}
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		var row payloadRow
+		if err := r.locking(tx.Table(table)).Select("id, payload").Where("id = ?", id).Take(&row).Error; err != nil {
+			return err
+		}
+		var current struct {
+			ProjectID, Scope string
+			OwnerUserID      int64
+			Disabled         bool
+		}
+		if err := json.Unmarshal(row.Payload, &current); err != nil {
+			return err
+		}
+		if row.ID != id || current.ProjectID != project || strings.TrimSpace(current.Scope) != scope || current.OwnerUserID != owner {
+			return errors.New("资产归属已变更，请刷新后重试")
+		}
+		if current.Disabled == disabled {
+			return nil
+		}
+		if disabled {
+			if err := checkCatalogUnused(tx, kind, row.ID); err != nil {
+				return err
+			}
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row.Payload, &fields); err != nil {
+			return err
+		}
+		if disabled {
+			fields["disabled"] = json.RawMessage("true")
+		} else {
+			delete(fields, "disabled")
+		}
+		return tx.Table(table).Where("id = ?", id).Update("payload", mustJSON(fields)).Error
+	})
+}
 
 func (r *CatalogRepo) Rules() []domain.RuleDefinition {
 	out := payloadList[domain.RuleDefinition](r.DB, "rules", "")
@@ -184,9 +367,7 @@ func (r *CatalogRepo) Rule(id string) (domain.RuleDefinition, bool) {
 
 func (r *CatalogRepo) PutRule(v domain.RuleDefinition) error {
 	v.UpdatedAt = time.Now().UTC()
-	return upsert(r.DB, "rules", map[string]any{
-		"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt),
-	})
+	return r.putAsset("rules", v.ID, v.Name, &v, &v.Disabled, timePtr(v.UpdatedAt))
 }
 
 func (r *CatalogRepo) DeleteRule(id string) error {
@@ -206,9 +387,7 @@ func (r *CatalogRepo) Skill(id string) (domain.SkillDefinition, bool) {
 
 func (r *CatalogRepo) PutSkill(v domain.SkillDefinition) error {
 	v.UpdatedAt = time.Now().UTC()
-	return upsert(r.DB, "skills", map[string]any{
-		"id": v.ID, "name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(v.UpdatedAt),
-	})
+	return r.putAsset("skills", v.ID, v.Name, &v, &v.Disabled, timePtr(v.UpdatedAt))
 }
 
 func (r *CatalogRepo) DeleteSkill(id string) error {
@@ -250,8 +429,8 @@ func (r *CatalogRepo) PutMCPServer(v domain.MCPServerDefinition) error {
 	if err := domain.ValidateMCPServer(v); err != nil {
 		return err
 	}
-	row := mcpDefinitionRow(&v)
-	return upsert(r.DB, "mcp_servers", map[string]any{"id": row.ID, "name": row.Name, "payload": row.Payload, "updated_at": row.Updated})
+	v.UpdatedAt = time.Now().UTC()
+	return r.putAsset("mcp_servers", v.ID, v.Name, &v, &v.Disabled, timePtr(v.UpdatedAt))
 }
 
 func mcpDefinitionRow(v *domain.MCPServerDefinition) mcpServerRow {
@@ -328,6 +507,7 @@ func (r *CatalogRepo) saveMCPServer(tx *gorm.DB, change MCPServerChange, written
 			return v, ErrMCPServerChanged
 		}
 		v.ID = row.ID
+		v.Disabled = current.Disabled
 		if v.Scope == current.Scope && v.ProjectID == current.ProjectID && v.OwnerUserID == current.OwnerUserID {
 			domain.RestoreMaskedMCPSecrets(&v, current)
 		}
@@ -369,6 +549,158 @@ func (r *CatalogRepo) DeleteAgent(id string) error {
 		return fmt.Errorf("agent not found")
 	}
 	return r.DB.Table("agents").Where("id = ?", id).Delete(nil).Error
+}
+
+// SetAgentDisabled switches a stored role's enabled/disabled status without
+// bumping Version or altering prompt/evolution history.
+func (r *CatalogRepo) SetAgentDisabled(id string, disabled bool) (domain.AgentDefinition, error) {
+	var saved domain.AgentDefinition
+	err := r.DB.Transaction(func(tx *gorm.DB) error {
+		var row struct {
+			ID      string
+			Payload []byte
+		}
+		if err := r.locking(tx.Table("agents")).Select("id, payload").Where("id = ?", strings.TrimSpace(id)).Take(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("agent not found")
+			}
+			return err
+		}
+		if err := json.Unmarshal(row.Payload, &saved); err != nil {
+			return err
+		}
+		if saved.Disabled == disabled {
+			return nil
+		}
+		if disabled {
+			if err := checkCatalogUnused(tx, "agents", row.ID); err != nil {
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		saved.Disabled = disabled
+		saved.UpdatedAt = now
+		return tx.Table("agents").Where("id = ?", row.ID).Updates(map[string]any{
+			"payload":    mustJSON(saved),
+			"updated_at": timePtr(now),
+		}).Error
+	})
+	return saved, err
+}
+
+// SetWorkflowDisabled switches a LOOP's enabled/disabled status without
+// altering its draft/published lifecycle, revision, version, or references.
+func (r *CatalogRepo) SetWorkflowDisabled(id string, disabled bool) (domain.WorkflowDefinition, error) {
+	if _, ok := r.GenericWorkflowByID(id); ok {
+		return r.SetGenericWorkflowDisabled(id, disabled)
+	}
+	var saved domain.WorkflowDefinition
+	err := r.DB.Transaction(func(tx *gorm.DB) error {
+		var row struct {
+			ID      string
+			Payload []byte
+		}
+		if err := r.locking(tx.Table("workflows")).Select("id, payload").Where("id = ?", strings.TrimSpace(id)).Take(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("workflow not found")
+			}
+			return err
+		}
+		if err := json.Unmarshal(row.Payload, &saved); err != nil {
+			return err
+		}
+		saved = normalizeWorkflowDefinition(saved)
+		if saved.Status == "archived" {
+			return errors.New("已归档的 LOOP 不能切换启用状态，请先恢复")
+		}
+		if saved.Disabled == disabled {
+			return nil
+		}
+		if disabled {
+			if err := checkCatalogUnused(tx, "workflows", row.ID); err != nil {
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		saved.Disabled = disabled
+		saved.UpdatedAt = now
+		return tx.Table("workflows").Where("id = ?", row.ID).Updates(map[string]any{
+			"payload":    mustJSON(saved),
+			"updated_at": timePtr(now),
+		}).Error
+	})
+	return saved, err
+}
+
+const EnabledDeleteMessage = "当前仍为启用状态，请先停用，再删除"
+
+// DeleteDisabledAsset is the user-facing delete path. Keep the low-level
+// deletion methods available for internal cleanup. Recheck the authorized
+// owner and status under the same row lock used by status and binding writes.
+func (r *CatalogRepo) DeleteDisabledAsset(kind, id, project, scope string, owner int64) error {
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		catalog := *r
+		catalog.deps = &deps{DB: tx}
+		table := kind
+		var remove func(string) error
+		switch kind {
+		case "agents":
+			remove = catalog.DeleteAgent
+		case "workflows":
+			remove = catalog.DeleteWorkflow
+		case "rules":
+			remove = catalog.DeleteRule
+		case "skills":
+			remove = catalog.DeleteSkill
+		case "sandboxes":
+			remove = catalog.DeleteSandbox
+		case "mcp-servers":
+			table = "mcp_servers"
+			remove = catalog.DeleteMCPServer
+		default:
+			return errors.New("不支持的资产类型")
+		}
+		var row payloadRow
+		if err := r.locking(tx.Table(table)).Select("id, payload").Where("id = ?", id).Take(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return apperr.New(apperr.NotFound, "资产不存在")
+			}
+			return err
+		}
+		var state struct {
+			ProjectID, Scope, Status string
+			OwnerUserID              int64
+			Disabled, Shared         bool
+		}
+		if err := json.Unmarshal(row.Payload, &state); err != nil {
+			return err
+		}
+		if row.ID != id || state.ProjectID != project || strings.TrimSpace(state.Scope) != scope || state.OwnerUserID != owner {
+			return apperr.New(apperr.Conflict, "资产归属已变更，请刷新后重试")
+		}
+		if !state.Disabled {
+			if kind == "workflows" && state.Status == "archived" {
+				return apperr.New(apperr.Conflict, "请先恢复已归档的 LOOP。"+EnabledDeleteMessage)
+			}
+			return apperr.New(apperr.Conflict, EnabledDeleteMessage)
+		}
+		if state.Shared {
+			return apperr.New(apperr.Conflict, "共享状态不能删除，请先取消共享")
+		}
+		if kind == "workflows" {
+			var active int64
+			if err := tx.Table("runs").Where("workflow_id = ? AND status IN ?", row.ID, []string{"running", "waiting"}).Count(&active).Error; err != nil {
+				return err
+			}
+			if active > 0 {
+				return apperr.New(apperr.Conflict, "该 LOOP 还有进行中的运行，请先终止后再删除")
+			}
+		}
+		if err := catalog.CheckDeleteReferences(kind, row.ID); err != nil {
+			return err
+		}
+		return remove(row.ID)
+	})
 }
 
 // ---------- Executors ----------
@@ -594,9 +926,7 @@ func (r *CatalogRepo) PutSandbox(v domain.SandboxProfile) error {
 	if err := domain.ValidateSandboxAssets(stored); err != nil {
 		return err
 	}
-	return upsert(r.DB, "sandboxes", map[string]any{
-		"id": stored.ID, "name": stored.Name, "payload": mustJSON(stored),
-	})
+	return r.putAsset("sandboxes", stored.ID, stored.Name, &stored, &stored.Disabled, nil)
 }
 
 func (r *CatalogRepo) DeleteSandbox(id string) error {
@@ -669,10 +999,7 @@ func (r *CatalogRepo) storedWorkflow(id string) (domain.WorkflowDefinition, bool
 }
 
 func (r *CatalogRepo) PutWorkflow(v domain.WorkflowDefinition) error {
-	if !v.Shared {
-		return r.putWorkflow(v, false)
-	}
-	// Commit the shared LOOP, its direct roles and their assets together.
+	// Serialize definition edits with status changes and newly selected dependencies.
 	return r.DB.Transaction(func(tx *gorm.DB) error {
 		catalog := *r
 		catalog.deps = &deps{DB: tx}
@@ -764,13 +1091,23 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 			return err
 		}
 	}
+	old, ok := payloadOne[domain.WorkflowDefinition](r.locking(r.DB), "workflows", v.ID)
+	if ok {
+		old = normalizeWorkflowDefinition(old)
+	}
+	if err := checkNewBindings(r.DB, v, old); err != nil {
+		return err
+	}
 	if !v.AutoSelectSandbox {
-		if _, ok := r.Sandbox(v.SandboxProfileID); !ok {
+		profile, found := r.Sandbox(v.SandboxProfileID)
+		if !found {
 			return fmt.Errorf("sandbox profile %q not found", v.SandboxProfileID)
+		}
+		if profile.Disabled && (!ok || old.AutoSelectSandbox || old.SandboxProfileID != v.SandboxProfileID) {
+			return fmt.Errorf("沙箱 %q 已禁用，请先启用或更换沙箱", profile.ID)
 		}
 	}
 	now := time.Now().UTC()
-	old, ok := r.storedWorkflow(v.ID)
 	switch {
 	case !v.Shared || v.Generic:
 		v.Sharing = nil
@@ -785,6 +1122,7 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 	}
 	if ok {
 		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
+		v.Disabled = old.Disabled
 		v.SourceTemplateVersion = old.SourceTemplateVersion
 		if v.Revision != old.Revision {
 			return fmt.Errorf("workflow revision conflict: current revision is %d", old.Revision)
@@ -819,7 +1157,12 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 			v.Version = 1
 		}
 	}
-	if err := r.validateWorkflowNotifications(v); err != nil {
+	// Validate on the same connection as the workflow write, including on single-connection SQLite.
+	notifications := *r.notifications
+	notifications.deps = r.deps
+	catalog := *r
+	catalog.notifications = &notifications
+	if err := catalog.validateWorkflowNotifications(v); err != nil {
 		return err
 	}
 	if v.Status == "" {
@@ -894,16 +1237,22 @@ func (r *CatalogRepo) PutRepository(v domain.Repository) error {
 	if _, ok := r.projects.Project(v.ProjectID); !ok {
 		return fmt.Errorf("project not found")
 	}
-	now := time.Now().UTC()
-	if old, ok := r.Repository(v.ID); ok {
-		v.CreatedAt = old.CreatedAt
-	} else {
-		v.CreatedAt = now
-	}
-	v.UpdatedAt = now
-	return upsert(r.DB, "repositories", map[string]any{
-		"id": v.ID, "project_id": v.ProjectID, "name": v.Name, "payload": mustJSON(v),
-		"created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		old, ok := payloadOne[domain.Repository](r.locking(tx), "repositories", v.ID)
+		if err := checkNewBindings(tx, v, old); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if ok {
+			v.CreatedAt = old.CreatedAt
+		} else {
+			v.CreatedAt = now
+		}
+		v.UpdatedAt = now
+		return upsert(tx, "repositories", map[string]any{
+			"id": v.ID, "project_id": v.ProjectID, "name": v.Name, "payload": mustJSON(v),
+			"created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),
+		})
 	})
 }
 
@@ -946,6 +1295,9 @@ func (r *CatalogRepo) PutScheduleJob(v domain.ScheduleJob) error {
 				return err
 			}
 		} else if err != gorm.ErrRecordNotFound {
+			return err
+		}
+		if err := checkNewBindings(tx, v, old); err != nil {
 			return err
 		}
 		if !(old.LastStatus == "running" && v.LastStatus != "running") {

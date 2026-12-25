@@ -69,6 +69,7 @@ type AgentDefinition struct {
 	Version     int    `json:"version"`
 	ProjectID   string `json:"projectId,omitempty"`
 	Shared      bool   `json:"shared,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
 	Description string `json:"description"`
 	// Prompt is the role's single free-form brief: identity, task, order and
 	// limits. The engine wraps it with the role name plus deliverable, gate and

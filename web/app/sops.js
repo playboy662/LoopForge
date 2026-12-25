@@ -81,7 +81,7 @@ function gongfengMarketItem(){
 function projectMCPInstalled(market,pattern){
   const keys=market?[market.id,...(market.aliases||[])].map(key=>String(key||'').toLowerCase()).filter(Boolean):[];
   return (state.data?.mcpServers||[]).some(item=>{
-    if(item.scope!=='project'||item.projectId!==state.projectFilter)return false;
+    if(item.disabled||item.scope!=='project'||item.projectId!==state.projectFilter)return false;
     if(keys.length&&item.marketId&&keys.includes(String(item.marketId).toLowerCase()))return true;
     return pattern.test(`${item.name||''} ${item.url||''} ${item.marketId||''}`);
   });
@@ -107,11 +107,13 @@ function genericRequirementChips(w){
 }
 function sopResourceRequirements(w){
   const project=(state.data?.projects||[]).find(p=>p.id===(w?.projectId||state.projectFilter))||(state.data?.projects||[]).find(p=>p.id===state.projectFilter);
-  const driver=((state.data?.sandboxes||[]).find(sb=>sb.id===w?.sandboxProfileId)||{}).driver||(/docker/i.test(w?.sandboxProfileId||'')?'docker':'');
+  const sandbox=(state.data?.sandboxes||[]).find(sb=>sb.id===w?.sandboxProfileId);
+  const driver=sandbox?.driver||(/docker/i.test(w?.sandboxProfileId||'')?'docker':'');
   const usesRepo=(catalogGeneric(w)||(w?.tags||[]).some(t=>String(t).startsWith('generic-source:')))&&!!project?.defaultRepositoryId;
   const rows=[];
   if(usesRepo)rows.push({key:'run-repo',label:'GitHub 仓库（已绑定）',ok:true,hint:'使用项目已绑定的仓库。访问私有仓库或推送代码时需要在个人配置中配置 GitHub Token；未绑定仓库时可在任务工作区直接运行。'});
   if(w?.autoSelectSandbox)rows.push({key:'run-sandbox',label:'由 Agent 选择沙箱',ok:true,hint:'启动时按项目和任务选择运行沙箱。'});
+  else if(sandbox?.disabled)rows.push({key:'run-sandbox',label:'沙箱已禁用',ok:false,hint:'请启用原沙箱或在流程设置中改选。'});
   else if(driver==='docker')rows.push({key:'run-docker',label:'Docker',ok:state.data?.capabilities?.docker!==false,hint:state.data?.capabilities?.docker===false?'平台连不上 Docker，这个 LOOP 现在跑不了。重新运行 scripts/install.sh 会自动安装并挂载 Docker。':'在隔离的 Docker 沙箱里运行，首次运行会构建镜像，需要几分钟。'});
   return rows;
 }
@@ -169,10 +171,24 @@ function sopStatusBadge(w){
   if(w?.status==='archived')return sopBadge('已归档','neutral','circle');
   return sopBadge('草稿','neutral','edit');
 }
-function sopCardHead(left,hint,right){return `<div class="sop-card-head"><div>${left}<span class="sop-card-hint">${escapeHTML(hint||'')}</span></div>${right}</div>`}
+const workflowStatusPending=new Set();
+function sopEnabledBadge(w){
+  if(!w||w.status==='archived')return '';
+  const disabled=!!w.disabled;
+  return sopBadge(disabled?lfT('已禁用','Disabled'):lfT('已启用','Enabled'),disabled?'neutral':'success',disabled?'close':'check');
+}
+function sopEnabledControl(w){
+  if(!w||w.status==='archived')return '';
+  const badge=sopEnabledBadge(w);
+  if(!canManageWorkflowStatus(w))return badge;
+  const disabled=!!w.disabled;
+  const label=lfT(`${disabled?'启用':'禁用'} LOOP ${w.name||w.id}`,`${disabled?'Enable':'Disable'} LOOP ${w.name||w.id}`);
+  return `${badge}<input type="checkbox" role="switch" class="hui-switch sop-enable-switch" data-sop-toggle="${escapeHTML(w.id)}" ${disabled?'':'checked'} ${workflowStatusPending.has(w.id)?'disabled':''} aria-label="${escapeHTML(label)}">`;
+}
+function sopCardHead(left,hint,right){return `<div class="sop-card-head"><div>${left}<span class="sop-card-hint">${escapeHTML(hint||'')}</span></div>${right?`<div class="sop-card-badges">${right}</div>`:''}</div>`}
 function sopCardTitle(w){return `<div class="sop-card-title"><span class="sop-card-tile">${huiIcon('workflow')}</span><h3 title="${escapeHTML(w.name)}">${escapeHTML(w.name)}</h3></div>`}
 function sopCardPrimary(attr,id,label,icon='',title=''){return `<button type="button" class="sop-card-primary" ${attr}="${escapeHTML(id)}" data-hover-ink-control${title?` title="${escapeHTML(title)}"`:''}>${icon?huiIcon(icon):''}${escapeHTML(label)}</button>`}
-function sopCardMoreButton(w){if(catalogGeneric(w)&&!issueProjectWritable(state.projectFilter))return '';return `<button type="button" class="sop-card-more" data-sop-menu="${escapeHTML(w.id)}" data-hover-ink-control aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">${huiIcon('more-horizontal')}</button>`}
+function sopCardMoreButton(w){if(catalogGeneric(w)&&!issueProjectWritable(state.projectFilter)&&!isPlatformAdmin())return '';if(!catalogGeneric(w)&&!catalogOwned(w.projectId))return '';return `<button type="button" class="sop-card-more" data-sop-menu="${escapeHTML(w.id)}" data-hover-ink-control aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">${huiIcon('more-horizontal')}</button>`}
 function sopRunCounts(runs){
   const counts={active:0,waiting:0,failing:0};
   for(const run of runs){const key=runLiveState(run);if(key==='failedstep')counts.failing++;else if(key)counts[key]++}
@@ -341,7 +357,7 @@ function sopRunCardBody(w,m,counts){
   const health=metricHealth(m,counts.active,counts.waiting,counts.failing);
   const hint=m.totalRuns&&!['active','waiting','failing'].includes(health.key)?lfT(`${percent(m.successRate)} 成功率`,`${percent(m.successRate)} success rate`):health.hint;
   const description=w.description||lfT('暂无流程说明','No workflow description');
-  return `${sopCardHead(sopHealthBadge(health),hint,sopStatusBadge(w))}${sopCardTitle(w)}<p title="${escapeHTML(description)}" data-i18n-data>${escapeHTML(description)}</p>${sopStepPreview(w)}${sopRunRequirementChips(w)}${genericRequirementChips(w)}${sopRunKpis(w,m,counts)}`;
+  return `${sopCardHead(sopHealthBadge(health),hint,`${sopStatusBadge(w)}${sopEnabledControl(w)}`)}${sopCardTitle(w)}<p title="${escapeHTML(description)}" data-i18n-data>${escapeHTML(description)}</p>${sopStepPreview(w)}${sopRunRequirementChips(w)}${genericRequirementChips(w)}${sopRunKpis(w,m,counts)}`;
 }
 function openWorkflowDependencies(id,context={}){openRunModal(id,{...context,dependenciesOnly:true})}
 function sopDesignerLabel(w){return escapeHTML(lfT(`打开流程设计器：${w.name}`,`Open LOOP designer: ${w.name}`))}
@@ -351,7 +367,7 @@ function projectSOPCard(w,m={},counts={active:0,waiting:0,failing:0}){
   const copied=(w.tags||[]).some(tag=>tag.startsWith('generic-source:'));
   const recovery=copied?`<button type="button" class="sop-status-link sop-dependency-link" data-workflow-dependencies="${escapeHTML(w.id)}">${lfT('查看运行依赖','View run dependencies')}</button>`:'';
   const shared=w.shared&&issueProjectWritable(w.projectId)?`<button type="button" class="sop-status-link sop-dependency-link" data-revoke-sop-share="${escapeHTML(w.id)}" data-i18n-data>${lfT('已共享 · 撤回','Shared · Unshare')}</button>`:'';
-  return `<article class="sop-card" data-sop="${escapeHTML(w.id)}" tabindex="0" role="button" data-i18n-skip-attrs="aria-label" aria-label="${sopDesignerLabel(w)}">${sopRunCardBody(w,m,counts)}${recovery}${shared}<div class="sop-card-foot"><span class="sop-card-meta" title="${escapeHTML(meta)}">${escapeHTML(meta)}</span>${sopCardPrimary('data-open-sop',w.id,'打开')}${sopCardMoreButton(w)}</div></article>`;
+  return `<article class="sop-card${w.disabled?' is-disabled':''}" data-sop="${escapeHTML(w.id)}" tabindex="0" role="button" data-i18n-skip-attrs="aria-label" aria-label="${sopDesignerLabel(w)}">${sopRunCardBody(w,m,counts)}${recovery}${shared}<div class="sop-card-foot"><span class="sop-card-meta" title="${escapeHTML(meta)}">${escapeHTML(meta)}</span>${sopCardPrimary('data-open-sop',w.id,'打开')}${sopCardMoreButton(w)}</div></article>`;
 }
 function sharedSOPCard(w,m={},counts={active:0,waiting:0,failing:0}){
   const source=w.sourceProjectName||(state.data.projects||[]).find(p=>p.id===w.projectId)?.name||w.projectId;
@@ -362,7 +378,7 @@ function sharedSOPCard(w,m={},counts={active:0,waiting:0,failing:0}){
   const provenance=[from,sharer,sharedAt].filter(Boolean).join(' · ');
   const updated=formatTimestamp(w.updatedAt);
   const meta=[maintainer,workflowVersionLabel(w),updated&&lfT(`更新于 ${updated}`,`Updated ${updated}`)].filter(Boolean).join(' · ');
-  return `<article class="sop-card" data-sop="${escapeHTML(w.id)}" tabindex="0" role="button" data-i18n-skip-attrs="aria-label" aria-label="${sopDesignerLabel(w)}">${sopRunCardBody(w,m,counts)}<div class="sop-share-provenance" data-i18n-data>${escapeHTML(provenance)}</div><div class="sop-card-foot"><span class="sop-card-meta" title="${escapeHTML(meta)}">${escapeHTML(meta)}</span>${issueProjectWritable(state.projectFilter)?sopCardPrimary('data-clone-workflow',w.id,'复制到本项目','copy'):''}</div></article>`;
+  return `<article class="sop-card${w.disabled?' is-disabled':''}" data-sop="${escapeHTML(w.id)}" tabindex="0" role="button" data-i18n-skip-attrs="aria-label" aria-label="${sopDesignerLabel(w)}">${sopRunCardBody(w,m,counts)}<div class="sop-share-provenance" data-i18n-data>${escapeHTML(provenance)}</div><div class="sop-card-foot"><span class="sop-card-meta" title="${escapeHTML(meta)}">${escapeHTML(meta)}</span>${issueProjectWritable(state.projectFilter)&&!w.disabled?sopCardPrimary('data-clone-workflow',w.id,'复制到本项目','copy'):''}</div></article>`;
 }
 function genericProjectCopy(w){return (state.data?.workflows||[]).find(x=>!catalogGeneric(x)&&x.status!=='archived'&&x.projectId===state.projectFilter&&(x.tags||[]).includes(`generic-source:${w.id}`))}
 function genericVersionComparison(w,copy=genericProjectCopy(w)){
@@ -381,10 +397,10 @@ function genericSOPCard(w,m={},counts={active:0,waiting:0,failing:0}){
   const writable=issueProjectWritable(state.projectFilter);
   const primary=copy
     ?sopCardPrimary('data-open-sop',copy.id,'查看项目副本','eye')
-    :writable
+    :writable&&!w.disabled
       ?sopCardPrimary('data-adopt-generic',w.id,'复制到本项目','copy','复制后归本项目所有、可自由修改，不再跟随平台更新')
       :sopCardPrimary('data-view-generic',w.id,lfT('查看模板','View template'),'eye');
-  const label=writable
+  const label=writable&&!w.disabled
     ?lfT(`使用通用模板：${w.name}`,`Use built-in template: ${w.name}`)
     :lfT(`查看通用模板：${w.name}`,`View built-in template: ${w.name}`);
   const tags=(w.tags||[]).filter(t=>!t.startsWith('generic-source:')).join(' · ')||'通用模板';
@@ -393,7 +409,7 @@ function genericSOPCard(w,m={},counts={active:0,waiting:0,failing:0}){
   const description=w.description||lfT('平台提供的通用流程模板','Built-in workflow template');
   const purpose=description.trim().match(/^[^。！？\n]+[。！？]|^[^\n]+?[.!?](?=\s|$)/u)?.[0]||description;
   const kpis=m.totalRuns||counts.active||counts.waiting||counts.failing?sopRunKpis(w,m,counts):`<div class="sop-kpis"><span><b>${nodes.length}</b>节点</span><span><b>${agentCount}</b>角色节点</span><span><b>${gates}</b>人工门禁</span><span><b>v${w.version||1}</b>版本</span></div>`;
-  return `<article class="sop-card generic" data-generic-id="${escapeHTML(w.id)}" tabindex="0" role="button" aria-label="${escapeHTML(label)}">${sopCardHead(sopStatusBadge(w),versions,'')}${sopCardTitle(w)}<p title="${escapeHTML(description)}" data-i18n-data>${escapeHTML(purpose)}</p>${sopStepPreview(w)}${sopRunRequirementChips(w)}${genericRequirementChips(w)}${kpis}<div class="sop-card-foot"><span class="sop-card-meta" title="${escapeHTML(`${maintainer} · ${tags}`)}"><span class="sop-card-tag">${escapeHTML(maintainer)}</span>${escapeHTML(tags)}</span>${primary}${sopCardMoreButton(w)}</div></article>`;
+  return `<article class="sop-card generic${w.disabled?' is-disabled':''}" data-generic-id="${escapeHTML(w.id)}" tabindex="0" role="button" aria-label="${escapeHTML(label)}">${sopCardHead(sopStatusBadge(w),versions,sopEnabledControl(w))}${sopCardTitle(w)}<p title="${escapeHTML(description)}" data-i18n-data>${escapeHTML(purpose)}</p>${sopStepPreview(w)}${sopRunRequirementChips(w)}${genericRequirementChips(w)}${kpis}<div class="sop-card-foot"><span class="sop-card-meta" title="${escapeHTML(`${maintainer} · ${tags}`)}"><span class="sop-card-tag">${escapeHTML(maintainer)}</span>${escapeHTML(tags)}</span>${primary}${sopCardMoreButton(w)}</div></article>`;
 }
 function sopCatalogCard(w,metrics,live){
   const m=metrics.get(w.id)||{},counts=sopRunCounts(live.filter(r=>r.workflowId===w.id));
@@ -402,6 +418,7 @@ function sopCatalogCard(w,metrics,live){
 }
 // --- 流程模板卡片 · ⋯ 菜单 -----------------------------------------------------
 const SOP_MENU_ACTIONS={
+  toggleEnabled:{hook:'data-toggle-workflow-enabled',run:id=>toggleWorkflowEnabled(id)},
   share:{hook:'data-share-workflow',run:id=>toggleShare('workflow',id)},
   archive:{hook:'data-archive-workflow',run:id=>changeWorkflowArchive(id,true)},
   restore:{hook:'data-restore-workflow',run:id=>changeWorkflowArchive(id,false)},
@@ -410,20 +427,75 @@ const SOP_MENU_ACTIONS={
   run:{hook:'data-run-generic',run:id=>openRunModal(id)},
   edit:{hook:'data-edit-generic',run:id=>openGenericTemplateEditor(id)}
 };
+function workflowDeleteReason(w){
+  if(catalogGeneric(w)||!catalogOwned(w.projectId)||!issueProjectWritable(w.projectId)||w.id==='scheduled-baseline-align')return '此流程不可删除';
+  if(!w.disabled)return w.status==='archived'
+    ?lfT('请先恢复为草稿，再停用后删除。','Restore as draft, then disable before deleting.')
+    :lfT('请先停用','Disable first');
+  if(w.shared)return w.status==='archived'?'请先恢复为草稿并取消共享。':'请先取消共享。';
+  return '';
+}
 function sopCardMenuItems(w){
   if(!w)return [];
   if(catalogGeneric(w)){
-    if(!issueProjectWritable(state.projectFilter))return [];
-    return [{action:'run',label:'直接运行',icon:'play'},...(isPlatformAdmin()?[{action:'edit',label:'编辑模板',icon:'edit'}]:[])];
+    const actions=[];
+    if(issueProjectWritable(state.projectFilter)&&!w.disabled)actions.push({action:'run',label:'直接运行',icon:'play'});
+    if(canManageWorkflowStatus(w))actions.push({action:'toggleEnabled',label:w.disabled?lfT('启用','Enable'):lfT('禁用','Disable'),icon:w.disabled?'check':'close'});
+    if(isPlatformAdmin())actions.push({action:'edit',label:'编辑模板',icon:'edit'});
+    return actions;
   }
   if(!catalogOwned(w.projectId))return [];
   const actions=[{action:'dependencies',label:lfT('查看运行依赖','View run dependencies'),icon:'check'}];
   if(!issueProjectWritable(w.projectId))return actions;
   if(w.status==='archived')actions.push({action:'restore',label:lfT('恢复为草稿','Restore as draft'),icon:'refresh'});
-  else actions.push(
-    {action:'share',label:w.shared?'取消共享':'共享给其他项目',icon:w.shared?'close':'arrow-up'},
-    {action:'archive',label:lfT('归档','Archive'),icon:'layers'});
-  return [...actions,'-',{action:'delete',label:'删除',icon:'trash',danger:true}];
+  else{
+    if(canManageWorkflowStatus(w))actions.push({action:'toggleEnabled',label:w.disabled?lfT('启用','Enable'):lfT('禁用','Disable'),icon:w.disabled?'check':'close'});
+    actions.push(
+      {action:'share',label:w.shared?'取消共享':'共享给其他项目',icon:w.shared?'close':'arrow-up'},
+      {action:'archive',label:lfT('归档','Archive'),icon:'layers'});
+  }
+  return [...actions,'-',{action:'delete',label:'删除',icon:'trash',danger:true,reason:workflowDeleteReason(w)}];
+}
+async function toggleWorkflowEnabled(id,nextEnabled,control){
+  if(!id||workflowStatusPending.has(id))return;
+  const current=(state.data?.workflows||[]).find(x=>x.id===id)||(state.workflow?.id===id?state.workflow:null);
+  if(!current)return;
+  if(!canManageWorkflowStatus(current)){
+    if(control?.isConnected)control.checked=!current.disabled;
+    toast(lfT('无权限修改该流程状态','You do not have permission to change this LOOP’s status'),'err');
+    return;
+  }
+  const enabled=typeof nextEnabled==='boolean'?nextEnabled:!!current.disabled;
+  workflowStatusPending.add(id);
+  if(control?.isConnected)control.disabled=true;
+  try{
+    const saved=await api(`/api/workflows/${encodeURIComponent(id)}/enabled`,{method:'POST',body:JSON.stringify({enabled})});
+    const list=state.data.workflows||(state.data.workflows=[]);
+    const i=list.findIndex(x=>x.id===saved.id);
+    if(i>=0)list[i]=saved;else list.unshift(saved);
+    if(state.workflow?.id===saved.id){
+      if(state.workflowDirty){
+        state.workflow.disabled=!!saved.disabled;
+        if(state.workflowSaved)state.workflowSaved.disabled=!!saved.disabled;
+      }else{
+        state.workflow=clone(saved);
+        state.workflowSaved=clone(saved);
+      }
+      if(typeof renderWorkflowMeta==='function')renderWorkflowMeta();
+      if(typeof renderCanvas==='function')renderCanvas();
+      if(typeof renderProperties==='function')renderProperties();
+    }
+    renderSOPCatalog();
+    toast(saved.disabled?lfT('LOOP 已禁用','LOOP disabled'):lfT('LOOP 已启用','LOOP enabled'),'ok');
+  }catch(error){
+    if(control?.isConnected){control.disabled=false;control.checked=!enabled}
+    else renderSOPCatalog();
+    toast(catalogStatusError(error,enabled,lfT('流程状态切换失败','Could not update LOOP status')),'err');
+  }finally{
+    workflowStatusPending.delete(id);
+    const live=document.querySelector(`#sopCatalog [data-sop-toggle="${CSS.escape(id)}"]`);
+    if(live)live.disabled=false;
+  }
 }
 async function changeWorkflowArchive(id,archive){
   if(state.workflow?.id===id&&state.workflowDirty)return toast(lfT('请先保存或放弃画布修改','Save or discard your canvas changes first'));
@@ -445,9 +517,9 @@ async function changeWorkflowArchive(id,archive){
   }catch(error){toast(error.message)}
 }
 function sopCardMenuHTML(w){
-  return sopCardMenuItems(w).map(item=>item==='-'?'<span class="sop-popover-sep" role="separator"></span>':`<button type="button" role="menuitem" tabindex="-1" class="issue-popover-item${item.danger?' danger':''}" data-sop-action="${item.action}" ${SOP_MENU_ACTIONS[item.action].hook}="${escapeHTML(w.id)}">${huiIcon(item.icon,'popover-icon')}${escapeHTML(item.label)}</button>`).join('');
+  return sopCardMenuItems(w).map(item=>item==='-'?'<span class="sop-popover-sep" role="separator"></span>':`<button type="button" role="menuitem" tabindex="-1" class="issue-popover-item${item.danger?' danger':''}" data-sop-action="${item.action}" ${SOP_MENU_ACTIONS[item.action].hook}="${escapeHTML(w.id)}"${item.reason?` disabled title="${escapeHTML(item.reason)}" aria-description="${escapeHTML(item.reason)}"`:''}>${huiIcon(item.icon,'popover-icon')}${escapeHTML(item.label)}</button>`).join('');
 }
-let sopMenuPopover=null,sopMenuTrigger=null;
+let sopMenuPopover=null,sopMenuTrigger=null,sopMenuAnchorTop=0;
 function ensureSOPMenuPopover(){
   if(sopMenuPopover)return sopMenuPopover;
   const menu=document.createElement('div');
@@ -458,14 +530,14 @@ function ensureSOPMenuPopover(){
   menu.hidden=true;
   document.body.appendChild(menu);
   menu.addEventListener('click',e=>{
-    const item=e.target.closest('[data-sop-action]');if(!item)return;
+    const item=e.target.closest('[data-sop-action]');if(!item||item.disabled)return;
     e.stopPropagation();
     const action=SOP_MENU_ACTIONS[item.dataset.sopAction],id=item.getAttribute(action?.hook||'');
     hideSOPCardMenu(true);
     if(action&&id)action.run(id);
   });
   menu.addEventListener('keydown',e=>{
-    const items=[...menu.querySelectorAll('[role="menuitem"]')],i=items.indexOf(document.activeElement);
+    const items=[...menu.querySelectorAll('[role="menuitem"]:not(:disabled)')],i=items.indexOf(document.activeElement);
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){
       e.preventDefault();
       const n=items.length,down=e.key==='ArrowDown';if(!n)return;
@@ -480,7 +552,10 @@ function ensureSOPMenuPopover(){
   });
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden)hideSOPCardMenu(true)});
   window.addEventListener('resize',()=>hideSOPCardMenu(),{passive:true});
-  window.addEventListener('scroll',e=>{if(!menu.contains(e.target))hideSOPCardMenu()},{passive:true,capture:true});
+  window.addEventListener('scroll',e=>{
+    // A queued scroll from revealing the trigger may arrive after the click.
+    if(!menu.hidden&&!menu.contains(e.target)&&sopMenuTrigger?.getBoundingClientRect().top!==sopMenuAnchorTop)hideSOPCardMenu();
+  },{passive:true,capture:true});
   sopMenuPopover=menu;
   return menu;
 }
@@ -496,11 +571,12 @@ function hideSOPCardMenu(restoreFocus=false){
 function positionSOPCardMenu(){
   const menu=sopMenuPopover,trigger=sopMenuTrigger;if(!menu||!trigger)return;
   const r=trigger.getBoundingClientRect(),w=menu.offsetWidth||188,h=menu.offsetHeight||88;
+  sopMenuAnchorTop=r.top;
   const left=Math.max(8,Math.min(r.right-w,window.innerWidth-w-8));
   let top=r.bottom+6;
   if(top+h>window.innerHeight-8)top=Math.max(8,r.top-h-6);
   menu.style.left=`${Math.round(left)}px`;
-  menu.style.top=`${Math.round(top)}px`;
+  menu.style.top=`${Math.max(8,Math.min(Math.round(top),window.innerHeight-h-8))}px`;
 }
 function showSOPCardMenu(trigger){
   const menu=ensureSOPMenuPopover();
@@ -614,7 +690,7 @@ function sopCatalogFocus(root){
   const el=document.activeElement;
   if(!el||!root.contains(el))return null;
   const card=el.closest('.sop-card');if(!card)return null;
-  const part=el===card?'':['[data-sop-menu]','[data-sop-waiting]','[data-sop-failing]','[data-workflow-dependencies]','.sop-card-primary'].find(selector=>el.matches(selector));
+  const part=el===card?'':['[data-sop-toggle]','[data-sop-menu]','[data-sop-waiting]','[data-sop-failing]','[data-workflow-dependencies]','.sop-card-primary'].find(selector=>el.matches(selector));
   return {sop:card.dataset.sop||'',generic:card.dataset.genericId||'',part};
 }
 function restoreSOPCatalogFocus(root,focus){
@@ -650,6 +726,7 @@ function bindSOPCatalogEvents(root){
   root.addEventListener('click',e=>{
     const card=e.target.closest('.sop-card');
     if(!card||card.classList.contains('is-leaving'))return;
+    if(e.target.closest('[data-sop-toggle]')){e.stopPropagation();return}
     const btn=e.target.closest('button');
     if(btn){
       e.stopPropagation();
@@ -666,6 +743,12 @@ function bindSOPCatalogEvents(root){
     }
     hideSOPCardMenu();
     activateSOPCard(card);
+  });
+  root.addEventListener('change',e=>{
+    const toggle=e.target.closest('[data-sop-toggle]');
+    if(!toggle)return;
+    e.stopPropagation();
+    toggleWorkflowEnabled(toggle.dataset.sopToggle,toggle.checked,toggle);
   });
   root.addEventListener('keydown',e=>{
     if((e.key!=='Enter'&&e.key!==' ')||!e.target.matches?.('.sop-card:not(.is-leaving)'))return;
@@ -684,14 +767,14 @@ async function openGenericTemplateModal(id){
   const w=(state.data?.workflows||[]).find(x=>x.id===id&&catalogGeneric(x));
   if(!w)return toast('通用模板不存在或已下架');
   state.genericTemplateId=id;
-  const writable=issueProjectWritable(state.projectFilter);
+  const writable=issueProjectWritable(state.projectFilter)&&!w.disabled;
   $('#confirmGenericTemplate').hidden=!writable;
   $('#runGenericTemplateDirect').hidden=!writable;
   $('#genericTemplateActionHint').hidden=!writable;
   $('#genericTemplateTitle').textContent=writable
     ?lfT(`使用「${w.name}」`,`Use "${w.name}"`)
     :lfT(`查看「${w.name}」`,`View "${w.name}"`);
-  $('#genericTemplateIntro').textContent=w.description||lfT('平台提供的通用流程模板。','Built-in workflow template.');
+  $('#genericTemplateIntro').textContent=(w.disabled?lfT('该通用模板已禁用，启用后可复制或直接运行。','This built-in template is disabled. Enable it to copy or run.')+' ':'')+(w.description||lfT('平台提供的通用流程模板。','Built-in workflow template.'));
   const nodes=w.nodes||[],agentCount=nodes.filter(n=>n.type==='agent').length,gates=nodes.filter(n=>n.type==='approval').length;
   $('#genericTemplateStructure').innerHTML=`<span>${escapeHTML(genericVersionComparison(w))}</span><span>${nodes.length} 个节点</span><span>${agentCount} 个角色节点</span><span>${gates} 个人工门禁</span>${nodes.some(n=>n.id==='mr')?'<span class="highlight">含「发起 MR」节点</span>':''}`;
   $('#genericTemplateModal').classList.add('open');
@@ -768,13 +851,16 @@ function renderSOPCatalog(){
     return metricHealth(metrics.get(w.id),counts.active,counts.waiting,counts.failing).key===filter;
   });
   workflows.sort((a,b)=>{const x=metrics.get(a.id)||{},y=metrics.get(b.id)||{};if(sort==='runs')return (y.totalRuns||0)-(x.totalRuns||0);if(sort==='closure')return (y.closureRate||0)-(x.closureRate||0);if(sort==='failures')return (y.failedRuns||0)-(x.failedRuns||0);return new Date(y.lastRunAt||0)-new Date(x.lastRunAt||0)});
-  $('#sopStats').innerHTML=`<span class="issue-stat">${workflows.length} LOOPs</span><span class="issue-stat">${workflows.filter(w=>w.status==='published').length} 已发布</span><span class="issue-stat">${new Set(workflows.map(w=>w.owner).filter(Boolean)).size} 负责人</span>`;
+  const disabledLoops=workflows.filter(w=>w.status!=='archived'&&w.disabled).length;
+  const enabledStat=state.sopScope==='archived'?'':`<span class="issue-stat">${workflows.filter(w=>w.status!=='archived'&&!w.disabled).length} ${lfT('已启用','enabled')}</span>${disabledLoops?`<span class="issue-stat">${disabledLoops} ${lfT('已禁用','disabled')}</span>`:''}`;
+  $('#sopStats').innerHTML=`<span class="issue-stat">${workflows.length} LOOPs</span><span class="issue-stat">${workflows.filter(w=>w.status==='published').length} 已发布</span>${enabledStat}<span class="issue-stat">${new Set(workflows.map(w=>w.owner).filter(Boolean)).size} 负责人</span>`;
   const defaultHost=$('#sopProjectDefault');
   const project=(state.data?.projects||[]).find(p=>p.id===state.projectFilter);
   const projectDefault=(state.data?.workflows||[]).find(w=>w.id===project?.workflowId);
   if(defaultHost){
     defaultHost.hidden=!projectDefault;
-    defaultHost.textContent=projectDefault?lfT(`项目默认 LOOP · ${projectDefault.name}`,`Project default LOOP · ${projectDefault.name}`):'';
+    const defaultSuffix=projectDefault?.disabled?lfT('（已禁用，请启用或更换项目默认流程）',' (disabled — enable or change the project default LOOP)'):'';
+    defaultHost.textContent=projectDefault?lfT(`项目默认 LOOP · ${projectDefault.name}${defaultSuffix}`,`Project default LOOP · ${projectDefault.name}${defaultSuffix}`):'';
     defaultHost.onclick=()=>catalogGeneric(projectDefault)?openGenericTemplateModal(projectDefault.id):openSOPDesigner(projectDefault.id);
   }
   const empty=sopCatalogEmptyMessage(state.sopScope, writable, !!projectDefault);
@@ -788,5 +874,5 @@ function renderSOPCatalog(){
   restoreSOPCatalogFocus(sopCatalog,focus);
   syncSOPCardMenu(sopCatalog);
 }
-async function refreshWorkflowMetrics(){try{const opt={silent:true};const [metrics,runs,workflows]=await Promise.all([api('/api/workflow-metrics'+projectQuery(),opt),api('/api/runs',opt),api('/api/workflows',opt).catch(()=>null)]);state.data.workflowMetrics=metrics;if(Array.isArray(workflows)){state.data.workflows=workflows;if(state.workflow?.id&&!state.workflowDirty){const fresh=workflows.find(w=>w.id===state.workflow.id);if(fresh&&(fresh.revision||0)>(state.workflow.revision||0)){state.workflow=clone(fresh);state.workflowSaved=clone(fresh)}}}state.data.runs=runs;updateApprovalBadge();renderSOPCatalog()}catch(e){toast(e.message)}}
+async function refreshWorkflowMetrics(){try{const opt={silent:true};const [metrics,runs,workflows]=await Promise.all([api('/api/workflow-metrics'+projectQuery(),opt),api('/api/runs',opt),api('/api/workflows',opt).catch(()=>null)]);state.data.workflowMetrics=metrics;if(Array.isArray(workflows)){state.data.workflows=workflows;if(state.workflow?.id&&!state.workflowDirty){const fresh=workflows.find(w=>w.id===state.workflow.id);if(fresh&&((fresh.revision||0)>(state.workflow.revision||0)||Boolean(fresh.disabled)!==Boolean(state.workflow.disabled))){state.workflow=clone(fresh);state.workflowSaved=clone(fresh)}}}state.data.runs=runs;updateApprovalBadge();renderSOPCatalog()}catch(e){toast(e.message)}}
 

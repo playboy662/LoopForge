@@ -249,6 +249,16 @@ function scheduleReferenceIdentities(refs){
 function scheduleMissingReferences(job){
   return (Array.isArray(job?.references)?job.references:[]).filter(ref=>ref&&ref.missing);
 }
+function scheduleDisabledReferences(job){
+  return (Array.isArray(job?.references)?job.references:[]).filter(ref=>{
+    if(!ref||ref.missing)return false;
+    if(ref.disabled)return true;
+    if(ref.type==='skill')return !!state.data?.skills?.find(s=>s.id===ref.id)?.disabled;
+    if(ref.type==='agent')return !!(state.data?.agents||[]).find(a=>a.id===ref.id)?.disabled;
+    if(ref.type==='sop')return !!(state.data?.workflows||[]).find(w=>w.id===ref.id)?.disabled;
+    return false;
+  });
+}
 function scheduleReferenceTypeLabel(type){
   const map={agent:lfT('角色','Role'),skill:lfT('技能','Skill'),sop:'LOOP',issue:lfT('需求','Requirement'),run:lfT('运行','Run'),repository:lfT('仓库','Repository')};
   return map[type]||type||lfT('资产','Asset');
@@ -259,27 +269,46 @@ function scheduleReferenceDisplayName(ref){
   return name&&name!==id?`${label}「${name}」(${id})`:`${label} ${id||name}`;
 }
 function scheduleMissingReferencesBadgeHTML(job){
-  const missing=scheduleMissingReferences(job);
-  if(!missing.length)return '';
-  const detail=missing.map(scheduleReferenceDisplayName).join(lfT('、',', '));
-  const title=lfT(`引用资产已删除或不可用：${detail}`,`Missing or unavailable references: ${detail}`);
-  const text=lfT(`引用失效 (${missing.length})`,`Missing refs (${missing.length})`);
-  return `<span class="hui-badge schedule-ref-warning-badge" data-tone="warn" data-size="sm" data-i18n-data title="${escapeHTML(title)}">${escapeHTML(text)}</span>`;
+  const missing=scheduleMissingReferences(job),disabled=scheduleDisabledReferences(job);
+  let html='';
+  if(missing.length){
+    const detail=missing.map(scheduleReferenceDisplayName).join(lfT('、',', '));
+    const title=lfT(`引用资产已删除或不可用：${detail}`,`Missing or unavailable references: ${detail}`);
+    const text=lfT(`引用失效 (${missing.length})`,`Missing refs (${missing.length})`);
+    html+=`<span class="hui-badge schedule-ref-warning-badge" data-tone="warn" data-size="sm" data-i18n-data title="${escapeHTML(title)}">${escapeHTML(text)}</span>`;
+  }
+  if(disabled.length){
+    const detail=disabled.map(scheduleReferenceDisplayName).join(lfT('、',', '));
+    const title=lfT(`引用资产已禁用：${detail}`,`Disabled references: ${detail}`);
+    const text=lfT(`引用已禁用 (${disabled.length})`,`Disabled refs (${disabled.length})`);
+    html+=`<span class="hui-badge schedule-ref-warning-badge" data-tone="warn" data-size="sm" data-i18n-data title="${escapeHTML(title)}">${escapeHTML(text)}</span>`;
+  }
+  return html;
 }
 function renderScheduleReferenceWarning(){
   const host=$('#scheduleReferenceWarning'),f=$('#scheduleJobForm');
   if(!host||!f)return;
   if(f.elements.jobKind.value!=='assistant'){host.hidden=true;host.replaceChildren();return}
   const missing=scheduleMissingReferences({references:scheduleAssistantReferences});
-  if(!missing.length){host.hidden=true;host.replaceChildren();return}
+  const disabled=scheduleDisabledReferences({references:scheduleAssistantReferences});
+  if(!missing.length&&!disabled.length){host.hidden=true;host.replaceChildren();return}
   const isShared=!!f.elements.sharedTaskId.value;
+  if(!missing.length&&disabled.length){
+    const items=disabled.map(scheduleReferenceDisplayName).join(lfT('、',', '));
+    const title=lfT('部分引用资产已禁用','Some referenced assets are disabled');
+    const desc=lfT(`以下引用资产当前已禁用：${items}。执行前请先启用对应资产，或移除已禁用的引用。`,`The following referenced assets are currently disabled: ${items}. Enable them or remove the disabled references before running.`);
+    host.hidden=false;
+    host.innerHTML=`<div><b>${escapeHTML(title)}</b><span data-i18n-data>${escapeHTML(desc)}</span></div>`;
+    return;
+  }
   const items=missing.map(scheduleReferenceDisplayName).join(lfT('、',', '));
   const title=isShared
     ?lfT('订阅版本的共享引用已失效','Shared references in this subscription are unavailable')
     :lfT('部分引用资产已失效','Some referenced assets are unavailable');
-  const desc=isShared
+  const disabledExtra=disabled.length?lfT(` 另有已禁用引用：${disabled.map(scheduleReferenceDisplayName).join('、')}。`,` Also disabled: ${disabled.map(scheduleReferenceDisplayName).join(', ')}.`):'';
+  const desc=(isShared
     ?lfT(`以下共享资产已被删除或取消共享：${items}。请由来源项目恢复共享或发布新版本后再执行。`,`The following shared assets were deleted or unshared: ${items}. Ask the source project to restore sharing or publish a new version.`)
-    :lfT(`以下引用资产已删除或不可用：${items}。其余有效引用不受影响；保存前请移除或重新选择失效引用。`,`The following referenced assets are missing or unavailable: ${items}. Other valid references remain intact; remove or replace invalid references before saving.`);
+    :lfT(`以下引用资产已删除或不可用：${items}。其余有效引用不受影响；保存前请移除或重新选择失效引用。`,`The following referenced assets are missing or unavailable: ${items}. Other valid references remain intact; remove or replace invalid references before saving.`))+disabledExtra;
   const action=isShared?'':`<button type="button" class="button ghost small" data-remove-missing-schedule-refs>${lfT('移除已失效引用','Remove invalid references')}</button>`;
   host.hidden=false;
   host.innerHTML=`<div><b>${escapeHTML(title)}</b><span data-i18n-data>${escapeHTML(desc)}</span></div>${action}`;
@@ -628,9 +657,13 @@ function fillScheduleJobForm(job={}){
   const selected=new Set(scheduleIssueStatusValues(job.id?job:{}));
   f.querySelectorAll('[name="issueStatus"]').forEach(cb=>{cb.checked=selected.has(cb.value)});
   const sops=runnableWorkflowOptions();
-  const preferred=job.workflowId||defaultSOPForIssue({source:'tapd',projectId:state.projectFilter})||'';
-  const chosen=sops.some(w=>w.id===preferred)?preferred:(sops[0]&&sops[0].id)||'';
-  f.elements.workflowId.innerHTML=(sops.length?'':`<option value="">请选择默认 LOOP</option>`)+sops.map(w=>`<option value="${escapeHTML(w.id)}"${w.id===chosen?' selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('');
+  const savedBound=job.id?String(job.workflowId||'').trim():'';
+  const savedWf=savedBound?(state.data.workflows||[]).find(w=>w.id===savedBound):null;
+  const keepSavedStale=Boolean(savedBound&&!sops.some(w=>w.id===savedBound));
+  const preferred=savedBound||defaultSOPForIssue({source:'tapd',projectId:state.projectFilter})||'';
+  const chosen=keepSavedStale?savedBound:(sops.some(w=>w.id===preferred)?preferred:(sops[0]&&sops[0].id)||'');
+  const staleOption=keepSavedStale?`<option value="${escapeHTML(savedBound)}" selected data-i18n-skip>${escapeHTML(savedWf?workflowDisplayName(savedWf):savedBound)}${savedWf?.disabled?lfT('（已禁用，请启用或改选）',' (disabled — enable or choose another)'):lfT('（不可用，请改选）',' (unavailable — choose another)')}</option>`:'';
+  f.elements.workflowId.innerHTML=((sops.length||staleOption)?'':`<option value="">请选择默认 LOOP</option>`)+staleOption+sops.map(w=>`<option value="${escapeHTML(w.id)}"${w.id===chosen?' selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('');
   f.elements.workflowId.value=chosen;
   syncScheduleJobTiming();
   syncScheduleJobKind();
@@ -891,7 +924,9 @@ function renderScheduleJobList(list,jobs,kind,canRun){
   const reopenId=openMenu?.dataset.menuFor||'',reopenFocus=!!openMenu?.contains(focused);
   if(kind==='dispatch'){
     const job=jobs[0];
-    list.innerHTML=job?`<div class="schedule-config-runtime"><div><b>${job.enabled?'已启用':'未启用'} · ${escapeHTML(scheduleJobTimingLabel(job))}</b><span>${escapeHTML(scheduleSourceLabel(job))} · ${scheduleIssueStatusValues(job).map(issueStatusLabel).join('、')}</span><small>${knownTime(job.lastRunAt)?`最近：${knownTime(job.lastRunAt).toLocaleString()} · 候选 ${job.lastPulled||0}，启动 ${job.lastDispatched||0}`:'尚未运行'}${scheduleJobStatusText(job)?` · ${scheduleJobStatusHTML(job)}`:''}${scheduleNextRunSuffix(job)}</small></div>${scheduleJobTraceActionsHTML(job)}<button type="button" class="button ghost small" data-run-schedule="${escapeHTML(job.id)}" ${scheduleJobRunning(job)||!canRun?'disabled':''}>${scheduleJobRunning(job)?'运行中…':'立即运行'}</button></div>${scheduleBlockerHTML(job)}`:'';
+    const boundDispatchWf=job&&!job.useIssueWorkflow&&job.workflowId?(state.data.workflows||[]).find(w=>w.id===job.workflowId):null;
+    const disabledDispatchWarn=boundDispatchWf?.disabled?`<p class="prop-hint" role="alert" style="color:var(--hui-warn);margin:6px 0 0">${escapeHTML(lfT(`触发配置引用的 LOOP「${boundDispatchWf.name}」已禁用，请先启用该流程或修改触发配置。`,`The LOOP “${boundDispatchWf.name}” referenced by this trigger is disabled. Enable it or update the trigger settings.`))}</p>`:'';
+    list.innerHTML=job?`<div class="schedule-config-runtime"><div><b>${job.enabled?'已启用':'未启用'} · ${escapeHTML(scheduleJobTimingLabel(job))}</b><span>${escapeHTML(scheduleSourceLabel(job))} · ${scheduleIssueStatusValues(job).map(issueStatusLabel).join('、')}</span><small>${knownTime(job.lastRunAt)?`最近：${knownTime(job.lastRunAt).toLocaleString()} · 候选 ${job.lastPulled||0}，启动 ${job.lastDispatched||0}`:'尚未运行'}${scheduleJobStatusText(job)?` · ${scheduleJobStatusHTML(job)}`:''}${scheduleNextRunSuffix(job)}</small>${disabledDispatchWarn}</div>${scheduleJobTraceActionsHTML(job)}<button type="button" class="button ghost small" data-run-schedule="${escapeHTML(job.id)}" ${scheduleJobRunning(job)||!canRun?'disabled':''}>${scheduleJobRunning(job)?'运行中…':'立即运行'}</button></div>${scheduleBlockerHTML(job)}`:'';
   }else{
   const rowHTML=j=>{
     const assistant=!!j.skipDispatch;

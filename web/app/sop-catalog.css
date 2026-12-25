@@ -67,6 +67,8 @@ html[data-theme="dark"] #sopsView {
   font-size: 12px;
 }
 #sopsView .sop-card-head > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#sopsView .sop-card-head > .sop-card-badges { flex: none; gap: 6px; }
+#sopsView .sop-card.is-disabled h3 { color: var(--hui-muted); }
 #sopsView .sop-card-hint { min-width: 0; overflow: hidden; color: var(--hui-tertiary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 #sopsView .generic .sop-card-hint { white-space: normal; }
 #sopsView .sop-step-preview {

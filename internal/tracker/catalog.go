@@ -139,7 +139,7 @@ func trackerDisplayName(kind string) string {
 func findCatalogHTTP(servers []domain.MCPServerDefinition, exactIDs, needles []string) (domain.MCPServerDefinition, bool) {
 	byID := map[string]domain.MCPServerDefinition{}
 	for _, srv := range servers {
-		if !strings.EqualFold(strings.TrimSpace(srv.Transport), "http") {
+		if srv.Disabled || !strings.EqualFold(strings.TrimSpace(srv.Transport), "http") {
 			continue
 		}
 		byID[srv.ID] = srv
@@ -151,7 +151,7 @@ func findCatalogHTTP(servers []domain.MCPServerDefinition, exactIDs, needles []s
 	}
 	var matches []domain.MCPServerDefinition
 	for _, srv := range servers {
-		if !strings.EqualFold(strings.TrimSpace(srv.Transport), "http") {
+		if srv.Disabled || !strings.EqualFold(strings.TrimSpace(srv.Transport), "http") {
 			continue
 		}
 		key := strings.ToLower(srv.ID + " " + srv.Name + " " + srv.URL)

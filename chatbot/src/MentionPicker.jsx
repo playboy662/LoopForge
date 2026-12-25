@@ -147,7 +147,7 @@ export default forwardRef(function MentionPicker(
       );
       if (version !== request.current || !openRef.current) return;
       const items = (data.items || data).filter((item) =>
-        referenceTypes.some((reference) => reference.type === item.type),
+        !item.disabled && referenceTypes.some((reference) => reference.type === item.type),
       );
       setRows((old) => offset ? [...old, ...items] : items);
       setNext(data.nextOffset || 0);

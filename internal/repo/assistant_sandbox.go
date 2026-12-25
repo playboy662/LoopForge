@@ -73,7 +73,11 @@ func (r *AssistantRepo) updateAssistantWorkspaceSettings(userID int64, id string
 		if err == nil && generation.Status == "running" {
 			return fmt.Errorf("生成期间不能切换运行环境")
 		}
+		before := s
 		if err := update(&s); err != nil {
+			return err
+		}
+		if err := checkNewBindings(tx, s, before); err != nil {
 			return err
 		}
 		return tx.Model(&assistantSessionRow{}).Where("id = ? AND user_id = ?", row.ID, userID).Update("payload", encodeAssistantSession(s)).Error

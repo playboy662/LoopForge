@@ -61,11 +61,14 @@ func TestWorkflowDeleteWarningsGenericTemplateAndOtherWorkflowsIgnored(t *testin
 		}
 	}
 
+	if _, err := st.SetWorkflowDisabled("other", true); err != nil {
+		t.Fatal(err)
+	}
 	otherWarnings := h.workflowDeleteWarnings("other")
-	if len(otherWarnings) != 2 || strings.Contains(strings.Join(otherWarnings, "|"), "通用模板") {
+	if len(otherWarnings) != 1 || strings.Contains(strings.Join(otherWarnings, "|"), "通用模板") {
 		t.Fatalf("other workflow warnings = %#v", otherWarnings)
 	}
-	if !strings.Contains(otherWarnings[0], "还有 1 个进行中的运行") || !strings.Contains(otherWarnings[1], "1 个未关闭的 Issue 绑定（i-other）") {
+	if !strings.Contains(otherWarnings[0], "还有 1 个进行中的运行") {
 		t.Fatalf("other workflow warnings = %#v", otherWarnings)
 	}
 }

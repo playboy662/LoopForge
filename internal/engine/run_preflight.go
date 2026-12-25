@@ -102,6 +102,89 @@ func (e *Engine) PreflightSOPRun(ctx context.Context, workflowID string, reposit
 	return e.PreflightSOPDefinition(ctx, wf, repositories, ec)
 }
 
+// ValidateWorkflowEnabled rejects starting new runs when the target LOOP or any
+// role or nested child LOOP it references is disabled. In-flight runs continue
+// from their frozen WorkflowSnapshot and do not call this check on node steps.
+func ValidateWorkflowEnabled(st *repo.Store, wf domain.WorkflowDefinition, lang locale.Language) error {
+	return ValidateWorkflowEnabledForProject(st, wf, wf.ProjectID, lang)
+}
+
+// ValidateWorkflowEnabledForProject resolves shared and template dependencies
+// in the consuming project, just as the runtime resolver does.
+func ValidateWorkflowEnabledForProject(st *repo.Store, wf domain.WorkflowDefinition, projectID string, lang locale.Language) error {
+	if wf.ID == domain.BaselineAlignWorkflowID {
+		return nil
+	}
+	if wf.Disabled {
+		return apperr.New(apperr.Conflict, fmt.Sprintf(
+			lang.Text("LOOP「%s」已禁用，请先启用或选择其他流程", "LOOP %q is disabled. Enable it or select another LOOP."),
+			cmp.Or(strings.TrimSpace(wf.Name), wf.ID),
+		))
+	}
+	return validateWorkflowReferencesEnabled(st, wf, cmp.Or(projectID, wf.ProjectID), lang, map[string]bool{wf.ID: true})
+}
+
+func validateWorkflowReferencesEnabled(st *repo.Store, wf domain.WorkflowDefinition, projectID string, lang locale.Language, seen map[string]bool) error {
+	if st == nil {
+		return nil
+	}
+	if !wf.AutoSelectSandbox && wf.SandboxProfileID != "" {
+		if profile, ok := st.WorkflowSandbox(wf.SandboxProfileID); ok && profile.Disabled {
+			return apperr.New(apperr.Conflict, fmt.Sprintf("沙箱 %q 已禁用，请先启用或更换沙箱", profile.ID))
+		}
+	}
+	for _, node := range wf.Nodes {
+		if node.ID == domain.PreviewBuildNodeID || node.AgentID == domain.PreviewBuildAgentID {
+			continue
+		}
+		stepName := cmp.Or(strings.TrimSpace(node.Name), node.ID)
+		switch node.Type {
+		case "agent":
+			agentID := strings.TrimSpace(node.AgentID)
+			if agentID == "" {
+				continue
+			}
+			role, ok := workflowAgent(st, wf, agentID)
+			if !ok {
+				continue
+			}
+			if role.Disabled {
+				return apperr.New(apperr.Conflict, fmt.Sprintf(
+					lang.Text("步骤「%s」引用的角色「%s」已禁用，请先启用该角色或更换角色", "Step %q references disabled role %q. Enable or replace the role first."),
+					stepName,
+					cmp.Or(strings.TrimSpace(role.Name), role.ID),
+				))
+			}
+			if err := st.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, projectID); err != nil {
+				return apperr.New(apperr.Conflict, fmt.Sprintf("步骤「%s」引用的%s", stepName, err))
+			}
+		case "sop":
+			childID := strings.TrimSpace(node.SOPWorkflowID)
+			if childID == "" {
+				continue
+			}
+			child, ok := st.Workflow(childID)
+			if !ok {
+				continue
+			}
+			if child.Disabled {
+				return apperr.New(apperr.Conflict, fmt.Sprintf(
+					lang.Text("步骤「%s」引用的子 LOOP「%s」已禁用，请先启用该流程或更换子流程", "Step %q references disabled child LOOP %q. Enable or replace it first."),
+					stepName,
+					cmp.Or(strings.TrimSpace(child.Name), child.ID),
+				))
+			}
+			if !seen[child.ID] {
+				seen[child.ID] = true
+				if err := validateWorkflowReferencesEnabled(st, child, projectID, lang, seen); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // PreflightSOPDefinition evaluates a caller-authorized in-memory draft without saving it.
 func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowDefinition, repositories []domain.RepositoryContext, ec domain.TelemetryContext) (SOPRunPreflight, error) {
 	lang := locale.FromContext(ctx)
@@ -117,6 +200,9 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	}
 	if wf.Status == "archived" {
 		return out, errors.New(lang.Text("该 LOOP 已归档，请先恢复或选择其他流程", "This LOOP is archived. Restore it or select another LOOP."))
+	}
+	if err := ValidateWorkflowEnabledForProject(e.repo, wf, ec.ProjectID, lang); err != nil {
+		return out, err
 	}
 	if len(wf.Nodes) == 0 {
 		return out, errors.New(lang.Text("LOOP 还没有步骤，请先在画布上添加步骤", "This LOOP has no steps. Add a step in the designer first."))
@@ -310,11 +396,11 @@ func (e *Engine) preflightSOPRequirements(wf domain.WorkflowDefinition, ec domai
 					if found {
 						found = roleMCPServerVisible(server, ec.ProjectID, ec.ResponsibleUserID)
 					} else {
-						server, found = e.projectMarketMCP(id, ec.ProjectID)
+						server, found = e.repo.ProjectMarketMCP(id, ec.ProjectID)
 					}
 					identity := strings.ToLower(strings.Join([]string{id, server.Name, server.MarketID, server.URL}, " "))
 					alias := strings.TrimSuffix(check.Key, "-mcp")
-					if found && (strings.Contains(identity, alias) || (alias == "gongfeng" && strings.Contains(identity, "工蜂"))) {
+					if found && !server.Disabled && (strings.Contains(identity, alias) || (alias == "gongfeng" && strings.Contains(identity, "工蜂"))) {
 						check.Status = "configured"
 						break
 					}

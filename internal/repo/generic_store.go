@@ -107,6 +107,7 @@ func (r *CatalogRepo) updateGenericWorkflow(workflow domain.WorkflowDefinition) 
 		return domain.WorkflowDefinition{}, errors.New("generic template not found")
 	}
 	old := template.Workflow
+	workflow.Disabled = old.Disabled
 	if workflow.Revision != old.Revision {
 		return domain.WorkflowDefinition{}, fmt.Errorf("workflow revision conflict: current revision is %d", old.Revision)
 	}
@@ -135,6 +136,14 @@ func (r *CatalogRepo) updateGenericWorkflow(workflow domain.WorkflowDefinition) 
 	} else if strings.TrimSpace(workflow.SandboxProfileID) == "" {
 		workflow.SandboxProfileID = template.Workflow.SandboxProfileID
 	}
+	if !workflow.AutoSelectSandbox && (old.AutoSelectSandbox || old.SandboxProfileID != workflow.SandboxProfileID) {
+		if p, ok := r.Sandbox(workflow.SandboxProfileID); ok && p.Disabled {
+			return domain.WorkflowDefinition{}, fmt.Errorf("沙箱 %q 已禁用，请先启用或更换沙箱", p.ID)
+		}
+	}
+	if err := checkNewBindings(r.DB, workflow, old); err != nil {
+		return domain.WorkflowDefinition{}, err
+	}
 	workflow.UpdatedAt = now
 	if workflowContent(workflow) == workflowContent(old) {
 		return old, nil
@@ -154,6 +163,15 @@ func (r *CatalogRepo) updateGenericWorkflow(workflow domain.WorkflowDefinition) 
 // workflow graph, rules and skills stay untouched, and nothing is written
 // into the project agents table.
 func (r *CatalogRepo) UpdateGenericAgent(workflowID string, agent domain.AgentDefinition) (domain.AgentDefinition, error) {
+	var result domain.AgentDefinition
+	_, err := r.withLockedGenericWorkflow(workflowID, func(c *CatalogRepo) (domain.WorkflowDefinition, error) {
+		var err error
+		result, err = c.updateGenericAgent(workflowID, agent)
+		return domain.WorkflowDefinition{}, err
+	})
+	return result, err
+}
+func (r *CatalogRepo) updateGenericAgent(workflowID string, agent domain.AgentDefinition) (domain.AgentDefinition, error) {
 	template, ok := r.GenericTemplateByWorkflow(workflowID)
 	if !ok {
 		return domain.AgentDefinition{}, errors.New("generic template not found")
@@ -173,9 +191,16 @@ func (r *CatalogRepo) UpdateGenericAgent(workflowID string, agent domain.AgentDe
 		return domain.AgentDefinition{}, fmt.Errorf("角色 %q 不属于该通用模板", id)
 	}
 	existing := template.Agents[index]
+	if err := checkNewBindings(r.DB, agent, existing); err != nil {
+		return domain.AgentDefinition{}, err
+	}
+	agent.Disabled = existing.Disabled
 	agent.ID = id
 	agent.ProjectID = ""
 	agent.Shared = false
+	if err := r.ValidateAgentAssetsEnabled(agent, existing, agent.ProjectID); err != nil {
+		return domain.AgentDefinition{}, err
+	}
 	if agent.Version != 0 && agent.Version != existing.Version {
 		return domain.AgentDefinition{}, fmt.Errorf("角色 %q 版本冲突：当前版本已是 %d，请刷新后重改", id, existing.Version)
 	}
@@ -194,6 +219,31 @@ func (r *CatalogRepo) UpdateGenericAgent(workflowID string, agent domain.AgentDe
 func (r *CatalogRepo) PublishGenericWorkflow(id string) (domain.WorkflowDefinition, error) {
 	return r.withLockedGenericWorkflow(id, func(catalog *CatalogRepo) (domain.WorkflowDefinition, error) {
 		return catalog.publishGenericWorkflow(id)
+	})
+}
+
+// SetGenericWorkflowDisabled toggles a generic template's enabled/disabled
+// flag without altering its version, revision, or bundled roles.
+func (r *CatalogRepo) SetGenericWorkflowDisabled(id string, disabled bool) (domain.WorkflowDefinition, error) {
+	return r.withLockedGenericWorkflow(id, func(catalog *CatalogRepo) (domain.WorkflowDefinition, error) {
+		template, ok := catalog.GenericTemplateByWorkflow(id)
+		if !ok {
+			return domain.WorkflowDefinition{}, errors.New("generic template not found")
+		}
+		if template.Workflow.Disabled == disabled {
+			return template.Workflow, nil
+		}
+		if disabled {
+			if err := checkCatalogUnused(catalog.DB, "workflows", template.Workflow.ID); err != nil {
+				return template.Workflow, err
+			}
+		}
+		template.Workflow.Disabled = disabled
+		template.Workflow.UpdatedAt = time.Now().UTC()
+		if err := catalog.putGenericTemplate(template); err != nil {
+			return domain.WorkflowDefinition{}, err
+		}
+		return template.Workflow, nil
 	})
 }
 

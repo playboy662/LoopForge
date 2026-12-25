@@ -84,6 +84,9 @@ func (r *CatalogRepo) PublishSharedSchedule(jobID, projectID string, v domain.Sh
 		if baseVersion != latest.Version {
 			return ErrSharedScheduleVersionConflict
 		}
+		if err := checkNewBindings(tx, job, nil); err != nil {
+			return err
+		}
 		refs, err := catalog.directScheduleReferences(job.References)
 		if err != nil {
 			return err

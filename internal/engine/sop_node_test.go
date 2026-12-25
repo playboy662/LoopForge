@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,26 @@ func TestSOPChildReceivesParentHumanContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, s, started.ID, "waiting")
+	// The existing parent must continue, while a new start cannot claim its identity.
+	if _, err := s.SetWorkflowDisabled(child.ID, true); err == nil || !strings.Contains(err.Error(), "引用") {
+		t.Fatalf("child still bound: %v", err)
+	}
+	// Simulate a pre-guard disabled child on an admitted parent.
+	stored, _ := s.Workflow(child.ID)
+	stored.Disabled = true
+	raw, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.Table("workflows").Where("id = ?", child.ID).Update("payload", raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Start(parent.ID, ""); err == nil || !strings.Contains(err.Error(), "禁用") {
+		t.Fatalf("new parent: %v", err)
+	}
+	if _, err := e.StartWithRepositories(t.Context(), child.ID, "", nil, domain.TelemetryContext{ParentRunID: started.ID, ParentNodeID: "sub"}); err == nil || !strings.Contains(err.Error(), "禁用") {
+		t.Fatalf("external child: %v", err)
+	}
 	note := "编号模糊查询；仅使用独立虚构数据；不新增登录体系。"
 	if err := e.Approve(started.ID, "confirm", note); err != nil {
 		t.Fatal(err)

@@ -517,6 +517,9 @@ func (h *streamHandlers) dispatchClarifyMCPCall(asst *assistantHandlers, user do
 		return "", fmt.Errorf("澄清只允许调用当前项目的 HTTP MCP，不能调用平台写入工具")
 	}
 	server, ok := asst.lookupAssistantMCP(projectID, user.ID, call.Server)
+	if server.Disabled {
+		return "", fmt.Errorf("MCP %q 已禁用，请先启用或更换 MCP", server.ID)
+	}
 	if !ok {
 		return "", fmt.Errorf("当前项目没有名为 %q 的 MCP，或你无权使用", strings.TrimSpace(call.Server))
 	}

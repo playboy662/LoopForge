@@ -408,6 +408,7 @@ test('LOOP wizard creates a workflow and publish/delete actions send expected re
   assert.equal(app.evaluate(`state.workflow.status`), 'published');
   assert.match(app.document.querySelector('#workflowMeta').textContent, /v1/);
   const id = app.evaluate(`state.workflow.id`);
+  app.evaluate(`state.data.workflows.find(w=>w.id===${JSON.stringify(id)}).disabled=true`);
   app.router.delete(`/api/workflows/${id}`, { ok: true });
   await app.evaluate(`deleteWorkflow(${JSON.stringify(id)})`);
   assert.equal(app.evaluate(`state.data.workflows.some(w=>w.id===${JSON.stringify(id)})`), false);

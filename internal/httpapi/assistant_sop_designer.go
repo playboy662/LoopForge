@@ -201,7 +201,7 @@ func sopDesignerRolesContext(agents []domain.AgentDefinition, projectID string, 
 	}
 	roles := make([]domain.AgentDefinition, 0, len(agents))
 	for _, role := range agents {
-		if domain.IsPreviewBuildAgent(role.ID) {
+		if domain.IsPreviewBuildAgent(role.ID) || role.Disabled {
 			continue
 		}
 		if workflowCanUseRole(role, projectID) {
@@ -484,7 +484,7 @@ func sopDesignerWorkflowsContext(workflows []domain.WorkflowDefinition, projectI
 	var b strings.Builder
 	n := 0
 	for _, wf := range workflows {
-		if wf.ID == current || !(wf.ProjectID == projectID || wf.Shared || wf.Generic) {
+		if wf.ID == current || wf.Disabled || wf.Status == "archived" || !(wf.ProjectID == projectID || wf.Shared || wf.Generic) {
 			continue
 		}
 		if n == 0 {

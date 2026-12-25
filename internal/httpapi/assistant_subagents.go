@@ -306,6 +306,9 @@ func (h *assistantHandlers) writeConversationAssets(root string, req assistantRe
 	}
 	var shared []domain.SkillDefinition
 	for _, skill := range h.repo.Skills() {
+		if skill.Disabled {
+			continue
+		}
 		switch {
 		case project != "" && skill.ProjectID == project:
 			load(skill)

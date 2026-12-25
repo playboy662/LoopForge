@@ -183,3 +183,71 @@ test('direct blank drafts choose an existing sandbox and stay unchanged when non
   app.evaluate('state.data.sandboxes=[];newWorkflow()');
   assert.equal(app.evaluate('state.workflow.id'),id);
 });
+
+test('disabled sandbox is retained in designer and never substituted on template adoption',async t=>{
+  const app=await loadApp();t.after(app.close);
+  app.evaluate(`state.data.workflows=[{id:'template',name:'Template',generic:true,sandboxProfileId:'old',nodes:[],edges:[]}];
+    state.data.sandboxes=[{id:'old',name:'Original',disabled:true},{id:'next',name:'Next'}];
+    state.workflow=state.data.workflows[0];renderWorkflowMeta();openSOPWizard()`);
+  const current=app.document.querySelector('#workflowSandbox');
+  assert.equal(current.value,'old');
+  assert.equal(current.selectedOptions[0].disabled,true);
+  const select=app.document.querySelector('#sopCreateSandbox');
+  assert.equal(select.value,'');
+  assert.match(app.document.querySelector('#sopSandboxHint').textContent,/已禁用|disabled/);
+  assert.equal(app.document.querySelector('#sopFinish').disabled,true);
+  select.value='next';select.dispatchEvent(new app.window.Event('change',{bubbles:true}));
+  assert.equal(app.document.querySelector('#sopFinish').disabled,false);
+  app.evaluate('state.data.sandboxes[1].disabled=true;syncSOPSandboxSelection()');
+  assert.equal(select.disabled,true);
+  await submit(app);
+  assert.ok(!app.router.calls.some(c=>c.path.endsWith('/clone')));
+  app.evaluate('state.data.sandboxes[0].disabled=false;openSOPWizard()');
+  assert.equal(select.value,'old');
+});
+
+test('role assets retain checked disabled IDs, block new bindings and recover',async t=>{
+  const app=await loadApp();t.after(app.close);
+  app.evaluate(`state.workflow=null;
+    for(const key of ['rules','skills','mcpServers'])state.data[key]=['old','other'].map(id=>({id,name:id,disabled:true,projectId:state.projectFilter,scope:'project'}));
+    renderAgentAssetsPanel({id:'sample',rules:['old'],skills:['old'],mcpServers:['old']})`);
+  const panel=app.document.querySelector('#agentAssetsPanel');
+  for(const name of ['rules','skills','mcpServers']){
+    const boxes=[...panel.querySelectorAll('input[name="'+name+'"]')];
+    assert.deepEqual(boxes.map(b=>[b.checked,b.disabled]),[[true,false],[false,true]]);
+    boxes[1].click();assert.equal(boxes[1].checked,false);
+    boxes[0].click();boxes[0].click();
+    assert.equal(boxes[0].checked,false);
+    assert.equal(boxes[0].disabled,true);
+  }
+  assert.equal(app.evaluate("scheduleDisabledReferences({references:[{type:'skill',id:'old'}]}).length"),1);
+  app.evaluate(`state.data.skills[1].disabled=false;renderAgentAssetsPanel(state.agentDraft)`);
+  const skill=panel.querySelector('input[name="skills"][value="other"]');
+  skill.click();assert.equal(skill.checked,true);
+  assert.deepEqual(Array.from(app.evaluate('state.agentDraft.skills')),['other']);
+});
+
+test('generic aliases and assistant preferences respect disabled installed assets',async t=>{
+  const app=await loadApp();t.after(app.close);
+  app.evaluate(`state.mcpMarket=[{id:'market',aliases:['github']}];
+    state.data.mcpServers=[{id:'installed',marketId:'market',projectId:state.projectFilter,scope:'project',disabled:true}];
+    assistantPrefsUI.skills=[{id:'old',disabled:true},{id:'new',disabled:true}]`);
+  assert.equal(app.evaluate("genericTemplateMCPOptions([]).find(o=>o.id==='github').disabled"),true);
+  // jsdom lacks the browser's named form properties.
+  for(const name of ['proactiveRoles','proactiveSops','instructions','memory','memoryEnabled','workspaceDriver']){
+    Object.defineProperty(app.window.HTMLFormElement.prototype,name,{configurable:true,get(){return this.elements.namedItem(name)}});
+  }
+  app.evaluate(`assistantPrefsUI.saved={skills:['old']};assistantPrefsUI.skillsLoaded=true;renderAssistantSettings()`);
+  const old=app.document.querySelector('#assistantPrefsSkills input[value="old"]');
+  assert.equal(old.checked,true);
+  assert.equal(app.document.querySelector('#assistantPrefsSkills input[value="new"]').disabled,true);
+  assert.equal(app.evaluate("assistantPrefsDraft(assistantPrefsForm()).skills"),undefined);
+  old.click();old.click();
+  assert.equal(old.disabled,true);
+  assert.equal(old.checked,false);
+  assert.deepEqual(Array.from(app.evaluate("assistantPrefsDraft(assistantPrefsForm()).skills")),[]);
+  app.evaluate("state.data.mcpServers[0].disabled=false;assistantPrefsUI.saved.skills=[];assistantPrefsUI.skills[0].disabled=false;renderAssistantSettings()");
+  assert.equal(app.evaluate("genericTemplateMCPOptions([]).find(o=>o.id==='github').disabled"),false);
+  const restored=app.document.querySelector('#assistantPrefsSkills input[value="old"]');
+  restored.click();assert.equal(restored.checked,true);
+});

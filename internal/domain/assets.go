@@ -10,6 +10,7 @@ import (
 )
 
 type RuleDefinition struct {
+	Disabled    bool   `json:"disabled,omitempty"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	ProjectID   string `json:"projectId,omitempty"`
@@ -26,6 +27,7 @@ type RuleDefinition struct {
 }
 
 type SkillDefinition struct {
+	Disabled    bool              `json:"disabled,omitempty"`
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
 	ProjectID   string            `json:"projectId,omitempty"`
@@ -72,6 +74,7 @@ type SkillFileRef struct {
 }
 
 type MCPServerDefinition struct {
+	Disabled bool `json:"disabled,omitempty"`
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
 	ProjectID        string            `json:"projectId,omitempty"`
@@ -135,6 +138,7 @@ type DockerfileDefinition struct {
 }
 
 type SandboxProfile struct {
+	Disabled        bool              `json:"disabled,omitempty"`
 	ID              string            `json:"id"`
 	Name            string            `json:"name"`
 	Description     string            `json:"description,omitempty"`

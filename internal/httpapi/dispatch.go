@@ -12,6 +12,7 @@ import (
 
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 )
@@ -86,6 +87,20 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 	}
 	project, _ := d.repo.Project(issue.ProjectID)
+	module, err := resolveBusinessModule(project, issue, req.Clarification)
+	if err != nil {
+		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
+	}
+	if module != nil {
+		selected := project
+		selected.BusinessModules = []domain.BusinessModule{*module}
+		if err := validateModuleBindings(d.repo, selected); err != nil {
+			return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
+		}
+		if err := applyBusinessModule(&issue, module); err != nil {
+			return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
+		}
+	}
 	workflowID := strings.TrimSpace(req.WorkflowID)
 	if workflowID == "" {
 		workflowID = issue.WorkflowID
@@ -109,12 +124,27 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	if workflowID == "" {
 		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "issue requires a workflow (bind to LOOP first)"}
 	}
-	if wf, ok := d.repo.Workflow(workflowID); ok {
-		if !wf.Generic && !wf.Shared && wf.ProjectID != "" && wf.ProjectID != issue.ProjectID {
-			return issueDispatchPlan{}, HTTPError{http.StatusForbidden, "不能运行其他项目的私有 LOOP"}
+	wf, ok := d.repo.Workflow(workflowID)
+	if !ok {
+		return issueDispatchPlan{}, HTTPError{http.StatusConflict, locale.Language(req.Language).Text("所选 LOOP 已不存在，请重新选择流程", "The selected LOOP no longer exists. Select another LOOP.")}
+	}
+	if module != nil {
+		if module.WorkflowID != "" && workflowID != module.WorkflowID && issue.BusinessModule == "" {
+			return issueDispatchPlan{}, HTTPError{http.StatusConflict, "需求 LOOP 与模块建议不一致，请编辑需求明确选择业务模块并确认 LOOP"}
 		}
-		if wf.Status == "archived" {
-			return issueDispatchPlan{}, HTTPError{http.StatusConflict, "该 LOOP 已归档，请先恢复或选择其他流程"}
+		if err := checkModuleWorkflow(d.repo, project.ID, workflowID, map[string]bool{}); err != nil {
+			return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
+		}
+	}
+	if !wf.Generic && !wf.Shared && wf.ProjectID != "" && wf.ProjectID != issue.ProjectID {
+		return issueDispatchPlan{}, HTTPError{http.StatusForbidden, "不能运行其他项目的私有 LOOP"}
+	}
+	if wf.Status == "archived" {
+		return issueDispatchPlan{}, HTTPError{http.StatusConflict, "该 LOOP 已归档，请先恢复或选择其他流程"}
+	}
+	if module == nil {
+		if err := engine.ValidateWorkflowEnabledForProject(d.repo, wf, issue.ProjectID, locale.Language(req.Language)); err != nil {
+			return issueDispatchPlan{}, err
 		}
 	}
 	if issue.SOPBindings != nil {
@@ -178,8 +208,9 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		repositories = append(repositories, rc)
 	}
 	execution := domain.TelemetryContext{
-		Language:  req.Language,
-		ProjectID: issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
+		ProductTarget: module,
+		Language:      req.Language,
+		ProjectID:     issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
 		ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: req.WorkspaceRunID,
 		IssueRunnerID: strings.TrimSpace(issue.ExecutionRunnerID),
 	}
@@ -241,6 +272,10 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	if err != nil {
 		return domain.Task{}, err
 	}
+	plan, err := planIssueDispatch(d, req, issue, responsibleUserID)
+	if err != nil {
+		return domain.Task{}, err
+	}
 	if issue.AssigneeUserID == 0 {
 		issue, err = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
 			if current.AssigneeUserID == 0 {
@@ -254,10 +289,6 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			}
 			return domain.Task{}, err
 		}
-	}
-	plan, err := planIssueDispatch(d, req, issue, responsibleUserID)
-	if err != nil {
-		return domain.Task{}, err
 	}
 	project, workflowID, repositories := plan.project, plan.workflowID, plan.repositories
 	scheduled := plan.execution.ScheduleJobID != ""

@@ -11,8 +11,12 @@ function syncRunModalKnowledgeSummary(){
 function openRunModal(workflowId,{dependenciesOnly=false,projectId=state.projectFilter||currentProject()?.id||'',repositoryId}={}){
   const select=$('#runWorkflowChoice'),workflows=runnableWorkflowOptions();
   const chosen=(state.data?.workflows||[]).find(w=>w.id===workflowId)||state.workflow?.id===workflowId&&state.workflow;
-  if(chosen&&!workflows.some(w=>w.id===chosen.id)&&(dependenciesOnly||!chosen.revision))workflows.unshift(chosen);
-  select.innerHTML=workflows.map(w=>`<option value="${escapeHTML(w.id)}" ${w.id===workflowId?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('')||'<option value="">暂无可运行 LOOP</option>';
+  let disabledChosenOption='';
+  if(chosen&&!workflows.some(w=>w.id===chosen.id)){
+    if(dependenciesOnly||(!chosen.revision&&!chosen.disabled))workflows.unshift(chosen);
+    else if(chosen.disabled)disabledChosenOption=`<option value="" selected disabled data-i18n-skip>${escapeHTML(chosen.name)}${lfT('（已禁用，请先启用）',' (disabled — enable first)')}</option>`;
+  }
+  select.innerHTML=(disabledChosenOption+workflows.map(w=>`<option value="${escapeHTML(w.id)}" ${!disabledChosenOption&&w.id===workflowId?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join(''))||'<option value="">暂无可运行 LOOP</option>';
   select.disabled=dependenciesOnly;
   const project=(state.data?.projects||[]).find(p=>p.id===projectId);
   const repository=$('#runRepositoryChoice');
@@ -47,7 +51,7 @@ function syncRunModalPreflight(){
   const workflow=current?state.workflow:(state.data?.workflows||[]).find(w=>w.id===workflowId);
   const button=$('#confirmRun'),host=$('#runWorkflowReadiness');
   button.disabled=true;
-  if(!workflow){
+  if(!workflowId||!workflow){
     host.workflowPreflightRequest=null;
     host.textContent=lfT('暂无可运行 LOOP','No runnable LOOPs');
     return;

@@ -79,7 +79,16 @@ func TestRequirementBreakdownBlocksAndStartsDependents(t *testing.T) {
 		t.Fatalf("parent block = %q", parent["error"])
 	}
 
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "missing-flow", Name: "Retired", ProjectID: "breakdown", AutoSelectSandbox: true}); err != nil {
+		t.Fatal(err)
+	}
 	payment := create(map[string]any{"title": "支付", "workflowId": "missing-flow", "dependsOn": []string{login.ID}, "autoDispatch": true})
+	if _, err := st.SetWorkflowDisabled("missing-flow", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteDisabledAsset("workflows", "missing-flow", "breakdown", "", 0); err != nil {
+		t.Fatal(err)
+	}
 
 	issues := issuesHandlers{deps: &deps{repo: st, engine: e}}
 	reported := map[string]string{}

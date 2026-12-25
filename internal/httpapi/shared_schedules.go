@@ -196,6 +196,10 @@ func (h *scheduleHandlers) publishSharedSchedule(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "请填写 baseVersion：首次发布为 0，之后为最新版本号"})
 		return
 	}
+	if err := h.validateScheduleReferencesEnabled(job.ProjectID, job.References, nil, true); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
 	if input.Parameters == nil {
 		input.Parameters = []domain.ScheduleParameter{}
 	}
@@ -264,6 +268,12 @@ func (h *scheduleHandlers) bindSharedSchedule(c *gin.Context, job *domain.Schedu
 	if err := h.repo.ValidateSharedScheduleAssets(v); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return false
+	}
+	if prior.ID == "" || prior.ProjectID != job.ProjectID || prior.SharedTaskID != job.SharedTaskID || prior.SharedTaskVersion != job.SharedTaskVersion || (job.Enabled && !prior.Enabled) {
+		if err := h.validateScheduleReferencesEnabled(job.ProjectID, v.References, nil, true); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
 	}
 	if len(job.References) > 0 && !sameScheduleReferenceIDs(job.References, v.References) {
 		c.JSON(400, gin.H{"error": "订阅任务的引用由共享版本维护，不能替换"})

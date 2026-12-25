@@ -391,6 +391,11 @@ func (r *AssistantRepo) putAssistantSession(userID int64, v domain.AssistantSess
 		return errors.New("assistant session belongs to another user")
 	}
 	old, exists := r.AssistantSession(userID, v.ID)
+	if !exists {
+		if err := checkNewBindings(r.DB, v, nil); err != nil {
+			return err
+		}
+	}
 	if exists {
 		if old.ProjectID == "" && strings.TrimSpace(v.ProjectID) != "" && (old.WorkspaceRunID != "" || len(old.OwnWorkspaceRunIDs) != 0) {
 			return ErrAssistantPersonalWorkspaceProject
@@ -530,7 +535,11 @@ func (r *AssistantRepo) SetAssistantSessionArchived(userID int64, id string, arc
 			return fmt.Errorf("会话不存在")
 		}
 		item := decodeAssistantSession(row)
+		before := item
 		item.Archived = archived
+		if err := checkNewBindings(tx, item, before); err != nil {
+			return err
+		}
 		return tx.Model(&assistantSessionRow{}).Where("id = ? AND user_id = ?", row.ID, userID).Update("payload", encodeAssistantSession(item)).Error
 	})
 }
@@ -681,6 +690,9 @@ func (r *AssistantRepo) PutAssistantTask(userID int64, v domain.AssistantTask) e
 				return errors.New("assistant task belongs to another user")
 			}
 		} else if err != gorm.ErrRecordNotFound {
+			return err
+		}
+		if err := checkNewBindings(tx, v, prior); err != nil {
 			return err
 		}
 		if !(prior.LastStatus == "running" && v.LastStatus != "running") {

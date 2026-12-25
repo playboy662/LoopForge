@@ -492,14 +492,15 @@ function commandCatalog(){
     .map(w=>{
       const builtIn=catalogGeneric(w);
       const source=builtIn?lfT('内置模板','Built-in template'):w.sourceProjectName||projectName(w.projectId);
-      const status=w.status==='archived'?'已归档':w.status==='published'?'已发布':'草稿';
+      const statusBase=w.status==='archived'?'已归档':w.status==='published'?'已发布':'草稿';
+      const status=w.status!=='archived'&&w.disabled?`${statusBase} · ${lfT('已禁用','Disabled')}`:statusBase;
       return {kind:'LOOP',title:w.name,id:w.id,key:w.id,project:source,meta:status,aliases:['sop','sops','loop','loops','流程','流程模板',w.description,...(w.tags||[])],action:()=>{
         if(builtIn)return openGenericTemplateModal(w.id);
         const project=!currentOnly&&!w.shared?w.projectId:'';
         return commandInProject(project,()=>openSOPDesigner(w.id));
       }};
     });
-  const agents=(state.data.agents||[]).filter(a=>ownProject(a.projectId)||catalogShared(a.projectId,a.shared)).map(a=>({kind:'Agent',title:a.name,id:a.id,key:a.id,project:projectName(a.projectId),meta:a.description,action:()=>commandInProject(a.shared?'':a.projectId,async()=>{await switchView('agents');if(activeViewName()==='agents')openAgentWizard(a)})}));
+  const agents=(state.data.agents||[]).filter(a=>ownProject(a.projectId)||catalogShared(a.projectId,a.shared)).map(a=>({kind:'Agent',title:a.name,id:a.id,key:a.id,project:projectName(a.projectId),meta:[a.disabled?lfT('已禁用','Disabled'):'',a.description].filter(Boolean).join(' · '),action:()=>commandInProject(a.shared?'':a.projectId,async()=>{await switchView('agents');if(activeViewName()==='agents')openAgentWizard(a)})}));
   const actions=[
     {kind:'操作',title:'新建 LOOP',meta:'创建流程草稿',workflowShortcut:true,action:openSOPWizard},
     {kind:'操作',title:'搜索会话',meta:'按标题、项目或消息查找有权查看的会话',action:openNativeChatSearch}

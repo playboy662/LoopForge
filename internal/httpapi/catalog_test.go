@@ -15,6 +15,7 @@ import (
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
+	"gorm.io/gorm"
 )
 
 func TestPutAgentValidatesEffortLevel(t *testing.T) {
@@ -498,6 +499,12 @@ func TestAgentDeleteRequiresUnusedAndUnshared(t *testing.T) {
 		t.Fatalf("workflow was not saved: %+v", saved)
 	}
 
+	seedLegacyDisabled(t, s, "agents", "referenced-role")
+	for _, id := range []string{"shared-role", "free-role"} {
+		if _, err := s.SetAgentDisabled(id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// referenced agent must be rejected with 409
 	requestEmptyJSON[map[string]any](t, h, http.MethodDelete, "/api/agents/referenced-role", http.StatusConflict)
 	if _, ok := s.Agent("referenced-role"); !ok {
@@ -593,6 +600,12 @@ func TestCatalogAssetDeleteRequiresUnusedAndUnshared(t *testing.T) {
 
 	if code := doDelete("/api/rules"); code != http.StatusBadRequest {
 		t.Fatalf("missing id status = %d", code)
+	}
+	for kind, suffix := range map[string]string{"rules": "rule", "skills": "skill", "sandboxes": "box"} {
+		seedLegacyDisabled(t, s, kind, "used-"+suffix)
+		for _, prefix := range []string{"free-", "shared-"} {
+			must(s.SetAssetDisabled(kind, prefix+suffix, "alpha", "", 0, true))
+		}
 	}
 	assertConflict("/api/rules?id=used-rule")
 	assertConflict("/api/rules?id=shared-rule")
@@ -1190,5 +1203,213 @@ func TestExecutorModelsConfiguredFollowsTheCloudPool(t *testing.T) {
 			t.Errorf("cloud pool%s: codex=%v/%v claude=%v, want codex configured=%t", query,
 				catalogs["codex"]["configured"], catalogs["codex"]["personal"], catalogs["claude"]["configured"], want)
 		}
+	}
+}
+
+// Simulate pre-guard data without permitting new disabled references.
+func seedLegacyDisabled(t *testing.T, s *repo.Store, table, id string) {
+	t.Helper()
+	result := s.DB.Table(table).Where("id = ?", id).Update("payload", gorm.Expr("json_set(payload,'$.disabled',json('true'))"))
+	if result.Error != nil || result.RowsAffected != 1 {
+		t.Fatalf("legacy fixture %s: %v", id, result.Error)
+	}
+}
+
+func TestCatalogDeleteRequiresPersistedDisabled(t *testing.T) {
+	s, client, admin, member := platformSettingsFixture(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pid = "delete-project"
+	owner, _ := s.UserByLoginName("owner")
+	other, _ := s.UserByLoginName("member")
+	must(s.PutProject(domain.Project{ID: pid, Name: "Delete", OwnerID: owner.ID, Members: []domain.ProjectMember{{UserID: other.ID, Role: "viewer"}}}))
+	const id = "deletion-fixture"
+	must(s.PutAgent(domain.AgentDefinition{ID: id, Name: "Role", ProjectID: pid}))
+	must(s.PutRule(domain.RuleDefinition{ID: id, Name: "Rule", ProjectID: pid}))
+	must(s.PutSkill(domain.SkillDefinition{ID: id, Name: "Skill", ProjectID: pid}))
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: id, Name: "MCP", ProjectID: pid, Scope: "project", Transport: "stdio", Command: "mock"}))
+	must(s.PutSandbox(domain.SandboxProfile{ID: id, Name: "Sandbox", ProjectID: pid, Driver: domain.SandboxDriverNative}))
+	must(s.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: "Workflow", ProjectID: pid, Status: "draft", AutoSelectSandbox: true}))
+	files := []repo.SkillFileInput{{Path: "SKILL.md", Content: []byte("synthetic")}}
+	must(s.PutMCPFiles(id, files))
+	must(s.PutSkillFiles(id, files))
+	wf, _ := s.Workflow(id)
+	must(s.PutRun(domain.Run{ID: "finished", WorkflowID: id, Status: "succeeded", WorkflowSnapshot: wf}))
+	h := assistantHandlers{deps: &deps{repo: s}, api: client.h}
+	const origin = "http://localhost"
+	for _, kind := range []string{"agents", "workflows", "rules", "skills", "sandboxes", "mcp-servers"} {
+		t.Run(kind, func(t *testing.T) {
+			table := strings.ReplaceAll(kind, "-", "_")
+			path := "/api/" + kind + "?id=" + id
+			if kind == "agents" || kind == "workflows" {
+				path = "/api/" + kind + "/" + id
+			}
+			toggle := func(body string) {
+				t.Helper()
+				if w := client.call(admin, http.MethodPost, "/api/"+kind+"/"+id+"/enabled", origin, body); w.Code != 200 {
+					t.Fatalf("toggle %d %s", w.Code, w.Body.String())
+				}
+			}
+			payload := func() string {
+				t.Helper()
+				var row struct{ Payload []byte }
+				if err := s.DB.Table(table).Select("payload").Where("id = ?", id).Take(&row).Error; err != nil {
+					t.Fatal(err)
+				}
+				return string(row.Payload)
+			}
+			reject := func() {
+				t.Helper()
+				before := payload()
+				if w := client.call(member, http.MethodDelete, path, origin, ""); w.Code != 403 {
+					t.Fatalf("viewer: %d", w.Code)
+				}
+				w := client.call(admin, http.MethodDelete, path, origin, `{"disabled":true}`)
+				var body map[string]string
+				if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &body) != nil || !strings.Contains(body["error"], "请先停用，再删除") {
+					t.Fatalf("enabled: %d %s", w.Code, w.Body.String())
+				}
+				if payload() != before {
+					t.Fatal("rejected delete changed stored definition")
+				}
+				if kind == "skills" || kind == "mcp-servers" {
+					read := s.SkillFileContent
+					if kind == "mcp-servers" {
+						read = s.MCPFileContent
+					}
+					if content, ok := read(id, "SKILL.md"); !ok || string(content) != "synthetic" {
+						t.Fatal("attachment changed")
+					}
+				}
+				if kind != "mcp-servers" {
+					draft := assistantDraft{Tool: kind + "_delete", Path: map[string]any{"id": id}}
+					if got := h.assistantDraftWarnings(draft); len(got) == 0 || !strings.Contains(got[0], "请先停用，再删除") {
+						t.Fatalf("assistant: %v", got)
+					}
+					call := assistantMCPCall{Tool: draft.Tool}
+					if kind == "agents" || kind == "workflows" {
+						call.Path = draft.Path
+					} else {
+						call.Query = draft.Path
+					}
+					ctx := withAssistantExecMode(t.Context(), assistantExecModeForApproval(AssistantApprovalAuto))
+					if _, err := h.callAssistantPlatform(ctx, owner, pid, call); err == nil || !strings.Contains(err.Error(), "请先停用，再删除") {
+						t.Fatalf("assistant delete: %v", err)
+					}
+					if payload() != before {
+						t.Fatal("assistant delete changed stored definition")
+					}
+				}
+			}
+			if strings.Contains(payload(), `"disabled"`) {
+				t.Fatal("fixture must omit disabled")
+			}
+			reject()
+			toggle(`{"enabled":false}`)
+			toggle(`{"enabled":true}`)
+			reject()
+			toggle(`{"enabled":false}`)
+			if w := client.call(member, http.MethodDelete, path, origin, ""); w.Code != 403 {
+				t.Fatalf("viewer on disabled asset: %d", w.Code)
+			}
+			want := 204
+			if kind == "mcp-servers" {
+				want = 200
+			}
+			if w := client.call(admin, http.MethodDelete, path, origin, ""); w.Code != want {
+				t.Fatalf("disabled delete %d: %s", w.Code, w.Body.String())
+			}
+			var count int64
+			if err := s.DB.Table(table).Where("id = ?", id).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("rows=%d err=%v", count, err)
+			}
+		})
+	}
+	if r, ok := s.RunState("finished"); !ok || r.WorkflowSnapshot.Name != wf.Name || r.WorkflowSnapshot.Disabled {
+		t.Fatal("historical run changed")
+	}
+	if len(s.MCPFileRefs(id)) != 0 || len(s.SkillFileRefs(id)) != 0 {
+		t.Fatal("orphaned attachments")
+	}
+}
+
+func TestCatalogDeleteLegacyGuards(t *testing.T) {
+	s, client, admin, member := platformSettingsFixture(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pid = "legacy-delete"
+	owner, _ := s.UserByLoginName("owner")
+	user, _ := s.UserByLoginName("member")
+	must(s.PutProject(domain.Project{ID: pid, Name: "Legacy", OwnerID: owner.ID}))
+	must(s.PutWorkflow(domain.WorkflowDefinition{ID: "archived", Name: "Archived", ProjectID: pid, Status: "archived", AutoSelectSandbox: true}))
+	const origin = "http://localhost"
+	if w := client.call(admin, "DELETE", "/api/workflows/archived", origin, ""); w.Code != 409 || !strings.Contains(w.Body.String(), "恢复") || !strings.Contains(w.Body.String(), "请先停用，再删除") {
+		t.Fatalf("archive: %d %s", w.Code, w.Body.String())
+	}
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "personal", Name: "Personal", Scope: "personal", OwnerUserID: user.ID, Transport: "stdio", Command: "mock"}))
+	must(s.PutAgent(domain.AgentDefinition{ID: "legacy", Name: "Legacy", ProjectID: pid, MCPServers: []string{"personal"}}))
+	seedLegacyDisabled(t, s, "mcp_servers", "personal")
+	if w := client.call(admin, "DELETE", "/api/mcp-servers?id=personal", origin, ""); w.Code != 403 {
+		t.Fatalf("wrong owner: %d", w.Code)
+	}
+	if w := client.call(member, "DELETE", "/api/mcp-servers?id=personal", origin, ""); w.Code != 409 || !strings.Contains(w.Body.String(), "引用") {
+		t.Fatalf("referenced MCP: %d %s", w.Code, w.Body.String())
+	}
+	if server, ok := s.MCPServer("personal"); !ok || !server.Disabled {
+		t.Fatal("legacy MCP mutated")
+	}
+	must(s.PutSkill(domain.SkillDefinition{ID: "pinned", Name: "Bound", ProjectID: pid}))
+	_, err := s.PutAssistantPreferences(user.ID, domain.AssistantPreferences{Skills: []string{"pinned"}})
+	must(err)
+	seedLegacyDisabled(t, s, "skills", "pinned")
+	h := assistantHandlers{deps: &deps{repo: s}}
+	if warnings := h.assistantDraftWarnings(assistantDraft{Tool: "skills_delete", Query: map[string]any{"id": "pinned"}}); len(warnings) == 0 || !strings.Contains(warnings[0], "引用") {
+		t.Fatalf("legacy assistant binding: %v", warnings)
+	}
+	if w := client.call(admin, "DELETE", "/api/skills?id=pinned", origin, ""); w.Code != 409 || !strings.Contains(w.Body.String(), "引用") {
+		t.Fatalf("assistant binding: %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := s.Skill("pinned"); !ok {
+		t.Fatal("legacy binding lost its skill")
+	}
+}
+
+func TestCatalogDeleteConcurrentReenable(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const id = "race-delete"
+	if err := s.PutSkill(domain.SkillDefinition{ID: id, Name: "Skill", Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	enabled, deleted := make(chan error, 1), make(chan error, 1)
+	go func() {
+		<-start
+		enabled <- s.SetAssetDisabled("skills", id, "", "", 0, false)
+	}()
+	go func() {
+		<-start
+		deleted <- s.DeleteDisabledAsset("skills", id, "", "", 0)
+	}()
+	close(start)
+	enableErr, deleteErr := <-enabled, <-deleted
+	skill, exists := s.Skill(id)
+	if enableErr == nil {
+		if !exists || skill.Disabled || deleteErr == nil || !strings.Contains(deleteErr.Error(), "请先停用，再删除") {
+			t.Fatalf("reenabled skill: exists=%t disabled=%t delete=%v", exists, skill.Disabled, deleteErr)
+		}
+	} else if deleteErr != nil || exists {
+		t.Fatalf("delete=%v enable=%v exists=%t", deleteErr, enableErr, exists)
 	}
 }

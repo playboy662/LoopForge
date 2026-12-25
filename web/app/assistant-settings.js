@@ -214,7 +214,7 @@ function assistantPrefsDirty(form){
 // with the same rule the save endpoint checks.
 function assistantSkillOptions(){
  return (assistantPrefsUI.skills||[]).filter(s=>s?.id).map(s=>({
-  id:s.id,name:s.name||s.id,description:String(s.description||'').trim(),
+  id:s.id,disabled:!!s.disabled,name:s.name||s.id,description:String(s.description||'').trim(),
   scope:s.shared?'共享技能':(s.projectName||s.projectId),
  }));
 }
@@ -230,11 +230,11 @@ function assistantSkillsPanelHTML(p){
  const options=assistantSkillOptions();
  const bound=new Set(p.skills||[]);
  const checked=options.filter(o=>bound.has(o.id)).length;
- const rows=options.map(o=>`<label class="asst-skill-row"><input type="checkbox" name="boundSkill" value="${escapeHTML(o.id)}" ${bound.has(o.id)?'checked':''}><span><b>${escapeHTML(o.name)}</b><small><em data-i18n-data>${escapeHTML(o.scope)}</em>${o.description?` · <span data-i18n-data>${escapeHTML(o.description)}</span>`:''}</small></span></label>`).join('');
+ const rows=options.map(o=>`<label class="asst-skill-row"><input type="checkbox" name="boundSkill" value="${escapeHTML(o.id)}" ${bound.has(o.id)?'checked':''}${o.disabled?(bound.has(o.id)?' data-remove-only':' disabled'):''}><span><b>${escapeHTML(o.name)}${o.disabled?(bound.has(o.id)?' · 已禁用，仅可解除绑定':' · 已禁用'):''}</b><small><em data-i18n-data>${escapeHTML(o.scope)}</em>${o.description?` · <span data-i18n-data>${escapeHTML(o.description)}</span>`:''}</small></span></label>`).join('');
  return `<section class="asst-panel"><header class="asst-panel-head"><h2>绑定技能和 MCP</h2><p>绑定的技能每轮都会交给 AI 助手，任务对得上时它会主动加载，不用每次 @。项目技能只在所属项目的对话里生效。</p></header>
   <div id="assistantPrefsSkills" class="asst-skill-list">${rows||'<p class="asst-review-note">还没有可以绑定的技能，可以先到「能力资产 · 技能」创建或安装。</p>'}</div>
   ${options.length?`<div class="asst-rules-foot"><span id="assistantPrefsSkillsCount" class="asst-count">${assistantSkillsCountText(checked)}</span></div>`:''}
-  <p class="asst-review-note asst-mcp-note">MCP 无需单独绑定：当前项目接入的 HTTP MCP 和你在「能力资产 · MCP」添加的个人 MCP，会自动挂载到 AI 助手的每轮对话。<button type="button" class="asst-link-btn" id="assistantPrefsManageMcp">管理 MCP</button></p>
+  <p class="asst-review-note asst-mcp-note">MCP 无需单独绑定：当前项目已启用的 HTTP MCP 和你已启用的个人 MCP，会自动挂载到 AI 助手的每轮对话。<button type="button" class="asst-link-btn" id="assistantPrefsManageMcp">管理 MCP</button></p>
  </section>`;
 }
 function assistantMemoryPanelHTML(p){
@@ -857,7 +857,10 @@ function renderAssistantSettings(draftOverride){
  }
 
  form.addEventListener('input',refresh);
- form.addEventListener('change',refresh);
+ form.addEventListener('change',event=>{
+  if(event.target.hasAttribute('data-remove-only')&&!event.target.checked)event.target.disabled=true;
+  refresh();
+ });
  refresh();
  form.onsubmit=async event=>{
   event.preventDefault();

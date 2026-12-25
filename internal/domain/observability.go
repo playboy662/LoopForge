@@ -25,6 +25,7 @@ type TelemetrySource struct {
 
 // TelemetryContext correlates all three platform layers plus product context.
 type TelemetryContext struct {
+	ProductTarget *BusinessModule `json:"productTarget,omitempty"`
 	// Language is pinned when the run starts so retries and child runs use the same language.
 	Language        string `json:"language,omitempty"`
 	ExecutionPinned bool   `json:"executionPinned,omitempty"`

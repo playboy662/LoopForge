@@ -90,7 +90,7 @@ func (r *CatalogRepo) PutSkillFiles(skillID string, files []SkillFileInput) erro
 				return err
 			}
 		}
-		return refreshSkillFileRefs(tx, skillID, now)
+		return r.refreshSkillFileRefs(tx, skillID, now)
 	})
 }
 
@@ -156,6 +156,7 @@ func (r *CatalogRepo) PutSkillSnapshot(v domain.SkillDefinition, files []SkillFi
 				return ErrSkillChanged
 			}
 			v.ID = row.ID
+			v.Disabled = current.Disabled
 			if err := tx.Model(&row).Updates(map[string]any{
 				"name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(now),
 			}).Error; err != nil {
@@ -170,7 +171,7 @@ func (r *CatalogRepo) PutSkillSnapshot(v domain.SkillDefinition, files []SkillFi
 				return err
 			}
 		}
-		return refreshSkillFileRefs(tx, v.ID, now)
+		return r.refreshSkillFileRefs(tx, v.ID, now)
 	})
 }
 
@@ -203,7 +204,7 @@ func (r *CatalogRepo) DeleteSkillFile(skillID, path string) error {
 		if err := tx.Where("skill_id = ? AND path = ?", skillID, path).Delete(&skillFileRow{}).Error; err != nil {
 			return err
 		}
-		return refreshSkillFileRefs(tx, skillID, now)
+		return r.refreshSkillFileRefs(tx, skillID, now)
 	})
 }
 
@@ -215,8 +216,8 @@ func (r *CatalogRepo) DeleteSkillFiles(skillID string) error {
 
 // refreshSkillFileRefs rewrites the fileRefs manifest on the skill payload
 // from the skill_files table, which is the source of truth.
-func refreshSkillFileRefs(tx *gorm.DB, skillID string, now time.Time) error {
-	skill, ok := payloadOne[domain.SkillDefinition](tx, "skills", skillID)
+func (r *CatalogRepo) refreshSkillFileRefs(tx *gorm.DB, skillID string, now time.Time) error {
+	skill, ok := payloadOne[domain.SkillDefinition](r.locking(tx), "skills", skillID)
 	if !ok {
 		return fmt.Errorf("skill %s not found", skillID)
 	}

@@ -266,6 +266,7 @@ async function saveCustomMCP(e){
   try{
     if(editing){
       Object.assign(server,{id:editing.id,scope:editing.scope,projectId:editing.projectId||'',ownerUserId:editing.ownerUserId||0,marketId:'',iconUrl:''});
+      if(editing.disabled)server.disabled=true;
       saved=await api('/api/mcp-servers',{method:'PUT',body:JSON.stringify(server)});
     }else{
       saved=await api('/api/mcp-servers/custom',{method:'POST',body:JSON.stringify({server,scope,projectId})});
@@ -299,7 +300,88 @@ async function saveCustomMCP(e){
     }
   }
 }
+const mcpStatusPending=new Set();
+function canManageMCPStatus(item){
+  if(!item?.id)return false;
+  if(item.scope==='personal'){
+    const uid=state.currentUser&&!state.currentUser.isGuest?Number(state.currentUser.id):0;
+    return uid>0&&Number(item.ownerUserId)===uid;
+  }
+  const pid=String(item.projectId||'').trim();
+  if(pid){
+    const owned=typeof catalogOwned==='function'?catalogOwned(pid):pid===state.projectFilter;
+    return owned&&(typeof issueProjectWritable!=='function'||issueProjectWritable(pid));
+  }
+  return typeof isPlatformAdmin==='function'&&isPlatformAdmin();
+}
+function mcpEnabledStatusLabel(disabled){return disabled?lfT('已禁用','Disabled'):lfT('已启用','Enabled')}
+function mcpEnabledSwitchLabel(item){
+  const disabled=!!item?.disabled,name=item?.name||item?.id||'MCP';
+  return lfT(`${disabled?'启用':'禁用'} MCP ${name}`,`${disabled?'Enable':'Disable'} MCP ${name}`);
+}
+function mcpStatusControlHTML(item){
+  const disabled=!!item?.disabled,label=mcpEnabledStatusLabel(disabled);
+  const badge=`<span class="hui-badge" data-size="sm" data-tone="${disabled?'neutral':'success'}" data-mcp-status-badge><span class="hui-badge-label">${escapeHTML(label)}</span></span>`;
+  const toggle=canManageMCPStatus(item)
+    ?`<input type="checkbox" role="switch" class="hui-switch mcp-status-switch" data-mcp-toggle="${escapeHTML(item.id)}" ${disabled?'':'checked'} ${mcpStatusPending.has(item.id)?'disabled':''} aria-label="${escapeHTML(mcpEnabledSwitchLabel(item))}" data-i18n-data-attrs="aria-label">`
+    :'';
+  return `<div class="mcp-card-status" data-mcp-toggle-wrap>${badge}${toggle}</div>`;
+}
+function syncMCPCardEnabledState(card,item){
+  if(!card||!item)return;
+  const disabled=!!item.disabled;
+  card.classList.toggle('is-disabled',disabled);
+  const badge=card.querySelector('[data-mcp-status-badge]');
+  if(badge){
+    badge.dataset.tone=disabled?'neutral':'success';
+    const labelEl=badge.querySelector('.hui-badge-label');
+    if(labelEl)labelEl.textContent=mcpEnabledStatusLabel(disabled);
+  }
+  const sw=card.querySelector('[data-mcp-toggle]');
+  if(sw){
+    sw.checked=!disabled;
+    sw.setAttribute('aria-label',mcpEnabledSwitchLabel(item));
+  }
+}
+async function toggleMCPEnabled(id,nextEnabled,control){
+  if(!id||mcpStatusPending.has(id))return;
+  const current=(state.data?.mcpServers||[]).find(item=>item.id===id);
+  if(!current)return;
+  if(!canManageMCPStatus(current)){
+    if(control?.isConnected)control.checked=!current.disabled;
+    toast(lfT('无权限修改该 MCP 状态','You do not have permission to change this MCP’s status'),'err');
+    return;
+  }
+  const enabled=typeof nextEnabled==='boolean'?nextEnabled:!!current.disabled;
+  mcpStatusPending.add(id);
+  if(control?.isConnected)control.disabled=true;
+  const viewActive=()=>$('#mcpView')?.classList.contains('active');
+  try{
+    const saved=await api(`/api/mcp-servers/${encodeURIComponent(id)}/enabled`,{method:'POST',body:JSON.stringify({enabled})});
+    const nextDisabled=typeof saved?.disabled==='boolean'?saved.disabled:!enabled;
+    const target=(state.data?.mcpServers||[]).find(item=>item.id===id);
+    if(target)target.disabled=nextDisabled;
+    const card=control?.isConnected?control.closest('[data-mcp-id]'):null;
+    if(card&&target)syncMCPCardEnabledState(card,target);
+    else if(viewActive())renderMCPManagement();
+    toast(nextDisabled?lfT('MCP 已禁用','MCP disabled'):lfT('MCP 已启用','MCP enabled'),'ok');
+  }catch(err){
+    const latest=(state.data?.mcpServers||[]).find(item=>item.id===id);
+    const fallbackChecked=latest?!latest.disabled:!enabled;
+    if(control?.isConnected){control.disabled=false;control.checked=fallbackChecked}
+    else if(viewActive())renderMCPManagement();
+    toast(catalogStatusError(err,enabled,lfT('MCP 状态切换失败','Could not update MCP status')),'err');
+  }finally{
+    mcpStatusPending.delete(id);
+    if(control?.isConnected)control.disabled=false;
+    else if(typeof document!=='undefined'&&typeof CSS!=='undefined'&&CSS.escape){
+      const live=document.querySelector(`#mcpMarketGrid [data-mcp-toggle="${CSS.escape(id)}"]`);
+      if(live)live.disabled=false;
+    }
+  }
+}
 function renderMCPManagement(){
+  closeCatalogMenu?.();
   const grid=$('#mcpMarketGrid'),hint=$('#mcpScopeHint');if(!grid||!hint)return;
   state.mcpTab='installed';
   const personal=state.mcpScope==='personal';
@@ -320,22 +402,39 @@ function renderMCPManagement(){
   const pagedMCP=paginateList('mcp',matchedInstalled);
   const catalog=personal?'':mcpCatalogSuggestionsHTML(installed,query);
   const cards=pagedMCP.items.map(item=>{
-    const id=escapeHTML(item.id),http=item.transport==='http';
+    const id=escapeHTML(item.id),http=item.transport==='http',disabled=!!item.disabled;
     const test=http?`<button class="button ghost small" type="button" data-mcp-probe="${id}">${lfT('测试连接','Test connection')}</button>`:'';
     const debug=http?'<p class="mcp-probe-output" data-mcp-probe-result role="status"></p>':`<details class="mcp-stdio-help"><summary>${lfT('如何在沙箱里验证','Verify in a sandbox')}</summary><p>${lfT('绑定到角色或脚本后，在任务沙箱内运行：','Attach to a role or script and run this inside its sandbox:')} <code>agentflow mcp tools ${id}</code></p></details>`;
-    return `<article class="mcp-market-card is-installed"><div class="mcp-card-head"><span class="mcp-card-logo">${mcpMarketLogo(item)}</span><div><h3 data-i18n-skip>${escapeHTML(item.name)}</h3><small${personal?'':' data-i18n-skip'}>${personal?'个人专属':escapeHTML(project?.name||item.projectId)}</small></div><span class="mcp-installed-badge ${item.marketId?'is-market':'is-custom'}">${item.marketId?'市场':'自定义'}</span></div><p${item.description?' data-i18n-skip':''}>${escapeHTML(item.description||'暂无说明')}</p><div class="mcp-card-meta"><span>${mcpAuthSummary(item)}</span><span>${escapeHTML(item.transport||'stdio')}</span></div><div class="mcp-card-actions"><div class="mcp-action-buttons">${test}${item.marketId?'':`<button class="button ghost small" type="button" data-mcp-edit="${id}">修改</button>`}<button class="button ghost small danger" type="button" data-mcp-remove="${id}">移除</button></div></div>${debug}</article>`;
+    return `<article class="mcp-market-card is-installed${disabled?' is-disabled':''}" data-mcp-id="${id}"><div class="mcp-card-head"><span class="mcp-card-logo">${mcpMarketLogo(item)}</span><div><h3 data-i18n-skip>${escapeHTML(item.name)}</h3><small${personal?'':' data-i18n-skip'}>${personal?'个人专属':escapeHTML(project?.name||item.projectId)}</small></div><span class="mcp-installed-badge ${item.marketId?'is-market':'is-custom'}">${item.marketId?'市场':'自定义'}</span>${canManageMCPStatus(item)?catalogMoreButton(item):''}</div><p${item.description?' data-i18n-skip':''}>${escapeHTML(item.description||'暂无说明')}</p><div class="mcp-card-meta"><span>${mcpAuthSummary(item)}</span><span>${escapeHTML(item.transport||'stdio')}</span></div><div class="mcp-card-actions">${mcpStatusControlHTML(item)}<div class="mcp-action-buttons">${test}${item.marketId?'':`<button class="button ghost small" type="button" data-mcp-edit="${id}">修改</button>`}</div></div>${debug}</article>`;
   }).join('');
   grid.innerHTML=catalog+(cards||(query?'<div class="mcp-market-empty"><b>没有匹配的 MCP</b><p>换个关键词试试。</p></div>':`<div class="mcp-market-empty"><b>当前范围还没有 MCP</b><p>${lfT(`点击右上角「添加 MCP」，${personal?'创建个人专属配置':'为本项目接入工具'}。`,personal?'Click “Add MCP” in the top right to create a personal MCP configuration.':'Click “Add MCP” in the top right to connect tools for this project.')}</p></div>`));
   if(cards)grid.insertAdjacentHTML('beforeend',pagerHTML('mcp',pagedMCP));
   bindMCPLogoFallbacks(grid);
+  grid.querySelectorAll('[data-mcp-toggle-wrap]').forEach(wrap=>{
+    wrap.onclick=e=>e.stopPropagation();
+    wrap.onkeydown=e=>e.stopPropagation();
+  });
+  grid.querySelectorAll('[data-mcp-toggle]').forEach(sw=>{
+    sw.onclick=e=>e.stopPropagation();
+    sw.onkeydown=e=>e.stopPropagation();
+    sw.onchange=e=>{e.stopPropagation();toggleMCPEnabled(sw.dataset.mcpToggle,sw.checked,sw)};
+  });
   grid.querySelectorAll('[data-mcp-install]').forEach(button=>button.onclick=()=>installMarketMCP(button.dataset.mcpInstall,button));
   grid.querySelectorAll('[data-mcp-edit]').forEach(button=>button.onclick=()=>openCustomMCPModal(state.data.mcpServers.find(item=>item.id===button.dataset.mcpEdit)));
   grid.querySelectorAll('[data-mcp-probe]').forEach(button=>button.onclick=()=>probeInstalledMCP(button.dataset.mcpProbe,button));
-  grid.querySelectorAll('[data-mcp-remove]').forEach(button=>button.onclick=()=>removeInstalledMCP(button.dataset.mcpRemove,button));
+  bindCatalogMore(grid,'mcpServers');
   bindPager(grid);
 }
-async function removeInstalledMCP(id,button){
-  if(!await afConfirm({title:'移除 MCP 确认',message:'移除后，引用这个 MCP 的角色将无法再调用它。确定移除？',confirmText:'确认移除',isDanger:true}))return;
-  button.disabled=true;
-  try{await api(`/api/mcp-servers?id=${encodeURIComponent(id)}`,{method:'DELETE'});state.data.mcpServers=state.data.mcpServers.filter(item=>item.id!==id);renderMCPManagement();renderAgents();toast('MCP 已移除','ok')}catch(e){toast(e.message,'err');button.disabled=false}
+function mcpDeleteReason(item){
+  if(!canManageMCPStatus(item))return '无权限删除此 MCP';
+  if(!item.disabled)return lfT('请先停用','Disable first');
+  if(state.data.agents?.some(a=>a.mcpServers?.includes(item.id)))return lfT('请先解除角色对该 MCP 的引用。','Remove role references to this MCP first.');
+  return '';
+}
+async function removeInstalledMCP(id){
+  const item=state.data.mcpServers?.find(x=>x.id===id);
+  if(!item)return;
+  return deleteCatalogItem('mcpServers',item,mcpDeleteReason,{title:'删除 MCP 确认',message:`确认删除已安装的 MCP「${item.name||id}」？此操作不可恢复。`},()=>{
+    renderMCPManagement();renderAgents();toast('MCP 已删除','ok');
+  });
 }

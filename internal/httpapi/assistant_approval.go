@@ -308,6 +308,9 @@ func (h *assistantHandlers) assistantDraftWarnings(d assistantDraft) []string {
 		if !ok {
 			return []string{fmt.Sprintf("角色 %s 不存在，执行将失败", id)}
 		}
+		if !agent.Disabled {
+			return []string{repo.EnabledDeleteMessage}
+		}
 		out := []string{}
 		if agent.Shared {
 			out = append(out, "共享状态的角色不能删除，请先取消共享")
@@ -315,19 +318,25 @@ func (h *assistantHandlers) assistantDraftWarnings(d assistantDraft) []string {
 		if names := h.repo.WorkflowNamesUsingAgent(agent); len(names) > 0 {
 			out = append(out, fmt.Sprintf("角色仍被 %d 个流程引用（%s），请先解除引用", len(names), strings.Join(names, "、")))
 		}
-		return out
+		return h.deleteReferenceWarnings("agents", id, out)
 	case "rules_delete":
 		rule, ok := h.repo.Rule(id)
 		if !ok {
 			return []string{fmt.Sprintf("规则 %s 不存在，执行将失败", id)}
 		}
-		return sharedAssetWarnings("规则", rule.Shared, h.agentNamesReferencing("rule", id), "角色")
+		if !rule.Disabled {
+			return []string{repo.EnabledDeleteMessage}
+		}
+		return h.deleteReferenceWarnings("rules", id, sharedAssetWarnings("规则", rule.Shared, h.agentNamesReferencing("rule", id), "角色"))
 	case "skills_delete":
 		skill, ok := h.repo.Skill(id)
 		if !ok {
 			return []string{fmt.Sprintf("技能 %s 不存在，执行将失败", id)}
 		}
-		return sharedAssetWarnings("技能", skill.Shared, h.agentNamesReferencing("skill", id), "角色")
+		if !skill.Disabled {
+			return []string{repo.EnabledDeleteMessage}
+		}
+		return h.deleteReferenceWarnings("skills", id, sharedAssetWarnings("技能", skill.Shared, h.agentNamesReferencing("skill", id), "角色"))
 	case "sandboxes_delete":
 		if strings.EqualFold(id, "local") || strings.EqualFold(id, repo.GenericDockerSandboxID) {
 			return []string{fmt.Sprintf("内置沙箱 %s 不能删除", id)}
@@ -336,7 +345,10 @@ func (h *assistantHandlers) assistantDraftWarnings(d assistantDraft) []string {
 		if !ok {
 			return []string{fmt.Sprintf("沙箱 %s 不存在，执行将失败", id)}
 		}
-		return sharedAssetWarnings("沙箱", item.Shared, h.workflowNamesReferencingSandbox(id), "流程")
+		if !item.Disabled {
+			return []string{repo.EnabledDeleteMessage}
+		}
+		return h.deleteReferenceWarnings("sandboxes", id, sharedAssetWarnings("沙箱", item.Shared, h.workflowNamesReferencingSandbox(id), "流程"))
 	case "workflows_delete":
 		return h.workflowDeleteWarnings(id)
 	default:
@@ -344,8 +356,7 @@ func (h *assistantHandlers) assistantDraftWarnings(d assistantDraft) []string {
 	}
 }
 
-// workflowDeleteWarnings 汇总删除 LOOP 前的冲突：通用模板不可删、仍有进行中的
-// 运行、仍被未关闭的 Issue 绑定。
+// workflowDeleteWarnings 与删除接口一致，保留需求选择，不要求先改绑。
 func (h *assistantHandlers) workflowDeleteWarnings(id string) []string {
 	workflow, ok := h.repo.Workflow(id)
 	if !ok {
@@ -354,6 +365,14 @@ func (h *assistantHandlers) workflowDeleteWarnings(id string) []string {
 	out := []string{}
 	if workflow.Generic {
 		out = append(out, "通用模板不可删除，如需修改请直接保存新版本")
+	} else if !workflow.Disabled {
+		msg := repo.EnabledDeleteMessage
+		if workflow.Status == "archived" {
+			msg = "请先恢复已归档的 LOOP。" + msg
+		}
+		out = append(out, msg)
+	} else if workflow.Shared {
+		out = append(out, "共享状态的 LOOP 不能删除，请先取消共享")
 	}
 	running := 0
 	for _, run := range h.repo.Runs() {
@@ -364,16 +383,14 @@ func (h *assistantHandlers) workflowDeleteWarnings(id string) []string {
 	if running > 0 {
 		out = append(out, fmt.Sprintf("该 LOOP 还有 %d 个进行中的运行，请先终止后再删除", running))
 	}
-	var boundIssues []string
-	for _, issue := range h.repo.Issues() {
-		if issue.WorkflowID == id && issue.Status != "closed" {
-			boundIssues = append(boundIssues, issue.ID)
-		}
+	return h.deleteReferenceWarnings("workflows", id, out)
+}
+
+func (h *assistantHandlers) deleteReferenceWarnings(kind, id string, warnings []string) []string {
+	if len(warnings) == 0 && h.repo.CheckDeleteReferences(kind, id) != nil {
+		return []string{"仍有配置引用此项或无法核实引用，暂不能删除"}
 	}
-	if len(boundIssues) > 0 {
-		out = append(out, fmt.Sprintf("该 LOOP 仍被 %d 个未关闭的 Issue 绑定（%s），请先改绑", len(boundIssues), strings.Join(boundIssues, "、")))
-	}
-	return out
+	return warnings
 }
 
 func sharedAssetWarnings(kind string, shared bool, refNames []string, refKind string) []string {

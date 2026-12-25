@@ -113,6 +113,7 @@ func (r *SpacesRepo) PutSpaceArtifact(v domain.SpaceArtifact, baseVersion int) (
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		var row spaceArtifactRow
+		var old domain.SpaceArtifact
 		err := tx.Table("space_artifacts").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", v.ID).Take(&row).Error
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
@@ -123,7 +124,6 @@ func (r *SpacesRepo) PutSpaceArtifact(v domain.SpaceArtifact, baseVersion int) (
 		case err != nil:
 			return err
 		default:
-			var old domain.SpaceArtifact
 			if json.Unmarshal(row.Payload, &old) != nil || old.SpaceID != v.SpaceID {
 				return fmt.Errorf("artifact %s belongs to another space", v.ID)
 			}
@@ -133,6 +133,9 @@ func (r *SpacesRepo) PutSpaceArtifact(v domain.SpaceArtifact, baseVersion int) (
 			v.Version, v.CreatedAt = old.Version+1, old.CreatedAt
 		}
 		v.UpdatedAt = now
+		if err := checkNewBindings(tx, v, old); err != nil {
+			return err
+		}
 		if err := upsert(tx, "space_artifacts", map[string]any{
 			"id": v.ID, "space_id": v.SpaceID, "kind": v.Kind, "version": v.Version,
 			"payload": mustJSON(v), "created_at": timePtr(v.CreatedAt), "updated_at": timePtr(v.UpdatedAt),

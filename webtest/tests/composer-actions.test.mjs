@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadApp, settle } from '../lib/load-app.mjs';
+import { loadApp, settle, chooseOption } from '../lib/load-app.mjs';
 
 test('draft restore brings back the description, repositories, branch and target', async (t) => {
   const app = await loadApp();
@@ -83,3 +83,54 @@ test('pushing an existing issue to TAPD from the detail page updates it and repo
   await app.evaluate(`pushIssueToTAPDFromDetail('issue-1')`);
   assert.match($('#toastContainer').textContent, /tapd down/);
 });
+
+for (const mode of ['manual', 'matched']) {
+  test('disabled module recommendation requires a choice - ' + mode, async t => {
+    const app = await loadApp();
+    t.after(app.close);
+    const $ = s => app.document.querySelector(s);
+    const module = {name:'demo', workflowId:'disabled', repositoryIds:['repo-1'], productRepositoryId:'repo-1'};
+    app.evaluate(`
+      currentProject().businessModules=[${JSON.stringify(module)},{name:'plain',repositoryIds:[]}];
+      state.data.workflows.push({...state.data.workflows[0],id:'disabled',disabled:true});
+      openRequirementWizard(); $('#reqTitle').value='demo'; renderReqFooter();
+    `);
+    assert.equal($('#reqWorkflow').value, 'flow-1');
+    if (mode === 'matched') {
+      app.router.post('/api/projects/project-1/module-preview', {matches:[{module}],warnings:[]});
+      await $('#reqBusinessModule button').onclick();
+    } else {
+      chooseOption($('#reqModuleSelect'), 'demo');
+    }
+    assert.equal($('#reqModuleSelect').value, 'demo');
+    assert.equal($('#reqWorkflow').value, '');
+    assert.match($('#reqReadiness').textContent, /禁用|不可用/);
+    assert.ok($('#reqCreate').disabled && $('#reqCreateChat').disabled);
+    await app.evaluate('createIssueFromChat("local")');
+    const posts = () => app.router.calls.filter(c => c.method === 'POST' && c.path === '/api/issues');
+    assert.equal(posts().length, 0);
+    app.evaluate('restoreRequirementComposer()');
+    assert.equal($('#reqWorkflow').value, '');
+    app.evaluate("setReqDelivery('none')");
+    assert.equal($('#reqCreate').disabled, false);
+    app.evaluate("setReqDelivery('sop')");
+    assert.equal($('#reqCreate').disabled, true);
+    chooseOption($('#reqWorkflow'), 'flow-1');
+    assert.equal($('#reqCreate').disabled, false);
+    app.evaluate('restoreRequirementComposer()');
+    assert.equal($('#reqWorkflow').value, 'flow-1');
+    app.router.post('/api/issues', {error:'mock stop'}, 409);
+    await app.evaluate('createIssueFromChat("local")');
+    assert.equal(posts()[0].body.workflowId, 'flow-1');
+    assert.equal(posts()[0].body.businessModule, 'demo');
+    chooseOption($('#reqModuleSelect'), 'demo');
+    assert.equal($('#reqWorkflow').value, '');
+    app.evaluate("setReqDelivery('none')");
+    await app.evaluate('createIssueFromChat("local")');
+    assert.equal(posts()[1].body.sopMode, 'none');
+    assert.equal(posts()[1].body.workflowId, '');
+    app.evaluate("setReqDelivery('sop')");
+    chooseOption($('#reqModuleSelect'), 'plain');
+    assert.equal($('#reqWorkflow').value, 'flow-1');
+  });
+}

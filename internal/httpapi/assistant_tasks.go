@@ -91,6 +91,10 @@ func (h *assistantHandlers) putTask(c *gin.Context) {
 			c.JSON(400, gin.H{"error": err.Error()})
 			return
 		}
+		if err := h.validateScheduleReferencesEnabled(task.ProjectID, refs, existing.References, existing.ID == "" || task.ProjectID != existing.ProjectID || (task.Enabled && !existing.Enabled)); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
 		task.References = refs
 	}
 

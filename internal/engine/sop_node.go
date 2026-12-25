@@ -108,7 +108,7 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 		exec.WorkspaceRunID = workspaceRunID(parent)
 		exec.RunID = ""
 		exec.TraceID = parent.ExecutionContext.TraceID
-		started, err := e.StartWithRepositories(ctx, childID, childInput, parent.RepositoryContexts(), exec)
+		started, err := e.startWithRepositories(ctx, childID, childInput, parent.RepositoryContexts(), exec, true)
 		if err != nil {
 			fail(fmt.Errorf(lang.Text("启动子 LOOP：%w", "Start the child LOOP: %w"), err))
 			return

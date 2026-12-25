@@ -31,7 +31,7 @@ type assistantMCPCall struct {
 func assistantOutboundMCPServers(items []domain.MCPServerDefinition, projectID string, userID int64) []domain.MCPServerDefinition {
 	out := []domain.MCPServerDefinition{}
 	for _, item := range visibleMCPServersForUser(items, userID, nil) {
-		if !assistantMCPInProject(item, projectID) {
+		if item.Disabled || !assistantMCPInProject(item, projectID) {
 			continue
 		}
 		out = append(out, item)
@@ -452,6 +452,9 @@ func (h *assistantHandlers) callAssistantMCPContext(ctx context.Context, user do
 		return "", fmt.Errorf("请先在顶栏选择项目后再调用项目 MCP")
 	}
 	server, ok := h.lookupAssistantMCP(projectID, user.ID, call.Server)
+	if server.Disabled {
+		return "", fmt.Errorf("MCP %q 已禁用，请先启用或更换 MCP", server.ID)
+	}
 	if !ok {
 		return "", fmt.Errorf("当前项目没有名为 %q 的 MCP，或你无权使用", strings.TrimSpace(call.Server))
 	}
@@ -492,12 +495,19 @@ func (h *assistantHandlers) lookupAssistantMCP(projectID string, userID int64, r
 	if ref == "" {
 		return domain.MCPServerDefinition{}, false
 	}
-	for _, item := range assistantOutboundMCPServers(h.repo.MCPServers(), projectID, userID) {
-		if item.ID == ref || strings.EqualFold(item.Name, ref) || strings.EqualFold(item.MarketID, ref) {
+	var alias domain.MCPServerDefinition
+	for _, item := range visibleMCPServersForUser(h.repo.MCPServers(), userID, nil) {
+		if !assistantMCPInProject(item, projectID) {
+			continue
+		}
+		if item.ID == ref {
 			return item, true
 		}
+		if alias.ID == "" && (strings.EqualFold(item.Name, ref) || strings.EqualFold(item.MarketID, ref)) {
+			alias = item
+		}
 	}
-	return domain.MCPServerDefinition{}, false
+	return alias, alias.ID != ""
 }
 
 func bindAssistantMCP(st *repo.Store, server domain.MCPServerDefinition, user domain.User) (domain.MCPServerDefinition, error) {

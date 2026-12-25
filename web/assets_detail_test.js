@@ -56,7 +56,7 @@ function reset(type, data) {
   };
 }
 
-// ---------- Cards: three share states, no actions on the card ----------
+// ---------- Cards: only managed cards expose the more menu ----------
 reset('rules', {
   rules: [
     { id: 'core', name: 'LoopForge 核心规则', description: '通用纪律', projectId: 'p1', shared: false, priority: 110, global: true, workflowIds: ['a', 'b'] },
@@ -78,7 +78,12 @@ const foreign = ctx.assetCardHTML(ctx.state.data.rules[2]);
 assert.ok(foreign.includes('<span class="asset-status is-from"><i></i>来自 <span data-i18n-skip>平台公共</span></span>'), foreign);
 assert.ok(foreign.includes('查看<i data-icon="chevron-right">'), foreign);
 for (const html of [own, shared, foreign]) {
-  assert.ok(!/<button/.test(html), 'cards carry no buttons');
+  assert.strictEqual(html.includes('data-catalog-more'),html!==foreign);
+  if (html !== foreign) {
+    const more = html.match(/<button[^>]*data-catalog-more[^>]*>.*?<\/button>/)?.[0] || '';
+    assert.ok(more.includes('class="catalog-more"'), 'use the compact button without global button styles');
+    assert.strictEqual((more.match(/<circle /g) || []).length, 3, 'show dots before icon hydration');
+  }
   assert.ok(!/data-(share|delete)-asset/.test(html), 'share/delete moved off the card');
   assert.ok(!/class="[^"]*\bopen\b/.test(html), 'card classes must not collide with .open menu state');
 }
@@ -111,24 +116,23 @@ ctx.state.ruleScope = 'project';
 // ---------- Detail head: owned, new, read-only, delete blocked ----------
 const buttons = html => (html.match(/data-asset-(back|cancel|share|delete|save)\b/g) || []).map(s => s.replace('data-asset-', ''));
 let head = ctx.assetDetailHeadHTML({ id: 'plain', name: 'Plain', projectId: 'p1', shared: false }, {});
-assert.deepStrictEqual(buttons(head), ['back', 'share', 'delete', 'save']);
-assert.ok(head.includes('共享给其他项目') && head.includes('未共享') && head.includes('删除规则'));
+assert.deepStrictEqual(buttons(head), ['back', 'share', 'save']);
+assert.ok(head.includes('共享给其他项目') && head.includes('未共享') && !head.includes('删除规则'));
 assert.ok(head.includes('data-asset-dirty hidden'), 'dirty hint hidden until edited');
 assert.ok(head.includes('type="submit" form="assetForm"'), 'head save submits the persistent form');
-assert.ok(!head.includes('data-asset-delete disabled'), 'unblocked delete stays enabled');
+assert.ok(!head.includes('data-asset-delete'));
 assert.ok(ctx.assetDetailHeadHTML({ id: 'plain', name: 'Plain', projectId: 'p1' }, { dirty: true }).includes('data-asset-dirty >'));
 
 head = ctx.assetDetailHeadHTML({ id: 'go-sql', name: 'Go', projectId: 'p1', shared: true }, {});
 assert.ok(head.includes('取消共享') && head.includes('asset-badge is-on">已共享'));
-assert.ok(head.includes('data-asset-delete disabled aria-disabled="true"'));
-assert.ok(head.includes('共享状态的规则不能删除，请先取消共享'), 'shared reason is written out');
-
-head = ctx.assetDetailHeadHTML(ctx.state.data.rules[0], {});
-assert.ok(head.includes('data-asset-delete disabled') && head.includes('仍被 1 个角色引用（需求澄清）'), head);
+assert.ok(!head.includes('data-asset-delete'));
+assert.match(ctx.assetDeleteBlocked(ctx.state.data.rules[0]),/请先停用/);
+assert.match(ctx.assetDeleteBlocked({...ctx.state.data.rules[1],disabled:true}),/请先取消共享/);
+assert.match(ctx.assetDeleteBlocked({...ctx.state.data.rules[0],disabled:true}),/仍被 1 个角色引用（需求澄清）/);
 
 reset('sandboxes', { sandboxes: [{ id: 'generic-docker', name: '通用 Docker', projectId: 'p1', driver: 'docker' }] });
 head = ctx.assetDetailHeadHTML(ctx.state.data.sandboxes[0], {});
-assert.ok(head.includes('内置沙箱 generic-docker 不能删除'), 'builtin reason');
+assert.match(ctx.assetDeleteBlocked(ctx.state.data.sandboxes[0]),/内置沙箱 generic-docker 不能删除/);
 assert.ok(ctx.assetOverviewCardHTML(ctx.state.data.sandboxes[0]).includes('<dt>类型</dt><dd>内置</dd>'));
 assert.ok(ctx.assetCardHTML({ id: 'd', projectId: 'p1', driver: 'docker', dockerfile: { content: 'FROM x\nRUN y\n' } }).includes('Dockerfile 2 行'));
 assert.ok(ctx.assetCardHTML({ id: 'd', projectId: 'p1', driver: 'docker' }).includes('Docker'));

@@ -29,6 +29,11 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 	if !template.AutoSelectSandbox && template.SandboxProfileID == "" {
 		return domain.WorkflowDefinition{}, errors.New("当前项目没有可用沙箱，请先在「沙箱管理」创建或共享一个沙箱")
 	}
+	if !template.AutoSelectSandbox {
+		if p, ok := h.repo.Sandbox(template.SandboxProfileID); ok && p.Disabled {
+			return domain.WorkflowDefinition{}, fmt.Errorf("沙箱 %q 已禁用，请先启用或更换沙箱", p.ID)
+		}
+	}
 	if err := ensureDefaultProjectMCPs(h.repo, projectID); err != nil {
 		return domain.WorkflowDefinition{}, fmt.Errorf("安装默认 MCP: %w", err)
 	}
@@ -104,7 +109,12 @@ func (h *catalogHandlers) cloneGenericTemplateAgents(workflowID, projectID strin
 		// owns it) hold a deterministic <id>-<project> clone instead; reuse it
 		// so re-adopting the template never duplicates the roles.
 		if existing, found := findGenericProjectClone(source.ID, projectID, h.repo.Agent, func(a domain.AgentDefinition) string { return a.ProjectID }); found {
-			h.upgradeGenericTemplateAgent(&existing, source, projectID, now)
+			if err := h.upgradeGenericTemplateAgent(&existing, source, projectID, now); err != nil {
+				return nil, err
+			}
+			if err := h.repo.ValidateAgentAssetsEnabled(existing, domain.AgentDefinition{}, projectID); err != nil {
+				return nil, err
+			}
 			remap[source.ID] = existing.ID
 			continue
 		}
@@ -130,17 +140,17 @@ func (h *catalogHandlers) cloneGenericTemplateAgents(workflowID, projectID strin
 // none: a clone adopted before the project installed the template MCP stays
 // unbound, and re-adopting is the documented way to pick the install up. A
 // role with any binding may hold deliberate local edits and is left alone.
-func (h *catalogHandlers) upgradeGenericTemplateAgent(existing *domain.AgentDefinition, source domain.AgentDefinition, projectID string, now time.Time) {
+func (h *catalogHandlers) upgradeGenericTemplateAgent(existing *domain.AgentDefinition, source domain.AgentDefinition, projectID string, now time.Time) error {
 	if len(existing.MCPServers) > 0 || len(source.MCPServers) == 0 {
-		return
+		return nil
 	}
 	resolved := h.resolveGenericTemplateMCP(source.MCPServers, projectID)
 	if len(resolved) == 0 {
-		return
+		return nil
 	}
 	existing.MCPServers = resolved
 	existing.UpdatedAt = now
-	_ = h.repo.PutAgent(*existing)
+	return h.repo.PutAgent(*existing)
 }
 
 func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinition, projectID string, now time.Time, lang locale.Language) (map[string]string, error) {
@@ -308,11 +318,17 @@ func (h *catalogHandlers) genericTemplateSandbox(preferred, projectID string) st
 		return profile.ID
 	}
 	for _, profile := range h.repo.Sandboxes() {
+		if profile.Disabled {
+			continue
+		}
 		if profile.ProjectID == projectID {
 			return profile.ID
 		}
 	}
 	for _, profile := range h.repo.Sandboxes() {
+		if profile.Disabled {
+			continue
+		}
 		if profile.Shared || profile.ProjectID == "" {
 			return profile.ID
 		}

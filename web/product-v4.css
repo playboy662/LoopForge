@@ -3021,11 +3021,14 @@ html[data-theme="dark"] #runnersView .runner-runtime-icon:is(.codex,.claude-code
 /* --- 角色定义页：单行列表 --- */
 #agentsView .agent-list-table{display:block;width:100%;margin:4px 0 0;container:agent-list / inline-size}
 #agentsView .agent-row{
-  display:grid;grid-template-columns:minmax(0,1fr) 180px 180px 200px 32px;align-items:center;gap:16px;
+  display:grid;grid-template-columns:minmax(0,1fr) 116px 172px 172px 192px 32px;align-items:center;gap:16px;
   height:72px;padding:0 14px;border-radius:var(--hu-r);color:var(--hu-text);font-size:14px;cursor:pointer;outline:0;
   transition:background-color var(--hu-dur);
 }
 #agentsView .agent-row>*{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#agentsView .agent-row-status{display:flex;align-items:center;gap:8px;overflow:visible}
+#agentsView .agent-row.is-disabled .agent-row-who b{color:var(--hu-muted)}
+#agentsView .agent-row.is-disabled .agent-row-model:not(.none){color:var(--hu-muted)}
 #agentsView .agent-row-head{height:34px;cursor:default;color:var(--hu-faint);font-size:12px}
 #agentsView .agent-row-head>.agent-col-uses{text-align:right}
 #agentsView .agent-row:not(.agent-row-head):hover,#agentsView .agent-row.menu-open{background:var(--hu-hover)}
@@ -3068,21 +3071,24 @@ html[data-theme="dark"] #runnersView .runner-runtime-icon:is(.codex,.claude-code
 #agentsView .agent-row-menu button.danger{color:var(--hu-danger)}
 #agentsView .agent-row-menu button[disabled]{color:var(--hu-faint);background:none;cursor:not-allowed}
 #agentsView .agent-row-menu hr{margin:4px 0;border:0;border-top:1px solid var(--hu-border)}
-#agentsView .agent-row-menu small{display:block;padding:2px 10px 6px;color:var(--hu-faint);font-size:12px;line-height:1.45;white-space:normal}
 @media (max-width:960px){
   #agentsView .agent-search{width:180px}
 }
 /* The settings sidebar narrows the list without changing the viewport, so the
    columns follow the list width. */
 #agentsView .agent-row-owner{display:none}
-@container agent-list (max-width:880px){
-  #agentsView .agent-row{grid-template-columns:minmax(0,1fr) 150px 140px 32px}
+@container agent-list (max-width:960px){
+  #agentsView .agent-row{grid-template-columns:minmax(0,1fr) 114px 150px 140px 32px}
   #agentsView .agent-row>.agent-col-config{display:none}
 }
-@container agent-list (max-width:600px){
-  #agentsView .agent-row{grid-template-columns:minmax(0,1fr) 150px 32px}
+@container agent-list (max-width:680px){
+  #agentsView .agent-row{grid-template-columns:minmax(0,1fr) 114px 140px 32px}
   #agentsView .agent-row>.agent-col-uses{display:none}
   #agentsView .agent-row-owner{display:block;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--hu-faint);font-size:12px;line-height:16px}
+}
+@container agent-list (max-width:480px){
+  #agentsView .agent-row{grid-template-columns:minmax(0,1fr) 112px 32px}
+  #agentsView .agent-row>.agent-col-model{display:none}
 }
 
 /* --- 角色弹窗：外框、标题、导航、底栏 --- */
@@ -3380,4 +3386,11 @@ html[data-theme="dark"] #runnersView .runner-runtime-icon:is(.codex,.claude-code
 .run-kb-cite.is-unresolved{border-color:var(--hui-border);background:var(--hui-soft);color:var(--hui-muted);cursor:default}
 @media(prefers-reduced-motion:reduce){
   .run-kb-item,.run-kb-cite{transition:none}
+}
+
+@media(max-width:700px){
+  #agentsView .agent-toolbar{flex-wrap:wrap;gap:8px}
+  #agentsView .agent-search{width:100%;max-width:none}
+  #sopsView #sopProjectDefault{height:auto;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;line-height:1.5;padding-block:6px}
+  #sopsView #sopStats{display:flex;flex-wrap:wrap;gap:6px;overflow:visible}
 }

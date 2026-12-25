@@ -53,6 +53,7 @@ const ctx = {
   sessionStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)},
   renderReqFooter: () => {}, updateReqCharCount: () => {}, renderReqTarget: () => {}, renderReqDelivery: () => {}, resetRequirementComposer: () => {},
   fillReqWorkflow: value => {elements["#reqWorkflow"].value = value || "sop"},
+  setupRequirementModule: () => {},
   renderReqContext: () => {
     elements["#reqRepository"].dataset.ids = '["r1","r2"]';
     ctx.renderReqRepositoryPicker();

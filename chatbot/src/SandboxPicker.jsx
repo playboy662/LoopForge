@@ -31,17 +31,19 @@ function sandboxDisplayName(sandbox) {
 }
 
 export function conversationSandboxOptions(sandboxes, project, selected = "") {
-  const available = (sandboxes || [])
-    .filter((s) => s.projectId === project?.id || s.shared)
+  const visible = (sandboxes || [])
+    .filter((s) => s.projectId === project?.id || s.shared);
+  const available = visible.filter((s) => !s.disabled)
     .sort((a, b) => SANDBOX_KINDS.indexOf(sandboxKind(a)) - SANDBOX_KINDS.indexOf(sandboxKind(b)));
   const options = [
     { value: "", label: "由 Agent 选择" },
     ...available.map((s) => ({ value: s.id, label: sandboxDisplayName(s), kind: sandboxKind(s) })),
   ];
   if (selected && !available.some((s) => s.id === selected)) {
+    const bound = visible.find((s) => s.id === selected && s.disabled);
     options.push({
       value: selected,
-      label: uiText(`环境已不可用 · ${selected}`, `Environment unavailable · ${selected}`),
+      label: bound ? uiText(`环境已禁用 · ${sandboxDisplayName(bound)}`, `Environment disabled · ${sandboxDisplayName(bound)}`) : uiText(`环境已不可用 · ${selected}`, `Environment unavailable · ${selected}`),
       disabled: true,
     });
   }

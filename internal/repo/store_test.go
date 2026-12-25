@@ -349,3 +349,99 @@ func TestRunSummariesOrderedNewestFirst(t *testing.T) {
 		t.Fatalf("runs not sorted newest first: got [0]=%s, [1]=%s, [2]=%s", summaries[0].ID, summaries[1].ID, summaries[2].ID)
 	}
 }
+
+func TestCatalogRefGenericAndIssueBindings(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	wf := domain.WorkflowDefinition{ID: "ref-template", Name: "Template", Revision: 4, AutoSelectSandbox: true}
+	must(s.PutGenericTemplate(GenericTemplate{Workflow: wf}))
+	p := domain.Project{ID: "ref-p", Name: "Project", WorkflowID: wf.ID}
+	must(s.PutProject(p))
+	blocked := func(source string) {
+		t.Helper()
+		if _, err := s.SetWorkflowDisabled(wf.ID, true); err == nil || !strings.Contains(err.Error(), source) {
+			t.Fatalf("expected %s: %v", source, err)
+		}
+		if v, _ := s.Workflow(wf.ID); v.Disabled || v.Revision != 4 {
+			t.Fatal("blocked transition changed template")
+		}
+	}
+	blocked("默认")
+	p, _ = s.Project(p.ID)
+	p.WorkflowID = ""
+	p.SOPPlaybooks = []domain.SOPPlaybook{{ID: "combo", Bindings: []domain.IssueSOPBinding{{WorkflowID: wf.ID}}}}
+	must(s.PutProject(p))
+	blocked("组合")
+	p.SOPPlaybooks = nil
+	must(s.PutProject(p))
+	rule := domain.RuleDefinition{ID: "ref-global", Name: "Global", Global: true, WorkflowIDs: []string{wf.ID}}
+	must(s.PutRule(rule))
+	blocked("全局")
+	if err := s.SetAssetDisabled("rules", rule.ID, "", "", 0, true); err == nil || !strings.Contains(err.Error(), "引用") {
+		t.Fatalf("expected global conflict: %v", err)
+	}
+	must(s.DeleteRule(rule.ID))
+	parent := domain.WorkflowDefinition{ID: "ref-parent", Name: "Parent", AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "child", Type: "sop", SOPWorkflowID: wf.ID}}}
+	must(s.PutWorkflow(parent))
+	blocked("子 LOOP")
+	must(s.DeleteWorkflow(parent.ID))
+	issue := domain.Issue{ID: "ref-issue", ProjectID: p.ID, Title: "private", SOPBindings: []domain.IssueSOPBinding{{WorkflowID: wf.ID}}}
+	must(s.PutIssue(issue))
+	_, err = s.SetWorkflowDisabled(wf.ID, true)
+	must(err)
+	issue.Title = "updated"
+	must(s.PutAgent(domain.AgentDefinition{ID: "issue-role", Name: "Owner", ProjectID: p.ID}))
+	issue.AssigneeType, issue.AssigneeID = "agent", "issue-role"
+	must(s.PutIssue(issue))
+	if _, err := s.SetAgentDisabled("issue-role", true); err == nil || !strings.Contains(err.Error(), "需求负责人") {
+		t.Fatalf("issue must still protect its assignee: %v", err)
+	}
+	issue.ID = "new-binding"
+	if err := s.PutIssue(issue); err == nil || !strings.Contains(err.Error(), "禁用") {
+		t.Fatalf("new issue binding: %v", err)
+	}
+	p.WorkflowID = wf.ID
+	if err := s.PutProject(p); err == nil || !strings.Contains(err.Error(), "禁用") {
+		t.Fatalf("new project binding: %v", err)
+	}
+	_, err = s.SetWorkflowDisabled(wf.ID, false)
+	must(err)
+	must(s.PutProject(p))
+}
+
+func TestCatalogRefConcurrentBindOrDisable(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	skill := domain.SkillDefinition{ID: "race-skill", Name: "Skill"}
+	if err := s.PutSkill(skill); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	go func() {
+		<-start
+		results <- s.PutAgent(domain.AgentDefinition{ID: "race-agent", Name: "Agent", Skills: []string{skill.ID}})
+	}()
+	go func() { <-start; results <- s.SetAssetDisabled("skills", skill.ID, "", "", 0, true) }()
+	close(start)
+	a, b := <-results, <-results
+	if (a == nil) == (b == nil) {
+		t.Fatalf("want exactly one successful change: %v / %v", a, b)
+	}
+	v, _ := s.Skill(skill.ID)
+	if _, bound := s.Agent("race-agent"); v.Disabled == bound {
+		t.Fatalf("bound=%v disabled=%v", bound, v.Disabled)
+	}
+}

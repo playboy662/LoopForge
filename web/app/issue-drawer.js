@@ -235,6 +235,17 @@ function renderIssueDetailTab(){
   host.querySelectorAll('[data-breakdown-issue]').forEach(b=>b.onclick=()=>openIssueDetail(b.dataset.breakdownIssue,'overview'));
   host.querySelectorAll('[data-retrigger-issue]').forEach(b=>b.onclick=()=>retriggerIssue(b.dataset.retriggerIssue,b.dataset.workflow));
   host.querySelectorAll('[data-chat-issue]').forEach(b=>b.onclick=()=>openIssueInChatById(b.dataset.chatIssue));
+  host.querySelectorAll('[data-replace-sop]').forEach(button=>button.onclick=async()=>{
+    const bindings=effectiveIssueSOPBindings(issue);
+    const replacements=new Map([...host.querySelectorAll('[data-missing-sop]')].map(el=>[el.dataset.missingSop,el.value]));
+    const next=bindings.map(b=>replacements.has(b.workflowId)?{...b,workflowId:replacements.get(b.workflowId)}:b);
+    if(next.some(b=>!b.workflowId))return toast(lfT('请改选可用的 LOOP','Choose an available LOOP'));
+    if(new Set(next.map(b=>b.workflowId)).size!==next.length)return toast(lfT('请勿重复选择 LOOP','Choose distinct LOOPs'));
+    button.disabled=true;
+    try{await saveIssueSOPS(issue.id,next);toast(lfT('已改选 LOOP','LOOP updated'),'ok')}
+    catch(err){toast(err.message)}
+    finally{button.disabled=false}
+  });
   const noSOPWorkflow=()=>host.querySelector('[data-no-sop-workflow]')?.value||'';
   host.querySelectorAll('[data-no-sop-bind]').forEach(b=>b.onclick=()=>addIssueSOP(b.dataset.noSopBind,noSOPWorkflow()));
   host.querySelectorAll('[data-no-sop-run]').forEach(b=>b.onclick=()=>triggerIssue(b.dataset.noSopRun,noSOPWorkflow()));
@@ -744,7 +755,13 @@ function overviewPane(issue,data){
   const actionRegion=`<div class="issue-outcome-actions" role="group" aria-label="${lfT('需求操作','Requirement actions')}">${actions}</div>`;
   const banner=ch?`<div class="issue-outcome conv-outcome ${escapeHTML(ch.tone)}"><span class="conv-outcome-kicker">对话交付</span><b>${escapeHTML(ch.label)}</b><p>${escapeHTML(ch.hint||'')}</p>${actionRegion}</div>`
     :`<div class="issue-outcome ${out.key}"><b>${escapeHTML(out.title)}</b>${out.key==='attention'?'':`<p>${escapeHTML(out.body)}</p>`}${actionRegion}</div>`;
-  const facts=`<h3>${lfT('需求信息','Requirement information')}</h3><div class="detail-grid">${drawerFact('责任人',escapeHTML(issueAssigneeName(issue)||'未指定'))}${drawerFact('优先级',issuePriorityLabel(issue.priority))}${drawerFact('来源',issueSourceLabel(issue))}${metricsIssueSource(issue)==='local'?drawerFact(lfT('统计关联 TAPD','TAPD reporting link'),escapeHTML(issue.tapdId||lfT('未绑定（仍参与统计）','Unbound (still counted)'))):''}${drawerFact('触发方式',escapeHTML(issueTriggerLabel(issue,data,convo)))}${drawerFact('关联 LOOP',convo?lfT('无 · 对话里直接改代码','None · edit directly in chat'):(issueWithoutSOP(issue)?'不使用 LOOP':escapeHTML(workflow?.name||'未关联')))}${drawerFact('代码仓库',escapeHTML(repo?.name||'未绑定'))}${convo?drawerFact('工作分支',escapeHTML(conversationWorkBranchNames(issue,data)||'—')):drawerFact('继续开发分支',escapeHTML(storedIssueWorkBranch(issue)||lfT('自动新建','Create a new branch')))}</div>`;
+  const linkedLoopText=convo
+    ?lfT('无 · 对话里直接改代码','None · edit directly in chat')
+    :issueWithoutSOP(issue)
+      ?'不使用 LOOP'
+      :missingIssueWorkflows(issue).length?escapeHTML(lfT('原 LOOP 已不可用，请在「执行进展」中改选','Original LOOP unavailable. Choose another in Execution progress.'))
+      :`${escapeHTML(workflow?.name||'未关联')}${workflow?.disabled?` <span class="hui-badge" data-size="sm" data-tone="warn"><span class="hui-badge-label">${escapeHTML(lfT('已禁用','Disabled'))}</span></span>`:''}`;
+  const facts=`<h3>${lfT('需求信息','Requirement information')}</h3><div class="detail-grid">${drawerFact('责任人',escapeHTML(issueAssigneeName(issue)||'未指定'))}${drawerFact('优先级',issuePriorityLabel(issue.priority))}${drawerFact('来源',issueSourceLabel(issue))}${metricsIssueSource(issue)==='local'?drawerFact(lfT('统计关联 TAPD','TAPD reporting link'),escapeHTML(issue.tapdId||lfT('未绑定（仍参与统计）','Unbound (still counted)'))):''}${drawerFact('触发方式',escapeHTML(issueTriggerLabel(issue,data,convo)))}${drawerFact('关联 LOOP',linkedLoopText)}${drawerFact('代码仓库',escapeHTML(repo?.name||'未绑定'))}${convo?drawerFact('工作分支',escapeHTML(conversationWorkBranchNames(issue,data)||'—')):drawerFact('继续开发分支',escapeHTML(storedIssueWorkBranch(issue)||lfT('自动新建','Create a new branch')))}</div>`;
   const description=issue.description?`<div class="markdown-body">${renderRequirementMarkdown(issue.description)}</div>`:'';
   const attachments=Array.isArray(data.attachments)?data.attachments:[];
   const legacyImages=(data.images||[]).map(image=>({
@@ -1149,6 +1166,18 @@ function noSOPPaneHTML(issue){
     :'<p class="muted">当前项目还没有可运行的 LOOP。</p>';
   return `<div class="detail-section"><div class="issue-outcome conv-outcome"><span class="conv-outcome-kicker">不使用 LOOP</span><b>这条需求不走 LOOP</b><p>在对话里澄清需求、直接改代码；定时任务不会自动认领它。</p><div class="issue-outcome-actions"><button class="button primary small" data-chat-issue="${escapeHTML(issue.id)}">去对话处理</button></div></div></div><div class="detail-section"><h3>改为按 LOOP 交付<span class="sub">绑定后这条需求按 LOOP 跟进，也会参与定时触发</span></h3>${picker}</div>`;
 }
+function missingIssueSOPPicker(issue,missing){
+  if(!missing.length)return '';
+  const hint=lfT('原 LOOP 已不可用，历史记录已保留。再次使用前请改选。','Original LOOP unavailable. History is retained. Choose another before running.');
+  const bound=effectiveIssueSOPBindings(issue);
+  const options=runnableWorkflowOptions().filter(w=>!bound.some(b=>b.workflowId===w.id));
+  const writable=issueProjectWritable(issue.projectId)&&!issueManuallyClosed(issue);
+  const notice=`<p class="prop-hint" role="alert">${hint}</p>`;
+  if(!writable)return notice;
+  if(!options.length)return notice+`<p class="muted">${lfT('暂无其他可用 LOOP。','No other LOOP available.')}</p>`;
+  const controls=missing.filter(id=>bound.some(b=>b.workflowId===id)).map(id=>`<label>${escapeHTML(id)}<select class="select" data-missing-sop="${escapeHTML(id)}"><option value="">${lfT('请选择 LOOP','Choose a LOOP')}</option>${options.map(w=>`<option value="${escapeHTML(w.id)}" data-i18n-skip>${escapeHTML(w.name)}</option>`).join('')}</select></label>`).join('');
+  return controls?notice+`<div class="no-sop-switch">${controls}<button class="button ghost small" data-replace-sop>${lfT('改选 LOOP','Change LOOP')}</button></div>`:notice;
+}
 function sopPane(issue,data){
   if(conversationWorkspaceIssue(issue,data.run))return conversationDeliveryHTML(issue,data);
   if(issueWithoutSOP(issue))return noSOPPaneHTML(issue);
@@ -1168,6 +1197,8 @@ function sopPane(issue,data){
   if(run?.status==='running'&&issueRunWritable(issue,run))actions+=`<button class="button ghost small" data-pause-run="${escapeHTML(run.id)}">暂停运行</button>`;
   actions+=issueProgressActionsHTML(issue,run);
   const overallFacts=`<div class="req-overall ${out.key}"><b>${escapeHTML(out.title)}</b><p>整体 ${overall.runCount||0} 次执行 · ${formatTokens(overall.tokens||0)} tokens · 周期 ${overall.cycleDurationMs?duration(overall.cycleDurationMs):'—'}</p>${actions?`<div class="issue-outcome-actions">${actions}</div>`:''}</div>`;
+  const missing=missingIssueWorkflows(issue);
+  const picker=missingIssueSOPPicker(issue,missing);
   const bound=lanes.filter(l=>!l.orphan);
   const orphans=lanes.filter(l=>l.orphan);
   const busy=bound.find(l=>l.status==='attention')||bound.find(l=>['active','waiting'].includes(l.status));
@@ -1185,23 +1216,25 @@ function sopPane(issue,data){
     const waitingFor=actionWorkflow&&!lane.started&&issuePrerequisiteBlockReason(issue);
     const canStart=issueProjectWritable(issue.projectId)&&actionWorkflow&&!issueExecutionBlocked(issue)&&!clarificationNeedsConfirm(issue)&&!lane.started;
     const canRetriggerLane=issueRunWritable(issue,laneRun)&&actionWorkflow&&lane.started;
-    const trigger=waitingFor?prerequisiteWaitHint(issue):canStart?`<button class="button primary small" data-dispatch-issue="${escapeHTML(issue.id)}" data-workflow="${escapeHTML(actionWorkflow)}">触发</button>`:(canRetriggerLane?`<button class="button ghost small" data-retrigger-issue="${escapeHTML(issue.id)}" data-workflow="${escapeHTML(actionWorkflow)}">重新触发</button>`:'');
+    const trigger=missing.includes(actionWorkflow)?'':waitingFor?prerequisiteWaitHint(issue):canStart?`<button class="button primary small" data-dispatch-issue="${escapeHTML(issue.id)}" data-workflow="${escapeHTML(actionWorkflow)}">触发</button>`:(canRetriggerLane?`<button class="button ghost small" data-retrigger-issue="${escapeHTML(issue.id)}" data-workflow="${escapeHTML(actionWorkflow)}">重新触发</button>`:'');
     const ownerName=userDisplay(userById(lane.assigneeUserId||issue.assigneeUserId))||'需求跟进人';
     const hint=lane.started?`${lane.runCount||0} 次 · ${formatTokens(lane.tokens||0)}`:'展开可看节点';
+    const disabledBadge=wf?.disabled?` <span class="hui-badge" data-size="sm" data-tone="warn"><span class="hui-badge-label">${escapeHTML(lfT('已禁用','Disabled'))}</span></span>`:'';
+    const disabledCallout=wf?.disabled?`<p class="prop-hint" role="alert" style="color:var(--hui-warn);margin:0 0 8px">${escapeHTML(lfT(`关联的 LOOP「${wf.name}」已禁用，触发新运行前请先启用该流程或在编辑需求中改选其他流程。`,`Linked LOOP “${wf.name}” is disabled. Enable it or choose another LOOP before starting a new run.`))}</p>`:'';
     return `<article class="req-lane-card req-sop-row ${escapeHTML(lane.status||'')} ${open?'is-open':''}" data-toggle-sop-row="${escapeHTML(lane.workflowId||'')}">
       <div class="req-sop-main">
         <span class="req-sop-idx">${idx+1}</span>
-        <div class="req-sop-meta"><b>${escapeHTML(lane.label||lane.workflowName||wf?.name||'LOOP')}</b><small>${escapeHTML(sopLaneLabel(lane.lane))} · ${escapeHTML(laneStatusLabel(lane.status))} · ${escapeHTML(ownerName)} · ${escapeHTML(hint)}</small></div>
+        <div class="req-sop-meta"><b>${escapeHTML(lane.label||lane.workflowName||wf?.name||'LOOP')}${disabledBadge}</b><small>${escapeHTML(sopLaneLabel(lane.lane))} · ${escapeHTML(laneStatusLabel(lane.status))} · ${escapeHTML(ownerName)} · ${escapeHTML(hint)}</small></div>
         <div class="req-sop-acts">${trigger}${lane.latestRunId?`<button class="button ghost small" data-open-run="${escapeHTML(lane.latestRunId)}">查看</button>`:''}</div>
       </div>
-      ${open?`<div class="req-sop-detail">${failure}${nodeRows||`<div class="detail-empty">${lane.started?'暂无节点':'这条 LOOP 还没有节点'}</div>`}</div>`:''}
+      ${open?`<div class="req-sop-detail">${disabledCallout}${failure}${nodeRows||`<div class="detail-empty">${lane.started?'暂无节点':'这条 LOOP 还没有节点'}</div>`}</div>`:''}
     </article>`;
   }).join('');
   const orphanHtml=orphans.length?`<div class="req-orphan">${orphans.map(lane=>`<div class="req-orphan-row"><span>还跑过 ${escapeHTML(lane.label||lane.workflowName||lane.workflowId)} · ${escapeHTML(laneStatusLabel(lane.status))}</span>${lane.latestRunId?`<button class="button ghost small" data-open-run="${escapeHTML(lane.latestRunId)}">查看</button>`:''}</div>`).join('')}</div>`:'';
-  if(!bound.length&&!orphans.length&&!workflow){
+  if(!picker&&!bound.length&&!orphans.length&&!workflow){
     return `<div class="detail-section"><div class="req-sop-empty"><p>这条需求还没有可跑的流程。</p></div></div>`;
   }
-  return `<div class="detail-section">${overallFacts}<div class="req-sop-list">${cards||''}</div>${orphanHtml}</div>`;
+  return `<div class="detail-section">${picker}${overallFacts}<div class="req-sop-list">${cards||''}</div>${orphanHtml}</div>`;
 }
 function issueAttachmentProtoPreviewHTML(issue,attachments){
   const htmlProtos=(attachments||[]).filter(a=>a.kind==='html');

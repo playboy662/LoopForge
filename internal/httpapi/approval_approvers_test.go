@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -243,4 +244,243 @@ func TestApprovalHistoryPersonalRounds(t *testing.T) {
 	if len(history(f.designated)) != 0 {
 		t.Fatal("removed member still sees history")
 	}
+}
+
+func TestCatalogEnabledSwitch(t *testing.T) {
+	f := newApproverFixture(t)
+	s := f.store
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := s.Project("approver-project")
+	p.Members[1].Role = "viewer"
+	must(s.PutProject(p))
+	a := domain.AgentDefinition{ID: "switch-role", Name: "role", ProjectID: p.ID, Version: 3}
+	must(s.PutAgent(a))
+	a, _ = s.Agent(a.ID)
+	must(s.PutWorkflow(domain.WorkflowDefinition{ID: "switch-loop", Name: "loop", ProjectID: p.ID, AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "work", Name: "work", Type: "agent", AgentID: a.ID}}}))
+	w, err := s.PublishWorkflow("switch-loop")
+	must(err)
+	must(s.PutRun(domain.Run{ID: "old", Status: "succeeded", WorkflowID: w.ID, WorkflowSnapshot: w}))
+	post := func(u domain.User, path string, on bool, status int) {
+		t.Helper()
+		requestJSONAuthed[map[string]any](t, f.api, u, "POST", "/api/"+path+"/enabled", map[string]bool{"enabled": on}, status)
+	}
+	for _, path := range []string{"agents/" + a.ID, "workflows/" + w.ID} {
+		post(f.bystander, path, false, 403)
+		if strings.HasPrefix(path, "agents/") {
+			post(f.designated, path, false, 409)
+			if got, _ := s.Agent(a.ID); got.Disabled || !got.UpdatedAt.Equal(a.UpdatedAt) {
+				t.Fatal("referenced agent changed")
+			}
+			// A pre-guard binding must still block new runs and permit recovery.
+			legacy := a
+			legacy.Disabled = true
+			raw, err := json.Marshal(legacy)
+			must(err)
+			must(s.DB.Table("agents").Where("id = ?", a.ID).Update("payload", raw).Error)
+		} else {
+			post(f.designated, path, false, 200)
+		}
+		post(f.designated, path, false, 200)
+		got, _ := s.Workflow(w.ID)
+		role, _ := s.Agent(a.ID)
+		if got.Disabled != strings.HasPrefix(path, "workflows/") || role.Disabled != strings.HasPrefix(path, "agents/") || role.Version != a.Version || got.Status != "published" || got.Version != w.Version || got.Revision != w.Revision || got.PublishedRevision != w.PublishedRevision || got.Nodes[0].AgentID != a.ID {
+			t.Fatalf("invalid saved state after %s", path)
+		}
+		if err := engine.ValidateWorkflowEnabled(s, got, "zh"); err == nil {
+			t.Fatal("disabled workflow admitted")
+		}
+		if _, err := planIssueDispatch(&deps{repo: s}, dispatchRequest{WorkflowID: w.ID}, domain.Issue{ID: "demo", ProjectID: p.ID}, f.owner.ID); err == nil || !strings.Contains(err.Error(), "禁用") {
+			t.Fatalf("dispatch: %v", err)
+		}
+		if role.Disabled {
+			h := catalogHandlers{deps: &deps{repo: s}}
+			must(h.validateWorkflowEnabledSelections(got, w, true, "zh"))
+			if h.validateWorkflowEnabledSelections(got, domain.WorkflowDefinition{}, false, "zh") == nil {
+				t.Fatal("new disabled role reference allowed")
+			}
+		}
+		old, ok := s.RunState("old")
+		if !ok || old.Status != "succeeded" || old.WorkflowSnapshot.Disabled || old.WorkflowSnapshot.Nodes[0].AgentID != a.ID {
+			t.Fatal("history changed")
+		}
+		post(f.owner, path, true, 200)
+		restored, _ := s.Workflow(w.ID)
+		must(engine.ValidateWorkflowEnabled(s, restored, "zh"))
+	}
+}
+
+func TestCatalogEnabledSwitchStaleSave(t *testing.T) {
+	f := newApproverFixture(t)
+	s := f.store
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := domain.AgentDefinition{ID: "edit-role", Name: "role", ProjectID: "approver-project"}
+	must(s.PutAgent(a))
+	_, err := s.SetAgentDisabled(a.ID, true)
+	must(err)
+	a.Name = "renamed"
+	must(s.PutAgentWithSharing(a))
+	if got, _ := s.Agent(a.ID); !got.Disabled {
+		t.Error("agent enabled by edit")
+	}
+	w := domain.WorkflowDefinition{ID: "edit-loop", Name: "loop", ProjectID: a.ProjectID, AutoSelectSandbox: true}
+	must(s.PutWorkflow(w))
+	w, _ = s.Workflow(w.ID)
+	_, err = s.SetWorkflowDisabled(w.ID, true)
+	must(err)
+	w.Name = "renamed"
+	must(s.PutWorkflow(w))
+	if got, _ := s.Workflow(w.ID); !got.Disabled {
+		t.Error("workflow enabled by edit")
+	}
+	g := domain.WorkflowDefinition{ID: "edit-generic", Name: "generic"}
+	must(s.PutGenericTemplate(repo.GenericTemplate{Workflow: g}))
+	_, err = s.SetWorkflowDisabled(g.ID, true)
+	must(err)
+	g.Name = "renamed"
+	saved, err := s.UpdateGenericWorkflow(g)
+	must(err)
+	if !saved.Disabled {
+		t.Error("template enabled by edit")
+	}
+	h := catalogHandlers{deps: &deps{repo: s}}
+	for _, n := range []domain.WorkflowNode{{ID: "a", Type: "agent", AgentID: a.ID}, {ID: "a", Type: "sop", SOPWorkflowID: w.ID}} {
+		old := domain.WorkflowDefinition{Nodes: []domain.WorkflowNode{n}}
+		n.Name = "renamed"
+		edit := domain.WorkflowDefinition{Nodes: []domain.WorkflowNode{n}}
+		must(h.validateWorkflowEnabledSelections(edit, old, true, "zh"))
+		n.ID = "b"
+		edit.Nodes = append(edit.Nodes, n)
+		if h.validateWorkflowEnabledSelections(edit, old, true, "zh") == nil {
+			t.Errorf("duplicate disabled %s reference allowed", n.Type)
+		}
+	}
+}
+
+func TestCatalogAssetReferencesAndRecovery(t *testing.T) {
+	f := newApproverFixture(t)
+	s := f.store
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := s.Project("approver-project")
+	p.Members[1].Role = "viewer"
+	must(s.PutProject(p))
+	rule := domain.RuleDefinition{ID: "ref-rule", Name: "rule", ProjectID: p.ID, Shared: true}
+	skill := domain.SkillDefinition{ID: "ref-skill", Name: "skill", ProjectID: p.ID, Shared: true}
+	box := domain.SandboxProfile{ID: "ref-box", Name: "box", ProjectID: p.ID, Driver: domain.SandboxDriverNative}
+	server := domain.MCPServerDefinition{ID: "ref-mcp", Name: "mcp", Scope: "project", ProjectID: p.ID, Transport: "stdio", Command: "mock", Environment: map[string]string{"VALUE": "fixture"}}
+	must(s.PutRule(rule))
+	must(s.PutSkill(skill))
+	must(s.PutSandbox(box))
+	must(s.PutMCPServer(server))
+	files := []repo.SkillFileInput{{Path: "SKILL.md", Content: []byte("fixture")}}
+	must(s.PutSkillFiles(skill.ID, files))
+	must(s.PutMCPFiles(server.ID, files))
+	skill, _ = s.Skill(skill.ID)
+	server, _ = s.MCPServer(server.ID)
+	a := domain.AgentDefinition{ID: "ref-agent", Name: "private-name", ProjectID: p.ID, Rules: []string{rule.ID}, Skills: []string{skill.ID}, MCPServers: []string{server.ID}}
+	must(s.PutAgent(a))
+	wf := domain.WorkflowDefinition{ID: "ref-loop", Name: "private-workflow", ProjectID: p.ID, SandboxProfileID: box.ID, Nodes: []domain.WorkflowNode{{Type: "agent", ID: "a", AgentID: a.ID}}}
+	must(s.PutWorkflow(wf))
+	p, _ = s.Project(p.ID)
+	p.BusinessModules = []domain.BusinessModule{{Name: "private-module", WorkflowID: wf.ID}}
+	must(s.PutProject(p))
+	paths := []string{"agents/" + a.ID, "workflows/" + wf.ID, "rules/" + rule.ID, "skills/" + skill.ID, "mcp-servers/" + server.ID, "sandboxes/" + box.ID}
+	post := func(user domain.User, path string, enabled bool, want int) {
+		t.Helper()
+		body := requestJSONAuthed[map[string]any](t, f.api, user, http.MethodPost, "/api/"+path+"/enabled", map[string]bool{"enabled": enabled}, want)
+		if want == 409 {
+			msg, _ := body["error"].(string)
+			if !strings.Contains(msg, "引用") || !strings.Contains(msg, "解除") || strings.Contains(msg, "private-") {
+				t.Fatalf("%s unsafe or unclear: %q", path, msg)
+			}
+		}
+		if want == 200 && !strings.HasPrefix(path, "agents/") && !strings.HasPrefix(path, "workflows/") && (len(body) != 2 || body["disabled"] != !enabled || body["id"] != strings.Split(path, "/")[1]) {
+			t.Fatalf("%s unexpected response fields", path)
+		}
+	}
+	before, _ := s.Workflow(wf.ID)
+	for _, path := range paths {
+		post(f.bystander, path, false, 403)
+		post(f.designated, path, false, 409)
+	}
+	after, _ := s.Workflow(wf.ID)
+	if after.Disabled || after.Revision != before.Revision || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatal("conflict mutated workflow")
+	}
+	must(engine.ValidateWorkflowEnabled(s, after, "zh"))
+	must(s.PutRepository(domain.Repository{ID: "ref-repo", Name: "repo", ProjectID: p.ID, PreferredSandboxID: box.ID}))
+	must(s.PutScheduleJob(domain.ScheduleJob{ID: "ref-job", Name: "job", ProjectID: p.ID, WorkflowID: wf.ID}))
+	p, _ = s.Project(p.ID)
+	p.BusinessModules = nil
+	must(s.PutProject(p))
+	post(f.owner, paths[1], false, 409)
+	must(s.DeleteScheduleJob("ref-job"))
+	wf = after
+	wf.Nodes = nil
+	wf.AutoSelectSandbox = true
+	must(s.PutWorkflow(wf))
+	post(f.owner, paths[5], false, 409)
+	must(s.DeleteRepository("ref-repo"))
+	a.Rules = nil
+	a.Skills = nil
+	a.MCPServers = nil
+	must(s.PutAgent(a))
+	for _, path := range paths {
+		post(f.owner, path, false, 200)
+		post(f.owner, path, false, 200)
+	}
+	rule.Name = "edited"
+	must(s.PutRule(rule))
+	skill.Name = "edited"
+	must(s.PutSkill(skill))
+	box.Name = "edited"
+	must(s.PutSandbox(box))
+	_, err := s.SaveMCPServers(repo.MCPServerChange{Definition: server, Previous: server})
+	must(err)
+	savedRule, _ := s.Rule(rule.ID)
+	savedSkill, _ := s.Skill(skill.ID)
+	savedBox, _ := s.Sandbox(box.ID)
+	savedMCP, _ := s.MCPServer(server.ID)
+	if !savedRule.Disabled || !savedSkill.Disabled || !savedBox.Disabled || !savedMCP.Disabled || len(savedMCP.FileRefs) != 1 || len(savedSkill.FileRefs) != 1 || savedMCP.Environment["VALUE"] != "fixture" {
+		t.Fatal("stale edit changed status or files")
+	}
+	if data, _ := s.SkillFileContent(skill.ID, "SKILL.md"); string(data) != "fixture" {
+		t.Fatal("skill content changed")
+	}
+	if data, _ := s.MCPFileContent(server.ID, "SKILL.md"); string(data) != "fixture" {
+		t.Fatal("MCP content changed")
+	}
+	for _, role := range []domain.AgentDefinition{{Rules: []string{"rules/" + rule.ID + ".md"}}, {Skills: []string{"skills/" + skill.ID + ".md"}}, {MCPServers: []string{server.ID}}} {
+		role.ID, role.Name, role.ProjectID = "other", "other", p.ID
+		if err := s.PutAgentWithSharing(role); err == nil || !strings.Contains(err.Error(), "禁用") {
+			t.Fatalf("disabled binding: %v", err)
+		}
+	}
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "other", Name: "other", ProjectID: p.ID, SandboxProfileID: box.ID}); err == nil || !strings.Contains(err.Error(), "禁用") {
+		t.Fatalf("disabled sandbox: %v", err)
+	}
+	for _, path := range paths {
+		post(f.owner, path, true, 200)
+	}
+	must(s.PutAgent(domain.AgentDefinition{ID: "other", Name: "other", ProjectID: p.ID, Rules: []string{rule.ID}, Skills: []string{skill.ID}, MCPServers: []string{server.ID}}))
+	personal := domain.MCPServerDefinition{ID: "ref-personal", Name: "personal", Scope: "personal", OwnerUserID: f.designated.ID, Transport: "stdio", Command: "mock"}
+	must(s.PutMCPServer(personal))
+	post(f.owner, "mcp-servers/"+personal.ID, false, 403)
+	post(f.designated, "mcp-servers/"+personal.ID, false, 200)
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, "POST", "/api/mcp-servers/"+personal.ID+"/enabled", map[string]string{"enabled": "false"}, 400)
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, "POST", "/api/mcp-servers/"+personal.ID+"/enabled", map[string]any{}, 400)
 }

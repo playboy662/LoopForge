@@ -139,11 +139,13 @@ func TestAdoptedTemplateRolesAreDeletableOnceTheCopyIsGone(t *testing.T) {
 	if code := doStatus(h, http.MethodDelete, "/api/agents/"+repo.GenericAgentMR); code != http.StatusConflict {
 		t.Fatalf("role still used by the adopted copy: delete status = %d, want 409", code)
 	}
+	requestJSON[map[string]any](t, h, http.MethodPost, "/api/workflows/alpha-backend-delivery/enabled", map[string]bool{"enabled": false}, http.StatusOK)
 	if code := doStatus(h, http.MethodDelete, "/api/workflows/alpha-backend-delivery"); code != http.StatusNoContent && code != http.StatusOK {
 		t.Fatalf("delete adopted copy status = %d", code)
 	}
 	// The generic template itself runs its built-in role, never alpha's copy,
 	// so it must not pin the project role forever.
+	requestJSON[map[string]any](t, h, http.MethodPost, "/api/agents/"+repo.GenericAgentMR+"/enabled", map[string]bool{"enabled": false}, http.StatusOK)
 	if code := doStatus(h, http.MethodDelete, "/api/agents/"+repo.GenericAgentMR); code != http.StatusNoContent {
 		t.Fatalf("delete orphaned adopted role status = %d, want 204", code)
 	}

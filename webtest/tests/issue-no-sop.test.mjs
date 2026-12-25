@@ -49,3 +49,36 @@ test('no-LOOP requirements go to the chat and run a LOOP only when one is picked
   app.evaluate(`state.data.issues=[noSOPIssue];openIssueInChatById('iss-nosop')`);
   assert.equal(app.evaluate(`activeViewName()`), 'collaboration');
 });
+
+test('deleted LOOPs keep the issue and history without silently selecting the project default', async t => {
+  const app = await loadApp();
+  t.after(app.close);
+  const result = JSON.parse(app.evaluate(`
+    state.projectFilter='project-1';
+    const fallback=state.data.workflows[0];
+    state.data.projects[0].workflowId=fallback.id;
+    const direct={id:'old',projectId:'project-1',source:'local',status:'open',title:'Old',workflowId:'removed'};
+    const grouped={...direct,id:'grouped',workflowId:'',sopBindings:[{workflowId:'removed',order:1}]};
+    state.data.issues=[direct,grouped];state.data.tasks=[];state.data.runs=[];
+    openIssue(direct);
+    JSON.stringify({selected:issueFromForm().workflowId,normal:defaultSOPForIssue({...direct,workflowId:''}),
+      fallback:fallback.id,grouped:defaultSOPForIssue(grouped),label:issueSOPLabel(direct),
+      pane:sopPane(grouped,{requirement:{lanes:[{workflowId:'removed',latestRunId:'past',started:true}]}})})
+  `));
+  assert.equal(result.selected,'removed');
+  assert.equal(result.normal,result.fallback);
+  assert.equal(result.grouped,'');
+  assert.match(result.label,/不可用/);
+  assert.match(result.pane,/data-open-run="past"/);
+  assert.match(result.pane,/data-missing-sop="removed"><option value=""/);
+  assert.doesNotMatch(result.pane,/data-workflow="removed"/);
+  app.document.querySelector('#dispatchIssue').click();
+  await settle(2);
+  assert.ok(!app.router.calls.some(c=>c.path.includes('/dispatch')));
+  app.evaluate('openIssue(state.data.issues[1])');
+  const select = app.document.querySelector('#issueForm [name="workflowId"]');
+  assert.equal(select.value, '');
+  assert.equal(app.evaluate('issueFromForm().workflowId'), '');
+  select.value = result.fallback;
+  assert.equal(app.evaluate('issueFromForm().sopBindings[0].workflowId'), result.fallback);
+});

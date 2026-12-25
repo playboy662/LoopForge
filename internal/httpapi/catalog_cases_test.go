@@ -43,6 +43,7 @@ func TestCatalogRepositoryAgentAndAssetBranches(t *testing.T) {
 		{http.MethodPost, "/api/agents/cvb-agent/clone", map[string]any{}, 400},
 		{http.MethodPost, "/api/agents/cvb-agent/clone", map[string]any{"id": "clone", "name": "Clone", "projectId": "missing"}, 404},
 		{http.MethodPost, "/api/agents/cvb-agent/clone", map[string]any{"id": "cvb-agent-clone", "name": "Clone", "projectId": "cvb-other"}, 201},
+		{http.MethodPost, "/api/agents/cvb-agent-clone/enabled", map[string]bool{"enabled": false}, 200},
 		{http.MethodDelete, "/api/agents/cvb-agent-clone", nil, 204},
 
 		{http.MethodPut, "/api/rules", map[string]any{"id": "cvb-rule", "name": "Rule", "projectId": "missing"}, 404},
@@ -57,6 +58,7 @@ func TestCatalogRepositoryAgentAndAssetBranches(t *testing.T) {
 		{http.MethodPut, "/api/sandboxes", map[string]any{"id": "cvb-box", "name": "Box", "projectId": "cvb-cat", "driver": "docker", "dockerfile": map[string]any{"content": "FROM scratch"}, "install": map[string]any{"script": "true"}}, 200},
 		{http.MethodPut, "/api/sandboxes", map[string]any{"id": "cvb-native", "name": "Native", "projectId": "cvb-cat", "driver": "native", "install": map[string]any{"script": "true"}}, 200},
 		{http.MethodGet, "/api/sandboxes?projectId=cvb-cat", nil, 200},
+		{http.MethodPost, "/api/sandboxes/cvb-native/enabled", map[string]bool{"enabled": false}, 200},
 		{http.MethodDelete, "/api/sandboxes?id=cvb-native", nil, 204},
 	}
 	for i, tc := range requests {
@@ -131,6 +133,7 @@ func TestCatalogWorkflowBranches(t *testing.T) {
 		{http.MethodPost, "/api/workflows/cvb-flow/clone", map[string]any{}, 400},
 		{http.MethodPost, "/api/workflows/cvb-flow/clone", map[string]any{"id": "cvb-flow-clone", "name": "Clone", "projectId": "cvb-wfp"}, 201},
 		{http.MethodPost, "/api/workflows/cvb-flow-clone/publish", nil, 200},
+		{http.MethodPost, "/api/workflows/cvb-flow-clone/enabled", map[string]bool{"enabled": false}, 200},
 		{http.MethodDelete, "/api/workflows/cvb-flow-clone", nil, 204},
 		{http.MethodPut, "/api/workflows", map[string]any{"id": "deleted-stale", "name": "Stale", "projectId": "cvb-wfp", "sandboxProfileId": "cvb-box", "revision": 2}, 409},
 	}
@@ -160,11 +163,14 @@ func TestCatalogWorkflowBranches(t *testing.T) {
 		t.Fatalf("second publication = %+v", second)
 	}
 
-	// Deletion conflicts: active run, then bound issue.
+	// An active run blocks deletion. Once settled, an issue alone does not.
 	if err := f.s.PutRun(domain.Run{ID: "cvb-active", WorkflowID: "cvb-flow", Status: "running", Nodes: map[string]*domain.NodeRun{}}); err != nil {
 		t.Fatal(err)
 	}
-	if rec := cvBRequest(t, f, http.MethodDelete, "/api/workflows/cvb-flow", nil, true); rec.Code != 409 {
+	if _, err := f.s.SetWorkflowDisabled("cvb-flow", true); err != nil {
+		t.Fatal(err)
+	}
+	if rec := cvBRequest(t, f, http.MethodDelete, "/api/workflows/cvb-flow", nil, true); rec.Code != 409 || !strings.Contains(rec.Body.String(), "进行中") {
 		t.Errorf("active workflow delete = %d: %s", rec.Code, rec.Body.String())
 	}
 	run, _ := f.s.Run("cvb-active")
@@ -172,10 +178,16 @@ func TestCatalogWorkflowBranches(t *testing.T) {
 	if err := f.s.PutRun(run); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.s.SetWorkflowDisabled("cvb-flow", false); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.s.PutIssue(domain.Issue{ID: "cvb-bound", ProjectID: "cvb-wfp", Title: "Bound", WorkflowID: "cvb-flow", Status: "todo"}); err != nil {
 		t.Fatal(err)
 	}
-	if rec := cvBRequest(t, f, http.MethodDelete, "/api/workflows/cvb-flow", nil, true); rec.Code != 409 || !strings.Contains(rec.Body.String(), "Issue") {
+	if _, err := f.s.SetWorkflowDisabled("cvb-flow", true); err != nil {
+		t.Fatal(err)
+	}
+	if rec := cvBRequest(t, f, http.MethodDelete, "/api/workflows/cvb-flow", nil, true); rec.Code != http.StatusNoContent {
 		t.Errorf("bound workflow delete = %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -436,11 +448,11 @@ func TestCatalogSmallDirectHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &catalogHandlers{deps: &deps{repo: f.s}}
-	if err := normalizeGlobalRule(f.s, nil); err != nil {
+	if err := normalizeGlobalRule(f.s, nil, domain.RuleDefinition{}); err != nil {
 		t.Fatal(err)
 	}
 	rule := domain.RuleDefinition{Global: false, WorkflowIDs: []string{"discard"}}
-	if err := normalizeGlobalRule(f.s, &rule); err != nil || rule.WorkflowIDs != nil {
+	if err := normalizeGlobalRule(f.s, &rule, domain.RuleDefinition{}); err != nil || rule.WorkflowIDs != nil {
 		t.Fatalf("disabled global rule = %+v, %v", rule, err)
 	}
 	if err := h.validateWorkflowAgentScopes(domain.WorkflowDefinition{}); err != nil {
@@ -582,5 +594,120 @@ func TestCatalogCrossProjectAssetConflicts(t *testing.T) {
 		if rec.Code != http.StatusConflict {
 			t.Errorf("%s conflict = %d: %s", tc.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestWorkflowIssueReferencesSurviveDelete(t *testing.T) {
+	f := cvBNewHTTPFixture(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(method, path string, body any, code int, message string) {
+		t.Helper()
+		rec := cvBRequest(t, f, method, "/api/"+path, body, true)
+		if rec.Code != code || !strings.Contains(rec.Body.String(), message) {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+	}
+	const pid = "retire-project"
+	const target = "retiring"
+	for _, id := range []string{target, "other", "replacement"} {
+		must(f.s.PutWorkflow(domain.WorkflowDefinition{ID: id, ProjectID: pid, Name: id, AutoSelectSandbox: true}))
+	}
+	project := domain.Project{ID: pid, Name: pid, OwnerID: f.user.ID, WorkflowID: target}
+	must(f.s.PutProject(project))
+	call("POST", "workflows/retiring/enabled", map[string]bool{"enabled": false}, 409, "默认")
+	project.WorkflowID = "other"
+	must(f.s.PutProject(project))
+	call("POST", "issues", map[string]any{"id": "direct", "projectId": pid, "title": "Open", "workflowId": target}, 200, target)
+	call("POST", "issues", map[string]any{"id": "multi", "projectId": pid, "title": "Chain", "workflowId": "other"}, 200, "other")
+	chain := func(id string) map[string]any {
+		return map[string]any{"bindings": []domain.IssueSOPBinding{{ID: "first", WorkflowID: "other"}, {ID: "second", WorkflowID: id, DependsOn: []string{"first"}}}}
+	}
+	call("PUT", "issues/multi/sops", chain(target), 200, target)
+	space := domain.RequirementSpace{ID: "space", ProjectID: pid}
+	must(f.s.PutSpace(space))
+	art, err := f.s.PutSpaceArtifact(domain.SpaceArtifact{ID: "copy", SpaceID: space.ID, Kind: "sop", WorkflowID: target}, 0)
+	must(err)
+	call("POST", "workflows/retiring/enabled", map[string]bool{"enabled": false}, 409, "需求空间")
+	space.IssueID = "direct"
+	must(f.s.PutSpace(space))
+	wf, _ := f.s.Workflow(target)
+	run := domain.Run{ID: "prior", WorkflowID: target, WorkflowSnapshot: wf, ExecutionContext: domain.TelemetryContext{IssueID: "direct", ProjectID: pid}, Status: "waiting"}
+	must(f.s.PutRun(run))
+	before := map[string]string{}
+	issuePayload := func(id string) string {
+		t.Helper()
+		var row struct{ Payload []byte }
+		must(f.s.DB.Table("issues").Select("payload").Where("id = ?", id).Take(&row).Error)
+		return string(row.Payload)
+	}
+	for _, id := range []string{"direct", "multi"} {
+		before[id] = issuePayload(id)
+	}
+	call("DELETE", "workflows/retiring", nil, 409, "请先停用，再删除")
+	call("POST", "workflows/retiring/enabled", map[string]bool{"enabled": false}, 200, "")
+	call("DELETE", "workflows/retiring", nil, 409, "进行中")
+	call("POST", "issues/direct/dispatch", nil, 409, "禁用")
+	rejectNew := func(message string) {
+		t.Helper()
+		call("POST", "issues", map[string]any{"id": "invalid", "projectId": pid, "title": "New", "workflowId": target}, 400, message)
+		call("PUT", "issues/direct/sops", chain(target), 400, message)
+		if err := f.s.PutIssue(domain.Issue{ID: "invalid", ProjectID: pid, Title: "New", WorkflowID: target}); err == nil || !strings.Contains(err.Error(), message) {
+			t.Fatalf("repository accepted an invalid workflow: %v", err)
+		}
+		if _, ok := f.s.Issue("invalid"); ok {
+			t.Fatal("invalid binding saved")
+		}
+	}
+	rejectNew("禁用")
+	run.Status = "succeeded"
+	must(f.s.PutRun(run))
+	h := assistantHandlers{deps: &deps{repo: f.s}, api: f.h}
+	if warnings := h.workflowDeleteWarnings(target); len(warnings) != 0 {
+		t.Fatalf("issue-only warnings: %v", warnings)
+	}
+	ctx := withAssistantExecMode(t.Context(), assistantExecModeForApproval(AssistantApprovalAuto))
+	_, err = h.callAssistantPlatform(ctx, f.user, pid, assistantMCPCall{Tool: "workflows_delete", Path: map[string]any{"id": target}})
+	must(err)
+	if _, ok := f.s.Workflow(target); ok {
+		t.Fatal("workflow still exists")
+	}
+	rejectNew("不存在")
+	for _, id := range []string{"direct", "multi"} {
+		call("GET", "issues/"+id, nil, 200, target)
+		if before[id] != issuePayload(id) {
+			t.Fatalf("issue %s changed", id)
+		}
+	}
+	if saved, ok := f.s.SpaceArtifactRevision(space.ID, art.ID, art.Version); !ok || saved.WorkflowID != target {
+		t.Fatal("lost space artifact")
+	}
+	if saved, ok := f.s.Run(run.ID); !ok || saved.WorkflowSnapshot.Name != target || saved.Status != "succeeded" {
+		t.Fatal("lost run snapshot")
+	}
+	call("POST", "issues/direct/dispatch-preflight", nil, 409, "重新选择")
+	call("POST", "issues/direct/dispatch", nil, 409, "重新选择")
+	call("POST", "issues/direct/dispatch", map[string]bool{"rerun": true}, 409, "重新选择")
+	call("POST", "issues/multi/dispatch", map[string]string{"workflowId": target}, 409, "重新选择")
+	schedule := scheduleHandlers{deps: h.deps}
+	stale, _ := f.s.Issue("direct")
+	if err := schedule.dispatchScheduled(domain.ScheduleJob{ID: "timer", WorkflowID: "other", UseIssueWorkflow: true}, stale, "schedule"); err == nil || !strings.Contains(err.Error(), "重新选择") {
+		t.Fatalf("scheduled stale selection: %v", err)
+	}
+	if len(f.s.Tasks()) != 0 || len(f.s.Runs()) != 1 || before["direct"] != issuePayload("direct") || before["multi"] != issuePayload("multi") {
+		t.Fatal("stale dispatch created work or silently rebound an issue")
+	}
+	call("PUT", "issues", map[string]string{"id": "multi", "title": "Edited chain"}, 200, target)
+	call("PUT", "issues", map[string]string{"id": "direct", "title": "Edited"}, 200, target)
+	call("PUT", "issues", map[string]string{"id": "direct", "workflowId": "replacement"}, 200, "replacement")
+	call("PUT", "issues/multi/sops", chain("replacement"), 200, "replacement")
+	direct, _ := f.s.Issue("direct")
+	multi, _ := f.s.Issue("multi")
+	if direct.WorkflowID != "replacement" || multi.WorkflowID != "other" || len(multi.SOPBindings) != 2 || multi.SOPBindings[1].WorkflowID != "replacement" {
+		t.Fatal("explicit replacement was not saved")
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"agentflow/internal/domain"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -124,10 +125,28 @@ func (r *AssistantRepo) SaveAssistantPreferences(userID int64, p domain.Assistan
 	if !keep.Memory {
 		columns = append(columns, "memory")
 	}
-	if err := r.DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "user_id"}},
-		DoUpdates: clause.AssignmentColumns(columns),
-	}).Create(&row).Error; err != nil {
+	if err := r.DB.Transaction(func(tx *gorm.DB) error {
+		if !keep.Skills && len(p.Skills) > 0 {
+			var current assistantPreferenceRow
+			err := r.locking(tx).Select("skills_json").Where("user_id = ?", userID).Take(&current).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			var previous domain.AssistantPreferences
+			if current.Skills != nil && *current.Skills != "" {
+				if err := json.Unmarshal([]byte(*current.Skills), &previous.Skills); err != nil {
+					return err
+				}
+			}
+			if err := checkNewBindings(tx, p, previous); err != nil {
+				return err
+			}
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "user_id"}},
+			DoUpdates: clause.AssignmentColumns(columns),
+		}).Create(&row).Error
+	}); err != nil {
 		return p, err
 	}
 	return r.AssistantPreferences(userID), nil

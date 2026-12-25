@@ -239,21 +239,28 @@ function collapseSingleSOPLane(bindings, by, runs, out){
   if(run)latest.latestRunId=run.id;
   return [latest];
 }
+function missingIssueWorkflows(issue){
+  if(issueWithoutSOP(issue))return [];
+  const ids=new Set([issue?.workflowId,...(issue?.sopBindings||[]).map(b=>b.workflowId)]);
+  return [...ids].filter(id=>id&&!(state.data.workflows||[]).some(w=>w.id===id));
+}
 function issueSOPLabel(issue){
   // 对话需求没有 LOOP；工作区记录清理后也不回落到建单时记下的默认 LOOP。
   if(conversationWorkspaceIssue(issue))return '对话工作区';
   if(issueWithoutSOP(issue))return '不使用 LOOP';
+  if(missingIssueWorkflows(issue).length)return lfT('原 LOOP 已不可用，请改选','Original LOOP unavailable — choose another');
   const lanes=clientIssueLanes(issue).filter(l=>!l.orphan);
   if(lanes.length===1){
-    const name=String(lanes[0].workflowName||lanes[0].label||'').trim();
-    if(name&&name!==lanes[0].workflowId)return name;
+    const lw=(state.data.workflows||[]).find(x=>x.id===lanes[0].workflowId);
+    const name=String(lanes[0].workflowName||lanes[0].label||lw?.name||'').trim();
+    if(name&&name!==lanes[0].workflowId)return lw?.disabled?`${name}${lfT('（已禁用）',' (disabled)')}`:name;
   }
   const w=(state.data.workflows||[]).find(x=>x.id===issue?.workflowId);
-  return w?.name||'未关联';
+  return w?.name?(w.disabled?`${w.name}${lfT('（已禁用）',' (disabled)')}`:w.name):'未关联';
 }
 function suggestedWorkflowForLane(lane,issue){
   const projectId=issue?.projectId||state.projectFilter;
-  const workflows=state.data.workflows||[];
+  const workflows=(state.data.workflows||[]).filter(w=>w.status!=='archived'&&!w.disabled);
   const match=workflows.find(w=>!w.generic&&inferSOPLane(w)===lane&&(!w.projectId||w.projectId===projectId))||workflows.find(w=>w.generic&&inferSOPLane(w)===lane);
   return match?.id||'';
 }

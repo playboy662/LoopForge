@@ -131,6 +131,10 @@ html[data-lang="en"] :is(#mcpView, #aiSchedulesView) .hui-select-trigger::before
 :is(#mcpView, #aiSchedulesView) .mcp-card-actions a:hover { color: var(--hui-accent); }
 :is(#mcpView, #aiSchedulesView) .mcp-card-actions a:focus-visible { outline: 2px solid color-mix(in srgb, var(--hui-accent) 55%, transparent); outline-offset: 2px; border-radius: 4px; }
 :is(#mcpView, #aiSchedulesView) .mcp-action-buttons { gap: 6px; margin-left: auto; }
+#mcpView .mcp-market-card.is-disabled .mcp-card-head h3 { color: var(--hui-muted); }
+#mcpView .mcp-card-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+#mcpView .mcp-card-status { display: inline-flex; flex: none; align-items: center; gap: 6px; min-width: 0; }
+#mcpView .mcp-action-buttons { display: inline-flex; flex-wrap: wrap; align-items: center; }
 
 /* ---------- Empty state & pager ---------- */
 :is(#mcpView, #aiSchedulesView) .mcp-market-empty { grid-column: 1 / -1; padding: 56px 20px; border: 0; background: transparent; box-shadow: none; text-align: center; }

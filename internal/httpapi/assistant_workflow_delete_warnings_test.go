@@ -26,6 +26,12 @@ func TestWorkflowDeleteWarnings(t *testing.T) {
 	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "wf", Name: "WF", ProjectID: "p"}); err != nil {
 		t.Fatal(err)
 	}
+	if warnings := h.workflowDeleteWarnings("wf"); len(warnings) != 1 || !strings.Contains(warnings[0], "请先停用，再删除") {
+		t.Fatalf("enabled: %v", warnings)
+	}
+	if _, err := st.SetWorkflowDisabled("wf", true); err != nil {
+		t.Fatal(err)
+	}
 	if warnings := h.workflowDeleteWarnings("wf"); len(warnings) != 0 {
 		t.Fatalf("unused workflow should have no warnings: %#v", warnings)
 	}
@@ -39,6 +45,9 @@ func TestWorkflowDeleteWarnings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := st.SetWorkflowDisabled("wf", false); err != nil {
+		t.Fatal(err)
+	}
 	for _, issue := range []domain.Issue{
 		{ID: "i-open", ProjectID: "p", Title: "open", Kind: "requirement", Source: "local", Status: "todo", WorkflowID: "wf"},
 		{ID: "i-closed", ProjectID: "p", Title: "closed", Kind: "requirement", Source: "local", Status: "closed", WorkflowID: "wf"},
@@ -47,15 +56,15 @@ func TestWorkflowDeleteWarnings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := st.SetWorkflowDisabled("wf", true); err != nil {
+		t.Fatal(err)
+	}
 	warnings := h.workflowDeleteWarnings("wf")
-	if len(warnings) != 2 {
+	if len(warnings) != 1 {
 		t.Fatalf("warnings = %#v", warnings)
 	}
 	if !strings.Contains(warnings[0], "还有 2 个进行中的运行") {
 		t.Fatalf("running warning = %q", warnings[0])
-	}
-	if !strings.Contains(warnings[1], "1 个未关闭的 Issue 绑定（i-open）") {
-		t.Fatalf("bound issue warning = %q", warnings[1])
 	}
 	if got := h.assistantDraftWarnings(assistantDraft{Tool: "workflows_delete", Query: map[string]any{"id": "wf"}}); strings.Join(got, "|") != strings.Join(warnings, "|") {
 		t.Fatalf("assistantDraftWarnings = %#v, want %#v", got, warnings)

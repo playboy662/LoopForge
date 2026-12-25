@@ -105,8 +105,18 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 				v.SOPPlaybooks = existing.SOPPlaybooks
 			}
 		}
+		if v.BusinessModules == nil {
+			v.BusinessModules = existing.BusinessModules
+		} else if err := validateModuleBindings(h.repo, v); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
 		if err := h.applyProjectPlaybook(&v); err != nil {
 			c.JSON(400, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := h.validateProjectEnabledWorkflows(v, existing, exists); err != nil {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		// A brand-new project starts with the built-in LoopForge backend
@@ -231,6 +241,44 @@ func (h *projectsHandlers) applyProjectPlaybook(project *domain.Project) error {
 	}
 	project.SOPBindings = bindings
 	project.WorkflowID = bindings[0].WorkflowID
+	return nil
+}
+
+func projectWorkflowIDSet(p domain.Project) map[string]bool {
+	out := map[string]bool{}
+	add := func(id string) {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			out[trimmed] = true
+		}
+	}
+	add(p.WorkflowID)
+	for _, b := range p.SOPBindings {
+		add(b.WorkflowID)
+	}
+	for _, book := range p.SOPPlaybooks {
+		for _, b := range book.Bindings {
+			add(b.WorkflowID)
+		}
+	}
+	for _, m := range p.BusinessModules {
+		add(m.WorkflowID)
+	}
+	return out
+}
+
+func (h *projectsHandlers) validateProjectEnabledWorkflows(v, existing domain.Project, exists bool) error {
+	var prev map[string]bool
+	if exists {
+		prev = projectWorkflowIDSet(existing)
+	}
+	for id := range projectWorkflowIDSet(v) {
+		if prev[id] {
+			continue
+		}
+		if wf, ok := h.repo.Workflow(id); ok && wf.Disabled {
+			return HTTPError{Status: http.StatusBadRequest, Message: "LOOP「" + fallbackName(wf.Name, wf.ID) + "」已禁用，请先启用或选择其他流程"}
+		}
+	}
 	return nil
 }
 

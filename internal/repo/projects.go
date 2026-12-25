@@ -227,13 +227,16 @@ func (r *ProjectsRepo) writeProject(v domain.Project, createOnly bool) error {
 		// saving general project settings must never clear them.
 		v.SOPDetection = nil
 		v.EvolutionBudget = nil
+		var stored domain.Project
 		if current.ID != "" {
-			var stored domain.Project
 			if err := jsonUnmarshal(current.Payload, &stored); err != nil {
 				return err
 			}
 			v.SOPDetection = stored.SOPDetection
 			v.EvolutionBudget = stored.EvolutionBudget
+		}
+		if err := checkNewBindings(tx, v, stored); err != nil {
+			return err
 		}
 		payload := v
 		payload.Members, payload.MembersVersion = nil, ""

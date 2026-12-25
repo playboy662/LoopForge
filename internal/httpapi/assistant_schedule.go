@@ -195,6 +195,11 @@ func (h *assistantHandlers) normalizeScheduledReferencesIn(ctx context.Context, 
 		if err != nil {
 			return nil, fmt.Errorf("定时任务引用资产 %s/%s 不可用：%w", typ, id, err)
 		}
+		if assistantSessionOriginFrom(ctx).Source == domain.AssistantSourceScheduled {
+			if err := validateScheduleReferenceEnabled(h.repo, projectID, canonical); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, domain.AssistantReference{Type: canonical.Type, ID: canonical.ID})
 	}
 	return out, nil

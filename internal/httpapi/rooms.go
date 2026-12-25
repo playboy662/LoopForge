@@ -245,7 +245,11 @@ func (h *roomsHandlers) dispatchRoomIssue(c *gin.Context, room domain.ChatRoom, 
 	for i, id := range workflowIDs {
 		wf, found := h.repo.Workflow(id)
 		if !found || (!wf.Generic && !catalogVisible(wf.ProjectID, wf.Shared, room.ProjectID)) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "LOOP 不存在或不属于当前项目"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "LOOP 不存在或不属于当前项目，请重新选择流程"})
+			return roomIssueResult{}, false
+		}
+		if wf.Disabled {
+			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("LOOP「%s」已禁用，请先启用或选择其他流程", fallbackName(wf.Name, wf.ID))})
 			return roomIssueResult{}, false
 		}
 		workflowNames[i] = wf.Name
