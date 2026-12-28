@@ -133,6 +133,11 @@ func TestMergeLatestIntegrationAutoResolvesSOPDeliverableConflicts(t *testing.T)
 
 	ctx := context.Background()
 	repo := domain.RepositoryContext{WorkBranch: "feature/fix-issue-31", IntegrateBranch: "agentflow/integration"}
+	if _, err := mergeLatestIntegration(ctx, work, repo, "issue #31"); err == nil || !strings.Contains(err.Error(), "历史不足") {
+		t.Fatalf("expected missing history: %v", err)
+	}
+	// Only the test operator supplies the missing ancestry before retrying.
+	testGit(t, work, "fetch", "--unshallow", "origin", "master", "agentflow/integration")
 	conflicts, err := mergeLatestIntegration(ctx, work, repo, "issue #31")
 	if err != nil || len(conflicts) != 0 {
 		t.Fatalf("LOOP report conflicts should auto-resolve: conflicts=%v err=%v", conflicts, err)

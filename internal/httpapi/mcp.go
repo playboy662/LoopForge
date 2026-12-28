@@ -139,6 +139,12 @@ func (h *mcpHandlers) mcpImport(c *gin.Context) {
 	}
 	changes := make([]repo.MCPServerChange, 0, len(imported))
 	for i, item := range imported {
+		// An imported service cannot assert its own prior review. The project
+		// writer grants tools explicitly through the project definition endpoint.
+		if len(item.CodexReadOnlyTools) > 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "导入文件不能授予无人值守权限，请移除 codexReadOnlyTools，导入后在项目 MCP 中审阅并配置"})
+			return
+		}
 		item.Scope = strings.TrimSpace(item.Scope)
 		existing, found := h.repo.MCPServer(item.ID)
 		if found {

@@ -44,6 +44,11 @@ func (r *ExecutorRunner) Run(ctx context.Context, sb Sandbox, invocationID strin
 		options.BrowserMCP = nil
 	}
 	provider := providerForKind(ex.Kind)
+	var err error
+	assets, err = PrepareLoopMCPAssets(ctx, assets, agent, &options)
+	if err != nil {
+		return "", err
+	}
 	if err := ProvisionMCPAssets(ctx, sb, sb.Workspace(), assets, sink); err != nil {
 		return "", err
 	}
@@ -204,10 +209,8 @@ func (r *ExecutorRunner) Run(ctx context.Context, sb Sandbox, invocationID strin
 		return clipExecutorOutput(output), err
 	}
 	if output != "" {
-		if command.codexSOP != nil {
-			return clipExecutorOutput(output), err
-		}
-		return clipExecutorOutput(output), nil
+		// Visible text cannot turn an interrupted process into a success.
+		return clipExecutorOutput(output), err
 	}
 	if !adapter.Finished() {
 		if err == nil {

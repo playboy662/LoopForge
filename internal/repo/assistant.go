@@ -616,6 +616,9 @@ func (r *AssistantRepo) DeleteAssistantSession(userID int64, id string) error {
 		if res.RowsAffected == 0 {
 			return fmt.Errorf("assistant session not found")
 		}
+		if err := tx.Where("session_id = ?", id).Delete(&assistantRunAlertRow{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("session_id = ?", id).Delete(&assistantSessionReadRow{}).Error; err != nil {
 			return err
 		}

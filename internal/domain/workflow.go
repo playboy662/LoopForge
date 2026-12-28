@@ -48,7 +48,28 @@ type WorkflowRequirement struct {
 	Setup  string `json:"setup,omitempty"` // settings (personal credentials) | mcp (MCP management)
 }
 
+// CodexToolLimits narrows project grants for a node. Preserve an explicit
+// empty object across workflow and run JSON round trips. Only omission inherits.
+type CodexToolLimits map[string][]string
+
+func (limits *CodexToolLimits) UnmarshalJSON(raw []byte) error {
+	var supplied map[string][]string
+	if err := json.Unmarshal(raw, &supplied); err != nil {
+		return err
+	}
+	if supplied == nil {
+		supplied = map[string][]string{}
+	}
+	*limits = supplied
+	return nil
+}
+
 type WorkflowNode struct {
+	ReviewKind         string          `json:"reviewKind,omitempty"`
+	ReviewSource       string          `json:"reviewSource,omitempty"`
+	ReviewCleanup      string          `json:"reviewCleanup,omitempty"`
+	CodexReadOnlyTools CodexToolLimits `json:"codexReadOnlyTools,omitzero"`
+
 	KnowledgeRefs []KnowledgeRef `json:"knowledgeRefs,omitempty"`
 	// TaskPrompt is what an approval node asks its approver to check
 	// (「需要确认什么」). Role nodes take their whole brief from the role's

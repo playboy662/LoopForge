@@ -54,9 +54,32 @@ afterEach(() => {
 });
 
 describe("generation diagnostics", () => {
+  test.each([undefined, false, "true"])("hides all diagnostic actions for permission %s", (canDiagnose) => {
+    const props = { canDiagnose, sessionId: "session-one", generationId: "turn-one" };
+    const { container, rerender } = render(<GenerationDiagnostics {...props} compact />);
+    expect(container).toBeEmptyDOMElement();
+    rerender(<GenerationDiagnostics {...props} failure={failure} />);
+    expect(container).toHaveTextContent(failure.message);
+    expect(container).not.toHaveTextContent(failure.code);
+    expect(container).not.toHaveTextContent(failure.suggestion);
+    expect(container.querySelector("button, a, .generation-diagnostics")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+  test("drops open diagnostic evidence immediately on revocation", async () => {
+    const props = { sessionId: "session-one", generationId: "turn-one", compact: true };
+    const { container, rerender } = render(<GenerationDiagnostics {...props} canDiagnose />);
+    fireEvent.click(screen.getByRole("button", { name: "诊断信息" }));
+    expect(await screen.findByText("request-example")).toBeInTheDocument();
+    rerender(<GenerationDiagnostics {...props} canDiagnose={false} />);
+    expect(container).toBeEmptyDOMElement();
+    rerender(<GenerationDiagnostics {...props} canDiagnose />);
+    expect(screen.queryByText("request-example")).not.toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
   test("shows the failure and fetches details only on request", async () => {
     render(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-one"
         generationId="turn-one"
         failure={failure}
@@ -82,7 +105,7 @@ describe("generation diagnostics", () => {
     );
   });
   test("keeps private provider evidence inside authorized details when switching to a shared view", async () => {
-    const props = {sessionId: "session-one", generationId: "turn-one", failure};
+    const props = {canDiagnose: true, sessionId: "session-one", generationId: "turn-one", failure};
     const {rerender} = render(<GenerationDiagnostics {...props} />);
     expect(screen.queryByText("rate limit reached")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name: "查看详情"}));
@@ -99,6 +122,7 @@ describe("generation diagnostics", () => {
     });
     render(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-one"
         generationId="turn-one"
         failure={failure}
@@ -117,6 +141,7 @@ describe("generation diagnostics", () => {
     read.mockResolvedValue({ ...report, status: "running", failure: null });
     render(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-one"
         generationId="turn-one"
         compact
@@ -139,6 +164,7 @@ describe("generation diagnostics", () => {
     );
     const { rerender } = render(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-one"
         generationId="turn-one"
         failure={failure}
@@ -147,6 +173,7 @@ describe("generation diagnostics", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
     rerender(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-two"
         generationId="turn-two"
         failure={failure}
@@ -209,6 +236,7 @@ describe("generation diagnostics", () => {
     });
     render(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-v2"
         generationId="turn-v2"
         failure={failure}
@@ -223,6 +251,7 @@ describe("generation diagnostics", () => {
   test("read-only viewers see the failure without detail actions", () => {
     const { container, rerender } = render(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-one"
         generationId="turn-one"
         failure={failure}
@@ -234,6 +263,7 @@ describe("generation diagnostics", () => {
     expect(screen.queryByRole("link", { name: "下载诊断" })).toBeNull();
     rerender(
       <GenerationDiagnostics
+        canDiagnose
         sessionId="session-one"
         generationId="turn-two"
         compact

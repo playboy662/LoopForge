@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"syscall"
 	"time"
 
 	"agentflow/internal/domain"
@@ -55,7 +56,7 @@ func shouldCommitNodeOutcome(r domain.Run, nr *domain.NodeRun, generation, attem
 
 func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, generation int, err error, allowReject bool) {
 	var rejectFrom NodeExpectation
-	configurationFailure := errors.Is(err, ErrWorkspaceControlConfiguration)
+	stopRecovery := errors.Is(err, ErrWorkspaceControlConfiguration) || unsafeNodeOutcome(err)
 	storeFailure := func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
 		if !shouldCommitNodeOutcome(*r, nr, generation, attempt, false) {
@@ -73,7 +74,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			nr.Status = "pending"
 			nr.ChildRunID = ""
 			e.event(r, node.ID, "node.retry", "执行失败，准备重试："+err.Error())
-		} else if !configurationFailure && gateReworkReject(allowReject, nr) && reworkBudget {
+		} else if !stopRecovery && gateReworkReject(allowReject, nr) && reworkBudget {
 			// The agent keeps asking for upstream rework but the RejectTo node
 			// has burned its MaxReworks budget. Terminating as failed would hide
 			// a routing-capable verdict behind an infrastructure cap, so park
@@ -88,7 +89,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			nr.Status = "failed"
 			e.event(r, node.ID, "node.failed", err.Error())
 		}
-		if !configurationFailure && allowReject && nr.Status == "failed" && node.RejectTo != "" &&
+		if !stopRecovery && allowReject && nr.Status == "failed" && node.RejectTo != "" &&
 			r.Nodes[node.RejectTo] != nil && !reworkBudget {
 			rejectFrom = NodeExpectation{NodeID: node.ID, Status: previousStatus, Attempt: nr.Attempt, ReworkCount: nr.ReworkCount}
 		}
@@ -136,16 +137,31 @@ func runWriteLockErrorCode(err error) uint16 {
 
 var errNodeArtifactCommit = errors.New("保存节点终态和产物失败")
 
+// Transport failures do not constitute a gate verdict. Never turn them
+// into upstream rework, even if a prior iteration requested correction.
+func unsafeNodeOutcome(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errRunnerExitUnconfirmed) || errors.Is(err, errNodeArtifactCommit) || isArtifactHandoffFailure(err) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	if message == "eof" || strings.HasSuffix(message, ": eof") || strings.Contains(message, "unknown outcome") || strings.Contains(message, "outcome unknown") || strings.Contains(message, "断开") || strings.Contains(message, "超时") || strings.Contains(message, "无法确认") {
+		return true
+	}
+	for _, cause := range []string{"insufficient balance", "credits", "quota", "额度不足", "余额不足", "permission denied", "unauthorized", "forbidden", "authentication", "权限不足", "凭据", "http 401", "http 402", "http 403", "http 429", "status 401", "status 402", "status 403", "status 429", "rate limit", "unexpected eof", "connection reset", "timed out", "timeout", "lease lost", "without a terminal result"} {
+		if strings.Contains(message, cause) {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldRetryFailedAttempt(node domain.WorkflowNode, attempt int, err error) bool {
-	// A failed artifact write follows a completed execution, which may have side effects.
-	if errors.Is(err, errRunnerExitUnconfirmed) || errors.Is(err, ErrWorkspaceControlConfiguration) ||
-		errors.Is(err, errSOPArtifactWrite) || errors.Is(err, errNodeArtifactCommit) || isArtifactHandoffFailure(err) {
-		return false
-	}
-	if err != nil && (isMaxTurnsErr(err) || strings.Contains(err.Error(), "verification ") || runtime.IsCwdMountFailure(err)) {
-		return false
-	}
-	return attempt < max(1, node.MaxAttempts)
+	// A task's attempt budget is not an idempotency guarantee. Only a
+	// confirmed pre-start failure can be automatically rescheduled.
+	return node.Type == "agent" && runtime.ProcessNotStarted(err) && errors.Is(err, syscall.EAGAIN) && !unsafeNodeOutcome(err) && attempt < min(3, node.MaxAttempts)
 }
 
 func isArtifactHandoffFailure(err error) bool {
@@ -201,6 +217,9 @@ func nodeRejects(node domain.WorkflowNode) bool {
 }
 
 func allowRejectOnFailure(node domain.WorkflowNode, err error, gateRejected bool) bool {
+	if unsafeNodeOutcome(err) {
+		return false
+	}
 	if gateRejected {
 		return true
 	}

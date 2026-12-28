@@ -15,7 +15,7 @@ import {
   groupNodeActivity,
   nodeConversationItems,
 } from "./node-conversation.js";
-import { approvalWaitReason, loopRunStatusLabel, openLoopRun, runFailureGuidance } from "./runs.js";
+import { runArtifact, approvalWaitReason, loopRunStatusLabel, openLoopRun, runFailureGuidance } from "./runs.js";
 import { displayCopy, uiText } from "./display-copy.js";
 export { loopRunStatus as runStatus } from "./runs.js";
 
@@ -35,31 +35,6 @@ const Globe = (props) => <HarnessIcon name="globe" {...props} />;
 const MessageSquare = (props) => <HarnessIcon name="chat" {...props} />;
 const FileImage = (props) => <HarnessIcon name="image" {...props} />;
 const Download = (props) => <HarnessIcon name="download" {...props} />;
-
-function runArtifact(run, artifact) {
-  const path = artifact.path || artifact.name || "";
-  const name = String(artifact.name || "").trim();
-  const title = name && !/[\\/]/.test(name) && !/^[a-f0-9]{12,}(?:\.[a-z]+)?$/i.test(name)
-    ? name : String(path || "").split(/[\\/]/).filter(Boolean).at(-1) || uiText("节点产物", "Step artifact");
-  const isHtml =
-    /^text\/html\b/i.test(artifact.mediaType || "") ||
-    /\.html?$/i.test(path);
-  const kind = isHtml
-    ? "html"
-    : /\.svg$/i.test(path)
-      ? "svg"
-      : /\.mmd$/i.test(path)
-        ? "mermaid"
-        : "attachment";
-  return {
-    ...artifact,
-    name: title,
-    kind,
-    url: `/api/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(artifact.id)}`,
-    mimeType: artifact.mediaType,
-    source: isHtml ? "HTML 原型" : "节点产物",
-  };
-}
 
 function NodeDeliverables({ run, node, artifacts, onPreview }) {
   const current = new Map();

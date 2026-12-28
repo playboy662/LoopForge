@@ -62,6 +62,7 @@ function membershipForm(project) {
 }
 const dom = {};
 const ctx = {
+  canOpenView:()=>true,
   URL,
   console,
   state:{projectFilter:"agentflow",currentUser:{id:1},projectAdminDetailId:null,projectAdminTab:"basic",projectDraft:null,projectDraftFor:"",projectDraftBase:null,projectIdentSeed:"ab12",

@@ -13,7 +13,7 @@ function badgeContext(api) {
   const badge = {hidden: true, textContent: ''};
   const context = {badge, state: {currentUser: null, data: {runs: []}}, $: sel => sel === '#approvalNavBadge' ? badge : null, scopedRuns: r => r, api};
   vm.createContext(context);
-  for (const name of ['approvalItems', 'updateApprovalBadge', 'preloadApprovalBadge']) vm.runInContext(source(name), context);
+  for (const name of ['runAcceptsApproval', 'waitingNodeId', 'approvalItems', 'updateApprovalBadge', 'preloadApprovalBadge']) vm.runInContext(source(name), context);
   return context;
 }
 const waitingRun = {id: 'r1', status: 'waiting', workflowId: 'wf', nodes: {n: {status: 'waiting_approval'}}};
@@ -46,3 +46,13 @@ async function main() {
   assert.equal(metrics.badge.textContent, 1);
 }
 main().catch(err => { console.error(err); process.exit(1); });
+
+const detail = {dataset: {runId: 'old'}, replaceChildren(){this.cleared = true}};
+const cache = {state: {selectedRun:'old', activeRun:waitingRun, runDetailRequest:1, childRuns:{old:waitingRun}},
+  stopRunEvalStream(){}, stopLiveRun(){}, stopPreviewPoll(){}, $: () => detail};
+vm.runInNewContext(source('clearRunDetailCache') + '\nclearRunDetailCache()', cache);
+assert.equal(cache.state.runDetailRequest, 2);
+for (const key of ['selectedRun','activeRun','runLogs','runTelemetry','runWorkspace']) assert.equal(cache.state[key], null);
+assert.equal(Object.keys(cache.state.childRuns).length, 0);
+assert.equal(detail.cleared, true);
+assert.equal(detail.dataset.runId, undefined);

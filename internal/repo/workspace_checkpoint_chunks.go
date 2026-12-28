@@ -31,6 +31,41 @@ func (workspaceCheckpointChunk) TableName() string { return "run_workspace_check
 // cannot replace the previous archive. Crashed staging rows expire on the next
 // save; deleting a run also deletes all its chunks.
 func (r *RunsRepo) SaveWorkspaceCheckpointStream(runID, token string, now time.Time, source io.Reader) error {
+	// Stream remotely outside the lease transaction so a long upload does
+	// not block heartbeats. Publish only after the original lease CAS.
+	b := &fileBatch{users: r.issues.users}
+	target, err := b.current(r.DB)
+	if err != nil {
+		return err
+	}
+	if target != "" {
+		defer b.cleanup(r.DB)
+		var active int64
+		if err := r.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, time.Now().UTC()).Count(&active).Error; err != nil {
+			return err
+		}
+		if active != 1 {
+			return ErrWorkspaceInUse
+		}
+		o, err := b.upload(r.DB, source, workspaceCheckpointArchiveBytes)
+		if err != nil {
+			return err
+		}
+		if o.Size == 0 {
+			return fmt.Errorf("empty workspace checkpoint")
+		}
+		err = fileTransaction(r.DB, r.issues.users, func(tx *gorm.DB) error {
+			if _, err := r.takeRunForUpdate(tx, runID); err != nil {
+				return err
+			}
+			if err := tx.Create(&o).Error; err != nil {
+				return err
+			}
+			return publishFileCheckpoint(tx, runID, token, now, o, nil)
+		})
+		b.published = err == nil
+		return err
+	}
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {
 		return err
@@ -82,12 +117,15 @@ func (r *RunsRepo) SaveWorkspaceCheckpointStream(runID, token string, now time.T
 	if size == 0 {
 		return fmt.Errorf("empty workspace checkpoint")
 	}
-	return r.DB.Transaction(func(tx *gorm.DB) error {
+	return fileTransaction(r.DB, r.issues.users, func(tx *gorm.DB) error {
 		if _, err := r.takeRunForUpdate(tx, runID); err != nil {
 			return err
 		}
+		if err := releaseFiles(tx, "run_workspace_checkpoints", "run_id = ?", runID); err != nil {
+			return err
+		}
 		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, time.Now().UTC()).Updates(map[string]any{
-			"archive": nil, "archive_id": id, "archive_bytes": size, "archive_chunks": count,
+			"object_id": "", "archive": nil, "archive_id": id, "archive_bytes": size, "archive_chunks": count,
 			"sha256": hex.EncodeToString(hash.Sum(nil)), "saved_at": now, "error": "", "save_failures": 0, "save_retry_at": nil,
 		})
 		if result.Error != nil {
@@ -109,6 +147,13 @@ func (r *RunsRepo) OpenWorkspaceCheckpointArchive(runID string) (io.ReadCloser, 
 	var item WorkspaceCheckpoint
 	if err := r.DB.Where("run_id = ?", runID).Take(&item).Error; err != nil {
 		return nil, err
+	}
+	if item.ObjectID != "" {
+		o, err := lookupObject(r.DB, item.ObjectID, workspaceCheckpointArchiveBytes)
+		if err != nil || o.Size == 0 || o.Size != item.ArchiveBytes || o.Digest != item.SHA256 || item.ArchiveID != "" || item.ArchiveChunks != 0 || len(item.Archive) != 0 {
+			return nil, ErrFileStorage
+		}
+		return o.open(r.DB, r.issues.users)
 	}
 	if item.ArchiveID == "" {
 		if len(item.Archive) == 0 {

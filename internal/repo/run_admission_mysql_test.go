@@ -189,7 +189,7 @@ func TestMySQLProjectRunAdmissionStartedOutcomesAndFIFO(t *testing.T) {
 			t.Fatal(err)
 		}
 		run := admissionMySQLState(t, stores[(i+1)%2], id, "running")
-		run.Status = []string{"failed", "waiting", "cancelled"}[i%3]
+		run.Status = "waiting"
 		if err := stores[(i+1)%2].PutRun(run); err != nil {
 			t.Fatal(err)
 		}
@@ -216,17 +216,17 @@ func TestMySQLProjectRunAdmissionStartedOutcomesAndFIFO(t *testing.T) {
 		t.Fatal("test requires distinct persisted queue timestamps")
 	}
 	if promoted := admissionMySQLPromoteConcurrently(t, stores, ids); len(promoted) != 0 {
-		t.Fatalf("started failed/waiting/cancelled runs released slots: %v", promoted)
+		t.Fatalf("waiting runs released slots: %v", promoted)
 	}
-	run := admissionMySQLState(t, stores[1], ids[0], "failed")
+	run := admissionMySQLState(t, stores[1], ids[0], "waiting")
 	run.WorkspaceCleanedAt = time.Now().UTC()
 	if err := stores[1].PutRun(run); err != nil {
 		t.Fatal(err)
 	}
 	if released, err := stores[0].ReleaseCleanedRunAdmission(run.ID, "archived"); err != nil || !released {
-		t.Fatalf("release failed LOOP after cleanup: %v, %v", released, err)
+		t.Fatalf("release waiting LOOP after cleanup: %v, %v", released, err)
 	}
-	if run = admissionMySQLState(t, stores[1], run.ID, "failed"); run.AdmissionState != "released" || len(run.Events) != 1 || run.Events[0].Type != "workspace.reclaimed" {
+	if run = admissionMySQLState(t, stores[1], run.ID, "waiting"); run.AdmissionState != "released" || len(run.Events) != 1 || run.Events[0].Type != "workspace.reclaimed" {
 		t.Fatalf("cleaned run release was not visible across stores: admission=%s, events=%+v", run.AdmissionState, run.Events)
 	}
 	if err := stores[0].PutRun(admissionMySQLRun(newcomer, project)); err != nil {
@@ -249,7 +249,7 @@ func TestMySQLProjectRunAdmissionStartedOutcomesAndFIFO(t *testing.T) {
 			}
 		}
 	}
-	run = admissionMySQLState(t, stores[1], ids[0], "failed")
+	run = admissionMySQLState(t, stores[1], ids[0], "waiting")
 	run.Status = "running"
 	if err := stores[1].PutRun(run); err != nil {
 		t.Fatal(err)

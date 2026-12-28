@@ -228,7 +228,7 @@ func TestPrepareRepositoryClonesFromRepositoryCache(t *testing.T) {
 	if err := prepareRepository(ctx, workspace, create); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "repo.git", "objects")); err != nil {
+	if _, err := os.Stat(filepath.Join(gitwork.RepositoryCachePath(root, "repo"), "objects")); err != nil {
 		t.Fatalf("host cache was not used: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".git", "objects", "info", "alternates")); !os.IsNotExist(err) {
@@ -270,5 +270,54 @@ func TestPrepareRepositoryFreshCloneUsesFetchedBaseline(t *testing.T) {
 	baseline, err := os.ReadFile(gitwork.BaselinePath(workspace))
 	if err != nil || base == "" || head != base || string(baseline) != base {
 		t.Fatalf("unexpected checkout baseline: ref=%q HEAD=%q frozen=%q error=%v", base, head, baseline, err)
+	}
+}
+
+func TestPrepareRepositoryDepthOneDirectFallbackAndPin(t *testing.T) {
+	remote := newBranchRemote(t)
+	pin := testGit(t, remote, "rev-parse", "master^")
+	tip := testGit(t, remote, "rev-parse", "master")
+	testGit(t, remote, "tag", "unused", "master")
+	cache := t.TempDir()
+	blocked := filepath.Join(cache, "depth-1")
+	if err := os.WriteFile(blocked, []byte("blocked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := gitwork.WithRepositoryCache(t.Context(), cache)
+	repo := domain.RepositoryContext{RepositoryID: "repo", CloneURL: remote, BaseBranch: "master", ReadOnly: true}
+	for _, tc := range []struct{ name, ref, want string }{{"fallback", "master", tip}, {"pin", pin, pin}, {"recovered", "master", tip}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "recovered" {
+				if err := os.Remove(blocked); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repo.BaseBranch = tc.ref
+			ws := t.TempDir()
+			if err := prepareRepository(ctx, ws, repo); err != nil {
+				t.Fatal(err)
+			}
+			if testGit(t, ws, "rev-parse", "HEAD") != tc.want || testGit(t, ws, "rev-list", "--count", "HEAD") != "1" || testGit(t, ws, "tag") != "" {
+				t.Fatal("wrong revision, depth or tags")
+			}
+			if _, ok := gitwork.RevParse(ctx, ws, "origin/feature/existing"); ok {
+				t.Fatal("unrelated branch fetched")
+			}
+			if err := prepareRepository(ctx, ws, repo); err != nil {
+				t.Fatal(err)
+			}
+			if testGit(t, ws, "rev-parse", "HEAD") != tc.want {
+				t.Fatal("resume changed revision")
+			}
+			if tc.name == "recovered" {
+				if _, err := os.Stat(gitwork.RepositoryCachePath(cache, "repo")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	repo.BaseBranch = strings.Repeat("a", 40)
+	if err := prepareRepository(ctx, t.TempDir(), repo); err == nil {
+		t.Fatal("missing commit silently replaced")
 	}
 }

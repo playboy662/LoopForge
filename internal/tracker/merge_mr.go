@@ -190,6 +190,9 @@ func (s *Service) FindBranchMRsInto(q domain.BranchMRQuery) ([]domain.DeliveryMR
 	if project == "" || src == "" || target == "" {
 		return nil, nil
 	}
+	if platform, host, path, valid := domain.ExternalMRProject(project); valid && platform == domain.GitPlatformGitLab {
+		return s.gitLabBranchMRs(q, host, path)
+	}
 	if strings.HasPrefix(project, "github:") {
 		g, identity, err := s.githubClientForRun(project, q.ProjectID, q.GitToken)
 		if err != nil {

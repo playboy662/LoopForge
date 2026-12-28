@@ -24,7 +24,7 @@ func TestAssistantSettingsPageIsWired(t *testing.T) {
 	if strings.Index(index, `data-view="assistant"`) > strings.Index(index, `data-view="bots"`) || strings.Index(index, `data-view="assistant"`) < strings.Index(index, `data-view="settings"`) {
 		t.Fatal("AI 助手 belongs with personal settings, ahead of the project section")
 	}
-	for _, want := range []string{"'settings','assistant'", "assistant:'AI 助手'", "if(name==='assistant')loadAssistantSettings();"} {
+	for _, want := range []string{"settingsManagementViews=['assistant'", "assistant:'AI 助手'", "if(name==='assistant')loadAssistantSettings();"} {
 		if !strings.Contains(app, want) {
 			t.Fatalf("app.js is missing %q", want)
 		}

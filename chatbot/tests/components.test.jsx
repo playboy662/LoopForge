@@ -1115,11 +1115,11 @@ describe("content and panels", () => {
     expect(onAsk).toHaveBeenCalled();
   });
 
-  test("a CodeBuddy key alert links to the key page of the owner's network environment", () => {
+  test("an administrator CodeBuddy key alert links to the key page of the owner's network environment", () => {
     const { unmount } = render(
       <RunAlerts
         runs={[run]}
-        user={{ id: 1 }}
+        user={{ isPlatformAdmin: true, id: 1 }}
         users={[{ id: 1, codeBuddyInternetEnvironment: "internal" }]}
         readOnly={false}
         onOpenNode={vi.fn()}
@@ -1135,7 +1135,7 @@ describe("content and panels", () => {
     render(
       <RunAlerts
         runs={[{ ...run, executionContext: { responsibleUserId: 2 } }]}
-        user={{ id: 1, codeBuddyInternetEnvironment: "internal" }}
+        user={{ isPlatformAdmin: true, id: 1, codeBuddyInternetEnvironment: "internal" }}
         users={[{ id: 2, loginName: "owner", codeBuddyInternetEnvironment: "ioa" }]}
         readOnly={false}
         onOpenNode={vi.fn()}

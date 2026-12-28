@@ -86,13 +86,28 @@ function DiagnosticEvent({ event, label }) {
   );
 }
 
-export default function GenerationDiagnostics({
+export default function GenerationDiagnostics({ canDiagnose, readOnly, ...props }) {
+  const { sessionId, generationId, failure, compact, onCLIInstall } = props;
+  if (!sessionId || !generationId) return null;
+  if (canDiagnose !== true || readOnly) {
+    if (compact || !failure?.message) return null;
+    return (
+      <div className="reply-stopped">
+        {failure.message}
+        <CredentialAction text={failure.message} />
+        <CLIInstallAction text={failure.message} onResult={onCLIInstall} />
+      </div>
+    );
+  }
+  return <DiagnosticReport key={sessionId + "/" + generationId} {...props} />;
+}
+
+function DiagnosticReport({
   sessionId,
   generationId,
   failure,
   onCLIInstall,
   compact = false,
-  readOnly = false,
 }) {
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState(null);
@@ -101,17 +116,10 @@ export default function GenerationDiagnostics({
   const [error, setError] = useState("");
   const identity = `${sessionId}/${generationId}`;
   const current = useRef(identity);
-  current.current = identity;
   useEffect(() => {
-    setOpen(false);
-    setReport(null);
-    setNotice("");
-    setError("");
-    setLoading(false);
+    current.current = identity;
+    return () => { current.current = null; };
   }, [identity]);
-  // Read-only viewers (shared conversation links) cannot read the report, so
-  // they only see the fixed failure summary without detail actions.
-  if (!sessionId || !generationId || (readOnly && compact)) return null;
   const path = `${sessionPath(sessionId)}/generations/${encodeURIComponent(generationId)}/diagnostics`;
 
   async function load() {
@@ -173,46 +181,44 @@ export default function GenerationDiagnostics({
           <CLIInstallAction text={shown.message} onResult={onCLIInstall} />
         </>
       ) : null}
-      {readOnly ? null : (
-        <div className="diagnostic-actions">
-          <button
-            type="button"
-            onClick={toggle}
-            aria-expanded={open}
-            disabled={loading}
-          >
-            <HarnessIcon
-              name={open ? "chevron-down" : "chevron-right"}
-              size={14}
-              aria-hidden="true"
-            />
-            {compact ? uiText("诊断信息", "Diagnostics") : uiText("查看详情", "View details")}
-          </button>
-          {!compact || open ? (
-            <>
-              <button type="button" onClick={copy} disabled={loading}>
-                <HarnessIcon name="copy" size={14} aria-hidden="true" />
-                {uiText("复制诊断", "Copy diagnostics")}
-              </button>
-              <a href={`${path}?download=1`} download>
-                <HarnessIcon name="download" size={14} aria-hidden="true" />
-                {uiText("下载诊断", "Download diagnostics")}
-              </a>
-            </>
-          ) : null}
-          {loading ? (
-            <span role="status">{uiText("读取中…", "Loading\u2026")}</span>
-          ) : notice ? (
-            <span role="status">{notice}</span>
-          ) : null}
-        </div>
-      )}
+      <div className="diagnostic-actions">
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={open}
+          disabled={loading}
+        >
+          <HarnessIcon
+            name={open ? "chevron-down" : "chevron-right"}
+            size={14}
+            aria-hidden="true"
+          />
+          {compact ? uiText("诊断信息", "Diagnostics") : uiText("查看详情", "View details")}
+        </button>
+        {!compact || open ? (
+          <>
+            <button type="button" onClick={copy} disabled={loading}>
+              <HarnessIcon name="copy" size={14} aria-hidden="true" />
+              {uiText("复制诊断", "Copy diagnostics")}
+            </button>
+            <a href={`${path}?download=1`} download>
+              <HarnessIcon name="download" size={14} aria-hidden="true" />
+              {uiText("下载诊断", "Download diagnostics")}
+            </a>
+          </>
+        ) : null}
+        {loading ? (
+          <span role="status">{uiText("读取中…", "Loading\u2026")}</span>
+        ) : notice ? (
+          <span role="status">{notice}</span>
+        ) : null}
+      </div>
       {error ? (
         <p className="diagnostic-fetch-error" role="alert">
           {error}
         </p>
       ) : null}
-      {!readOnly && open && report ? (
+      {open && report ? (
         <div className="diagnostic-details">
           {providerEvent ? <DiagnosticEvent event={providerEvent} label={uiText("最近一次模型服务错误", "Latest model provider error")} /> : null}
           {report.assessment ? (

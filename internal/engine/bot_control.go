@@ -2,6 +2,7 @@ package engine
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 	"fmt"
 )
 
@@ -9,6 +10,9 @@ import (
 // existing engine state lock and persistence conflict checks still apply.
 type NodeExpectation struct {
 	NodeID, Status       string
+	Review               *domain.ReviewChoice
+	RetryDecision        bool
+	VerifyRetry          func(*repo.Store, domain.Run) bool
 	Attempt, ReworkCount int
 }
 

@@ -111,8 +111,8 @@ func (l *assistantLiveGeneration) signal() <-chan struct{} {
 	defer l.mu.Unlock()
 	return l.changed
 }
-func writeAssistantSSE(c *gin.Context, g domain.AssistantGeneration) {
-	raw, _ := json.Marshal(g)
+func (h *assistantHandlers) writeAssistantSSE(c *gin.Context, g domain.AssistantGeneration) {
+	raw, _ := json.Marshal(h.generationForViewer(c, g))
 	_, _ = c.Writer.Write(append(append([]byte("event: generation\ndata: "), raw...), []byte("\n\n")...))
 	c.Writer.Flush()
 }
@@ -123,17 +123,17 @@ var assistantPersistedPollInterval = 500 * time.Millisecond
 // reload returns the session's current persisted generation; it lets a
 // process stream a turn that another process (e.g. one draining after a
 // handover) is executing.
-func serveAssistantGenerationStream(c *gin.Context, persisted domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool)) {
+func (h *assistantHandlers) serveAssistantGenerationStream(c *gin.Context, persisted domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool)) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Accel-Buffering", "no")
 	value, ok := assistantLiveGenerations.Load(persisted.ID)
 	if !ok {
 		if persisted.Status != "running" || reload == nil {
-			writeAssistantSSE(c, persisted)
+			h.writeAssistantSSE(c, persisted)
 			return
 		}
-		streamPersistedAssistantGeneration(c, persisted, reload)
+		h.streamPersistedAssistantGeneration(c, persisted, reload)
 		return
 	}
 	live := value.(*assistantLiveGeneration)
@@ -155,7 +155,7 @@ func serveAssistantGenerationStream(c *gin.Context, persisted domain.AssistantGe
 			g.Events = assistantEventsAfter(g.Events, cursor)
 		}
 		cursor = latestAssistantEventSequence(g.Events, cursor)
-		writeAssistantSSE(c, g)
+		h.writeAssistantSSE(c, g)
 		if g.Status != "running" {
 			return
 		}
@@ -170,13 +170,13 @@ func serveAssistantGenerationStream(c *gin.Context, persisted domain.AssistantGe
 	}
 }
 
-func streamPersistedAssistantGeneration(c *gin.Context, g domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool)) {
+func (h *assistantHandlers) streamPersistedAssistantGeneration(c *gin.Context, g domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool)) {
 	cursor := 0
 	if g.Stream != nil {
 		cursor = g.Stream.Sequence
 	}
 	cursor = latestAssistantEventSequence(g.Events, cursor)
-	writeAssistantSSE(c, g)
+	h.writeAssistantSSE(c, g)
 	id := g.ID
 	cancelRequested := g.CancelRequested
 	runtimeMode, workspaceRunID := g.RuntimeMode, g.WorkspaceRunID
@@ -219,7 +219,7 @@ func streamPersistedAssistantGeneration(c *gin.Context, g domain.AssistantGenera
 		}
 		cancelRequested = g.CancelRequested
 		runtimeMode, workspaceRunID = g.RuntimeMode, g.WorkspaceRunID
-		writeAssistantSSE(c, g)
+		h.writeAssistantSSE(c, g)
 		if g.Status != "running" {
 			return
 		}

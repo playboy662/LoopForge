@@ -32,7 +32,7 @@ func TestCloneRepositoryCreatesOnlyNewWorkBranch(t *testing.T) {
 	}
 }
 
-func TestCloneRepositoryResumesPublishedGeneratedBranchWithHistory(t *testing.T) {
+func TestCloneRepositoryResumesPublishedGeneratedBranchAtDepthOne(t *testing.T) {
 	remote := bareRemoteWithBaseline(t)
 	repository := &domain.RunnerRepository{CloneURL: remote, Ref: "master", WorkBranch: "feature/generated", ShallowClone: true}
 	workspace := t.TempDir()
@@ -56,19 +56,19 @@ func TestCloneRepositoryResumesPublishedGeneratedBranchWithHistory(t *testing.T)
 	if got := runGitT(t, rebuilt, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("rebuilt checkout lost published work: got %s, want %s", got, head)
 	}
-	if shallow := runGitT(t, rebuilt, "rev-parse", "--is-shallow-repository"); shallow != "false" {
-		t.Fatalf("published work branch should have full history: %s", shallow)
+	if shallow := runGitT(t, rebuilt, "rev-parse", "--is-shallow-repository"); shallow != "true" {
+		t.Fatalf("published work branch should have depth one: %s", shallow)
 	}
 }
 
-func TestCloneRepositoryWithoutShallowDecisionUsesFullHistory(t *testing.T) {
+func TestCloneRepositoryWithoutShallowDecisionUsesDepthOne(t *testing.T) {
 	repository := &domain.RunnerRepository{CloneURL: bareRemoteWithBaseline(t), Ref: "master", WorkBranch: "feature/generated"}
 	workspace := t.TempDir()
 	if err := checkoutRepository(t.Context(), workspace, repository); err != nil {
 		t.Fatal(err)
 	}
-	if shallow := runGitT(t, workspace, "rev-parse", "--is-shallow-repository"); shallow != "false" {
-		t.Fatalf("legacy invocation should use full history: %s", shallow)
+	if shallow := runGitT(t, workspace, "rev-parse", "--is-shallow-repository"); shallow != "true" {
+		t.Fatalf("legacy invocation should use depth one: %s", shallow)
 	}
 }
 
@@ -83,8 +83,8 @@ func TestCheckoutRepositoryFinishesInterruptedShallowClone(t *testing.T) {
 	if branch := runGitT(t, workspace, "branch", "--show-current"); branch != repository.WorkBranch {
 		t.Fatalf("checkout left on %s, want %s", branch, repository.WorkBranch)
 	}
-	if spec := runGitT(t, workspace, "config", "--get", "remote.origin.fetch"); spec != "+refs/heads/*:refs/remotes/origin/*" {
-		t.Fatalf("checkout kept the narrow fetch refspec: %s", spec)
+	if spec := runGitT(t, workspace, "config", "--get", "remote.origin.fetch"); spec != "+refs/heads/feature/generated:refs/remotes/origin/feature/generated" {
+		t.Fatalf("unexpected fetch refspec: %s", spec)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestCloneRepositoryStartsFromRepositoryCache(t *testing.T) {
 	if err := cloneRepository(ctx, workspace, repo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "repo.git", "objects")); err != nil {
+	if _, err := os.Stat(filepath.Join(gitwork.RepositoryCachePath(root, "repo"), "objects")); err != nil {
 		t.Fatalf("host cache was not used: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".git", "objects", "info", "alternates")); !os.IsNotExist(err) {
@@ -117,5 +117,35 @@ func TestCloneRepositoryStartsFromRepositoryCache(t *testing.T) {
 	missing := &domain.RunnerRepository{RepositoryID: "repo", CloneURL: remote, Ref: "no-such-branch"}
 	if err := cloneRepository(ctx, t.TempDir(), missing); err == nil {
 		t.Fatal("missing branch cloned")
+	}
+}
+
+func TestRunnerExactDepthAndPinnedReplay(t *testing.T) {
+	remote := bareRemoteWithBaseline(t)
+	commitOnBranch(t, remote, "master", "middle", "v2")
+	pin := runGitT(t, remote, "rev-parse", "master")
+	runGitT(t, remote, "branch", "selected", pin)
+	commitOnBranch(t, remote, "master", "latest", "v3")
+	runGitT(t, remote, "tag", "unused", "master")
+	runGitT(t, remote, "branch", "other", "master")
+	ctx := gitwork.WithRepositoryCache(t.Context(), t.TempDir())
+	for _, ref := range []string{"selected", pin, "master"} {
+		ws := t.TempDir()
+		repo := &domain.RunnerRepository{RepositoryID: "repo", CloneURL: remote, Ref: ref}
+		if err := checkoutRepository(ctx, ws, repo); err != nil {
+			t.Fatal(err)
+		}
+		if got := runGitT(t, ws, "rev-parse", "HEAD"); got != runGitT(t, remote, "rev-parse", ref) {
+			t.Fatalf("%s checkout %s", ref, got)
+		}
+		if runGitT(t, ws, "rev-list", "--count", "HEAD") != "1" || runGitT(t, ws, "tag") != "" {
+			t.Fatal("history or tag fetched")
+		}
+		if _, ok := gitwork.RevParse(ctx, ws, "origin/other"); ok {
+			t.Fatal("other branch fetched")
+		}
+		if err := checkoutRepository(ctx, ws, repo); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

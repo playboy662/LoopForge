@@ -70,8 +70,11 @@ func TestAssistantSkillsAndMemoryPreference(t *testing.T) {
 			const userID = int64(801457)
 			st.DB.Where("user_id = ?", userID).Delete(&assistantPreferenceRow{})
 			t.Cleanup(func() { st.DB.Where("user_id = ?", userID).Delete(&assistantPreferenceRow{}) })
-			if err := st.PutAssistantMemory(userID, "too early"); err == nil {
-				t.Fatal("memory saved before the user turned it on")
+			if err := st.PutAssistantMemory(userID, "first"); err != nil {
+				t.Fatal(err)
+			}
+			if p := st.AssistantPreferences(userID); p.Instructions != "" || p.Memory != "first" || !p.ProactiveRoles || !p.ProactiveSOPs || !p.MemoryEnabled {
+				t.Fatal("first memory lost defaults")
 			}
 			saved, err := st.PutAssistantPreferences(userID, domain.AssistantPreferences{Skills: []string{"a", "b"}, MemoryEnabled: true, Memory: " 用 Go ", Instructions: "keep"})
 			if err != nil {
@@ -108,11 +111,11 @@ func TestAssistantSkillsAndMemoryPreference(t *testing.T) {
 			if _, err := st.PutAssistantPreferences(userID, domain.AssistantPreferences{Memory: got.Memory}); err != nil {
 				t.Fatal(err)
 			}
-			if got := st.AssistantPreferences(userID); got.Skills != nil || got.MemoryEnabled {
-				t.Fatalf("unbinding kept skills or memory on: %+v", got)
+			if got := st.AssistantPreferences(userID); got.Skills != nil || !got.MemoryEnabled {
+				t.Fatalf("unbinding affected effective preferences: %+v", got)
 			}
-			if err := st.PutAssistantMemory(userID, "after off"); err == nil {
-				t.Fatal("memory saved after the user turned it off")
+			if err := st.PutAssistantMemory(userID, "legacy"); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

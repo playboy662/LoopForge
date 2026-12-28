@@ -313,6 +313,10 @@ async function renderWorkflowStartPreflight(host,workflow,options={}){
   const status=document.createElement('div');
   status.className='sop-readiness-status';
   result.append(status);
+  if(!options.loadCheck&&requiresDeliveryIssue(workflow)){
+    status.textContent=lfT('请在需求中选择此流程，启动前将检查运行条件。','Select this workflow on a requirement to check it before starting.');
+    return;
+  }
   if(options.draft){
     result.insertAdjacentHTML('afterbegin',`<p>${lfT('正在核对未保存的画布，检查不会保存草稿。','This check uses the unsaved canvas without saving it.')}</p>${options.onSaved?`<button type="button" class="button ghost small" data-check-save>${lfT('保存草稿后准备运行','Save draft to prepare a run')}</button>`:''}`);
     const save=result.querySelector('[data-check-save]');
@@ -435,11 +439,17 @@ function workflowDeleteReason(w){
   if(w.shared)return w.status==='archived'?'请先恢复为草稿并取消共享。':'请先取消共享。';
   return '';
 }
+// Full delivery and its standalone stages use the saved issue's dispatch preflight.
+function requiresDeliveryIssue(w){
+  const delivery=/^generic-full-delivery(?:-(?:product|architecture|development|testing|delivery))?$/;
+  if(w?.generic)return delivery.test(w.id);
+  return (w?.tags||[]).some(tag=>tag.startsWith('generic-source:')&&delivery.test(tag.slice('generic-source:'.length)));
+}
 function sopCardMenuItems(w){
   if(!w)return [];
   if(catalogGeneric(w)){
     const actions=[];
-    if(issueProjectWritable(state.projectFilter)&&!w.disabled)actions.push({action:'run',label:'直接运行',icon:'play'});
+    if(issueProjectWritable(state.projectFilter)&&!w.disabled)actions.push({action:'run',label:requiresDeliveryIssue(w)?lfT('创建需求','Create requirement'):'直接运行',icon:'play'});
     if(canManageWorkflowStatus(w))actions.push({action:'toggleEnabled',label:w.disabled?lfT('启用','Enable'):lfT('禁用','Disable'),icon:w.disabled?'check':'close'});
     if(isPlatformAdmin())actions.push({action:'edit',label:'编辑模板',icon:'edit'});
     return actions;
@@ -699,16 +709,15 @@ function restoreSOPCatalogFocus(root,focus){
   (card&&focus.part?card.querySelector(focus.part):card)?.focus({preventScroll:true});
 }
 function liveSOPCards(root){return [...root.querySelectorAll('.sop-card:not(.is-leaving)')]}
-function openSOPDesigner(id,missing='LOOP 不存在或已删除'){
+async function openSOPDesigner(id,missing='LOOP 不存在或已删除',{viewOnly=false}={}){
   const wf=(state.data.workflows||[]).find(x=>x.id===id);
   if(!wf){toast(missing);return false}
-  if(state.workflow?.id!==id){
-    if(state.workflowDirty)return switchFlowWorkflow(id).then(switched=>{
-      if(switched)switchView('flow');
-      return switched;
-    });
+  if(state.workflow?.id!==id||!!state.workflowViewOnly!==viewOnly){
+    if(state.workflowDirty&&!await afConfirm({title:'放弃未保存的修改？',message:'打开流程将丢弃当前画布未保存的修改。',danger:true,confirmText:'放弃修改',cancelText:'继续编辑'}))return false;
+    state.workflowViewOnly=viewOnly;
     state.workflow=clone(wf);
     state.selectedNode=null;
+    state.connectFrom=null;state.connectCursor=null;state.renamingNode=null;
     if(typeof markWorkflowClean==='function')markWorkflowClean();
     if(typeof flowHistory!=='undefined')flowHistory.clear();
   }
@@ -732,7 +741,7 @@ function bindSOPCatalogEvents(root){
       e.stopPropagation();
       if(btn.dataset.sopMenu)return showSOPCardMenu(btn);
       hideSOPCardMenu();
-      if(btn.dataset.openSop)openSOPDesigner(btn.dataset.openSop,'项目副本不存在或已删除');
+      if(btn.dataset.openSop)openSOPDesigner(btn.dataset.openSop,'项目副本不存在或已删除',{viewOnly:!!card.dataset.genericId});
       else if(btn.dataset.sopWaiting)openScopedRunList('waiting',btn.dataset.sopWaiting);
       else if(btn.dataset.sopFailing)openScopedRunList('failedstep',btn.dataset.sopFailing);
       else if(btn.dataset.workflowDependencies)openWorkflowDependencies(btn.dataset.workflowDependencies);
@@ -770,14 +779,21 @@ async function openGenericTemplateModal(id){
   const writable=issueProjectWritable(state.projectFilter)&&!w.disabled;
   $('#confirmGenericTemplate').hidden=!writable;
   $('#runGenericTemplateDirect').hidden=!writable;
-  $('#genericTemplateActionHint').hidden=!writable;
+  const delivery=requiresDeliveryIssue(w);
+  $('#runGenericTemplateDirect').textContent=delivery?lfT('创建需求','Create requirement'):lfT('核对后运行','Review and run');
+  $('#genericTemplateActionHint').hidden=!writable||delivery;
   $('#genericTemplateTitle').textContent=writable
     ?lfT(`使用「${w.name}」`,`Use "${w.name}"`)
     :lfT(`查看「${w.name}」`,`View "${w.name}"`);
-  $('#genericTemplateIntro').textContent=(w.disabled?lfT('该通用模板已禁用，启用后可复制或直接运行。','This built-in template is disabled. Enable it to copy or run.')+' ':'')+(w.description||lfT('平台提供的通用流程模板。','Built-in workflow template.'));
+  $('#genericTemplateIntro').textContent=(w.disabled?lfT('该通用模板已禁用，请先启用。','This built-in template is disabled. Enable it first.')+' ':'')+(w.description||lfT('平台提供的通用流程模板。','Built-in workflow template.'));
   const nodes=w.nodes||[],agentCount=nodes.filter(n=>n.type==='agent').length,gates=nodes.filter(n=>n.type==='approval').length;
   $('#genericTemplateStructure').innerHTML=`<span>${escapeHTML(genericVersionComparison(w))}</span><span>${nodes.length} 个节点</span><span>${agentCount} 个角色节点</span><span>${gates} 个人工门禁</span>${nodes.some(n=>n.id==='mr')?'<span class="highlight">含「发起 MR」节点</span>':''}`;
   $('#genericTemplateModal').classList.add('open');
+  if(delivery){
+    $('#genericTemplateRequirements').workflowPreflightRequest=null;
+    $('#genericTemplateRequirements').replaceChildren();
+    return;
+  }
   await renderWorkflowStartPreflight($('#genericTemplateRequirements'),w,{heading:lfT('直接运行的条件','Requirements for running the template')});
 }
 function openGenericRequirementTarget(key){
@@ -808,7 +824,7 @@ async function adoptGenericTemplate(){
   try{
     const copied=await api(`/api/workflows/${encodeURIComponent(src.id)}/clone`,{method:'POST',body:JSON.stringify({id:uid('sop'),name:src.name.replace(/^通用/,''),owner:src.owner||'',projectId:state.projectFilter})});
     prepareWorkflowCopy(copied,true);
-    state.workflow=clone(copied);state.selectedNode=null;state.sopScope='project';markWorkflowClean();
+    state.workflowViewOnly=false;state.workflow=clone(copied);state.selectedNode=null;state.sopScope='project';markWorkflowClean();
     $('#genericTemplateModal').classList.remove('open');
     renderAll();switchView('flow');
     notifyWorkflowCopy(await reloadCopiedWorkflowRoles(copied),copied);

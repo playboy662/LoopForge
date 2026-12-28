@@ -89,7 +89,7 @@ async function main() {
   view='runs';refresh.state.data.runs=[{status:'running'}];refresh.syncQueuedRunRefresh();assert.equal(timers.size,0);
 
   const calls=[],messages=[],run={id:'run/1',status:'waiting',pauseRequested:true,admissionState:'released',workspaceCleanedAt:'2026-11-25T00:00:00Z'};
-  const control={state:{selectedRun:run.id,activeRun:run,data:{runs:[run],issues:[]},issueDetailData:{run}},api:async(path,opts)=>{calls.push([path,opts?.method||'GET']);return{id:run.id,status:'queued',pauseRequested:false,admissionState:'queued'};},toast:m=>messages.push(m),readHumanContext:()=>'',refreshIssues:async()=>{},refreshRuns:async()=>{},startLiveRun:id=>calls.push(['stream',id]),stopLiveRun:()=>{},renderRunDetail:()=>{},renderRuns:()=>{},renderIssueDetailTab:()=>{}};
+  const control={activeViewName:()=> 'runs',state:{selectedRun:run.id,activeRun:run,data:{runs:[run],issues:[]},issueDetailData:{run}},api:async(path,opts)=>{calls.push([path,opts?.method||'GET']);return{id:run.id,status:'queued',pauseRequested:false,admissionState:'queued'};},toast:m=>messages.push(m),readHumanContext:()=>'',refreshIssues:async()=>{},refreshRuns:async()=>{},startLiveRun:id=>calls.push(['stream',id]),stopLiveRun:()=>{},renderRunDetail:()=>{},renderRuns:()=>{},renderIssueDetailTab:()=>{}};
   load(control, [
     'cachedRun', 'queuedRunActionBlocked', 'patchCachedRun', 'paintRunControl',
     'normalizeRunStatus', 'runStatus', 'runFailurePhase', 'runIsGroupMode',
@@ -169,7 +169,7 @@ async function main() {
   const machinePaths=[];
   const machine=load({state:{selectedRun:'auto',runners:[{id:'m',name:'local',ownerUserId:9}]},escapeHTML:String,
     api:async path=>{machinePaths.push(path);return [{id:'shared',name:'Team machine',ownerUserId:3}]}},
-  ['runnerConcurrencyLabel','runSandboxDetails','runExecutionChipHTML','loadRunMachineMetadata','queuedRunCalloutHTML']);
+  ['runnerConcurrencyLabel','runSandboxDetails','runExecutionChipHTML','loadRunMachineMetadata','runnerSlotReleaseHint','queuedRunCalloutHTML']);
   assert.match(machine.runExecutionChipHTML({executionContext:{executionMode:'runner',executionRunnerId:'m'},workflowSnapshot:{sandboxProfileId:'native'}}),/自托管 Runner · local · 沙箱 native/);
   assert.match(machine.runnerConcurrencyLabel({runLimit:0}),/不限同时运行数/);
   assert.match(machine.runnerConcurrencyLabel({runLimit:3}),/最多同时运行 3 条/);
@@ -180,7 +180,7 @@ async function main() {
   assert.deepEqual(machinePaths,['/api/runners?projectId=group%2Fone']);
   assert.equal(machine.state.runners[0].id,'m','detail metadata does not replace the settings list');
   assert.match(machine.runExecutionChipHTML(auto),/自动分配 · 等待可用机器/);
-  assert.match(machine.queuedRunCalloutHTML(auto),/兼容且有空余名额.*空闲 1 小时后归档并释放名额/);
+  assert.match(machine.queuedRunCalloutHTML(auto),/兼容且有空余名额.*空闲 1 小时后可归档.*成功回收工作区才释放名额/);
   assert.match(machine.queuedRunCalloutHTML({status:'queued'}),/平台所有项目共用名额，默认 10 条/);
   auto.status='running';
   auto.executionContext.executionMode='cloud';
@@ -192,12 +192,12 @@ async function main() {
   auto.concurrencyExempt=true;
   assert.match(machine.runExecutionChipHTML(auto),/自动分配 · 自托管 Runner · Team machine/);
 
-  const limitUI=load({escapeHTML:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))},['platformRunnerLabel','runnerRunLimitHTML']);
+  const limitUI=load({escapeHTML:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))},['platformRunnerLabel','runnerSlotReleaseHint','runnerRunLimitHTML']);
   assert.equal(limitUI.runnerRunLimitHTML({id:'cloud',ownerUserId:0}),'','platform machines have no per-machine limit');
   const unlimited=limitUI.runnerRunLimitHTML({id:'m',name:'mac',ownerUserId:9});
   assert.match(unlimited,/placeholder="不限" value=""/);
   assert.match(unlimited,/class="runner-tip" tabindex="0"[^>]*data-tip="[^"]*默认 10 条[^"]*共享项目共用机器名额/,'run limit rules stay in a focusable tip');
-  assert.match(unlimited,/失败、暂停、待确认.*空闲 1 小时.*回收工作区，释放名额。继续或重试时自动恢复工作区/);
+  assert.match(unlimited,/成功、失败或取消后.*执行任务结束即释放名额.*重试时重新申请.*暂停或待确认.*默认空闲 1 小时后可归档.*回收工作区才释放名额.*继续或重试时自动恢复工作区/);
   assert.match(limitUI.runnerRunLimitHTML({id:'m',ownerUserId:9,runLimit:10}),/value="10"/);
   assert.equal(limitUI.runnerRunLimitHTML({name:'Platform',runLimit:10,canEditLimit:false},true),'');
   assert.match(limitUI.runnerRunLimitHTML({name:'Platform',runLimit:10,canEditLimit:true},true),/data-platform-run-limit/);

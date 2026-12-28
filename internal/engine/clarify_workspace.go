@@ -70,7 +70,7 @@ func PrepareClarifyWorkspaceAtBranch(ctx context.Context, cacheDir string, repo 
 	_ = os.RemoveAll(cacheDir)
 
 	args := []string{
-		"clone", "--no-hardlinks", "--single-branch", "--depth", "1",
+		"clone", "--no-local", "--no-tags", "--no-hardlinks", "--single-branch", "--depth", "1",
 		"--branch", baseBranch,
 		"--", cloneRemoteForGit(ctx, cloneURL), cacheDir,
 	}
@@ -103,7 +103,7 @@ func refreshClarifyWorkspace(ctx context.Context, cacheDir, cloneURL, baseBranch
 		return fmt.Errorf("set origin url: %w", err)
 	}
 	steps := [][]string{
-		{"fetch", "--prune", "--depth", "1", "origin", "+refs/heads/" + baseBranch + ":refs/remotes/origin/" + baseBranch},
+		{"fetch", "--no-tags", "--prune", "--depth", "1", "origin", "+refs/heads/" + baseBranch + ":refs/remotes/origin/" + baseBranch},
 		{"checkout", "--force", "-B", baseBranch, "origin/" + baseBranch},
 		{"reset", "--hard", "origin/" + baseBranch},
 	}

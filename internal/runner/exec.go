@@ -60,6 +60,11 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 	}
 	execCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	command, closeRelay, err := flowruntime.BindDockerCodexRelay(execCtx, command, task)
+	if err != nil {
+		return execResult{status: domain.RunnerTaskFailed, errMsg: err.Error()}
+	}
+	defer closeRelay()
 	drainDeadline := batcher.observer.SOPDrainDeadline(execCtx)
 	type outcome struct {
 		output, dockerExit string
@@ -113,7 +118,7 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 				err = errors.New("无法确认 Docker 任务已退出，请在执行机器核实后重试")
 			}
 			batcher.finalizeProtocol(err == nil)
-			batcher.flush(context.Background())
+			batcher.flush(ctx)
 			result := execResult{result: batcher.taskResult(completed.output), dockerExit: completed.dockerExit}
 			if result.dockerExit == domain.RunnerDockerExitUnconfirmed {
 				result.status, result.errMsg = domain.RunnerTaskFailed, err.Error()
@@ -152,6 +157,12 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 			renewCtx, renewCancel := context.WithTimeout(ctx, 20*time.Second)
 			resp, renewErr := d.client.RenewLease(renewCtx, task.ID)
 			renewCancel()
+			if errors.Is(renewErr, ErrTaskLeaseLost) || errors.Is(renewErr, ErrUnauthorized) {
+				canceled = true
+				cancel()
+				renewTicker.Stop()
+				continue
+			}
 			if renewErr == nil && resp != nil && strings.EqualFold(resp.DesiredState, domain.RunnerTaskDesiredCancel) && !canceled {
 				canceled = true
 				batcher.addLine("system", "cancel requested by platform")
@@ -457,7 +468,7 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			}
 			batcher.addObservation(domain.TelemetryEvent{Category: "process", Name: "process.finished", Phase: "finish", Level: level, Message: fmt.Sprintf("executor exited %d", code), Attributes: map[string]any{"exitCode": code}})
 			batcher.finalizeProtocol(err == nil && !stalledOut)
-			batcher.flush(context.Background())
+			batcher.flush(ctx)
 			result := execResult{result: batcher.taskResult(batcher.result())}
 			if stalledOut {
 				result.status = domain.RunnerTaskFailed
@@ -493,8 +504,10 @@ func (d *Daemon) executeHostCommand(ctx context.Context, task domain.RunnerTask,
 			resp, renewErr := d.client.RenewLease(renewCtx, task.ID)
 			cancel()
 			if renewErr != nil {
-				if renewErr == ErrUnauthorized {
-					return execResult{status: domain.RunnerTaskFailed, errMsg: "runner session rejected"}
+				if errors.Is(renewErr, ErrUnauthorized) || errors.Is(renewErr, ErrTaskLeaseLost) {
+					canceled = true
+					renewTicker.Stop()
+					terminateProcessGroup(cmd, processDone)
 				}
 				continue
 			}

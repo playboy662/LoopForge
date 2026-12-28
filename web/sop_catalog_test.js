@@ -126,6 +126,15 @@ assert.ok(ctx.sopCardMenuHTML(wf('own-shared')).includes('取消共享'));
 ctx.admin = false;
 let genMenu = ctx.sopCardMenuHTML(wf('gen'));
 assert.ok(genMenu.includes('data-run-generic="gen"') && genMenu.includes('直接运行'), genMenu);
+const deliveryMenu=ctx.sopCardMenuHTML({...wf('gen'),id:'generic-full-delivery'});
+assert.match(deliveryMenu,/创建需求/);
+assert.doesNotMatch(deliveryMenu,/直接运行/);
+for(const suffix of ['', '-product', '-architecture', '-development', '-testing', '-delivery']){
+  const id='generic-full-delivery'+suffix;
+  assert.equal(ctx.requiresDeliveryIssue({tags:['generic-source:'+id]}),true);
+  assert.match(ctx.sopCardMenuHTML({...wf('gen'),id}),new RegExp('data-run-generic="'+id+'"[^]*创建需求'));
+}
+assert.equal(ctx.requiresDeliveryIssue({generic:true,id:'generic-full-delivery-copy'}),false);
 assert.ok(!genMenu.includes('data-edit-generic'), 'only platform admins edit generic templates');
 ctx.admin = true;
 genMenu = ctx.sopCardMenuHTML(wf('gen'));
@@ -310,5 +319,12 @@ assert.ok(!menuOpen(), 'clicking another card body closes the menu');
 click(moreA);
 ctx.hideSOPCardMenu();
 assert.ok(!menuOpen());
+
+const genericCard = new FakeEl('article', { class: 'sop-card', 'data-generic-id': 'gen2' }, catalog);
+click(new FakeEl('button', { 'data-open-sop': 'copy' }, genericCard));
+assert.equal(ctx.state.workflowViewOnly, true, 'view project copy is always read-only');
+const copyCard = new FakeEl('article', { class: 'sop-card', 'data-sop': 'copy' }, catalog);
+click(new FakeEl('button', { 'data-open-sop': 'copy' }, copyCard));
+assert.equal(ctx.state.workflowViewOnly, false, 'opening the same project copy uses normal permissions');
 
 console.log('sop catalog ok');

@@ -260,15 +260,71 @@ func subagentRolePrompt(prompt string) string {
 
 var rolePromptPlaceholder = regexp.MustCompile(`\{\{[^{}]+\}\}`)
 
+// mainBotSkills 只解析当前会话能使用的技能包，不授予来源项目的读取权限。
+// 目录和 CLI 共用这一选择，历史偏好只影响提示，不限制可用技能数量。
+func (h *assistantHandlers) mainBotSkills(project string, selected map[string]bool) []domain.SkillDefinition {
+	out := []domain.SkillDefinition{}
+	seen := map[string]bool{}
+	for _, skill := range h.repo.Skills() {
+		if !domain.CatalogVisible(skill.ProjectID, skill.Shared, project) && !selected[skill.ID] {
+			continue
+		}
+		seen[skill.ID] = true // 停用的同 ID 记录不能从模板恢复。
+		if !skill.Disabled {
+			out = append(out, skill)
+		}
+	}
+	for _, template := range h.repo.GenericTemplates() {
+		if template.Workflow.Disabled || template.Workflow.Status == "archived" {
+			continue
+		}
+		for _, skill := range template.Skills {
+			if skill.Disabled || skill.ID == "" || seen[skill.ID] || skill.ProjectID != "" && skill.ProjectID != project {
+				continue
+			}
+			// 模板只使用内嵌内容，不能按模板 ID 读取同名私有技能的文件表。
+			skill.FileRefs = nil
+			if skill.Content == "" {
+				skill.Content = skill.Files["SKILL.md"]
+			}
+			seen[skill.ID] = true
+			out = append(out, skill)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// CLI 会截短标识并去掉标点。只改本轮目录名，附件仍随原技能，不能覆盖另一份技能。
+func disambiguateMainBotSkills(skills []domain.SkillDefinition, files map[string]map[string][]byte) {
+	names := map[string]bool{}
+	for _, skill := range skills {
+		names[runtime.SkillName(skill.ID)] = true
+	}
+	used := map[string]bool{}
+	for i, skill := range skills {
+		name := runtime.SkillName(skill.ID)
+		if name == "" || used[name] {
+			for n := 0; ; n++ {
+				sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", skill.ID, n)))
+				name = "skill-" + hex.EncodeToString(sum[:8])
+				if !names[name] && !used[name] {
+					break
+				}
+			}
+			skills[i].ID = name
+			files[name] = files[skill.ID]
+		}
+		used[name] = true
+	}
+}
+
 // writeConversationAssets rewrites the conversation's CLI home each turn:
 // skills holds the project's own skills and the shared skills, plus those of
 // its roles and the mentioned ones, and agents holds one subagent per role,
 // so Main Bot and its subagents use them natively. Every shared skill is
-// installed on every turn, including a conversation without a project, so a
-// scheduled task can call one without mentioning it; it brings only its
-// SKILL.md unless it is also the project's own, bound or mentioned. A turn
-// with no project, no shared skills and no mentioned roles gets empty
-// directories.
+// installed on every turn. Interactive Main Bot also receives shared files
+// and embedded skills. Other surfaces keep their existing selection policy.
 func (h *assistantHandlers) writeConversationAssets(root string, req assistantRequest, reportSkillLinks func([]string)) error {
 	removed, err := runtime.RemoveConversationSkillLinks(root)
 	if err != nil {
@@ -304,41 +360,57 @@ func (h *assistantHandlers) writeConversationAssets(root string, req assistantRe
 		}
 		add(skill, contents)
 	}
-	var shared []domain.SkillDefinition
-	for _, skill := range h.repo.Skills() {
-		if skill.Disabled {
-			continue
+	if req.mainBotAssets {
+		// 个人会话仍允许显式引用本人有权读取的项目技能，历史引用不能扩大权限。
+		selected := map[string]bool{}
+		if project == "" {
+			for _, skill := range req.skills {
+				if req.assetProjects == nil || req.assetProjects[skill.ProjectID] {
+					selected[skill.ID] = true
+				}
+			}
 		}
-		switch {
-		case project != "" && skill.ProjectID == project:
+		for _, skill := range h.mainBotSkills(project, selected) {
 			load(skill)
-		case skill.Shared:
-			shared = append(shared, skill)
 		}
-	}
-	for _, role := range req.roles {
-		for _, skill := range role.Skills {
-			add(skill, role.SkillFiles[skill.ID])
+		disambiguateMainBotSkills(skills, files)
+	} else {
+		var shared []domain.SkillDefinition
+		for _, skill := range h.repo.Skills() {
+			if skill.Disabled {
+				continue
+			}
+			switch {
+			case project != "" && skill.ProjectID == project:
+				load(skill)
+			case skill.Shared:
+				shared = append(shared, skill)
+			}
 		}
-	}
-	for _, skill := range req.skills {
-		load(skill)
-	}
-	// A shared skill nobody bound or mentioned gets only its SKILL.md: its
-	// other files would be copied into every conversation on the platform
-	// each turn. Mentioning it or binding it to a role installs them.
-	sort.Slice(shared, func(i, j int) bool { return shared[i].ID < shared[j].ID })
-	for _, skill := range shared {
-		if seen[skill.ID] {
-			continue
+		for _, role := range req.roles {
+			for _, skill := range role.Skills {
+				add(skill, role.SkillFiles[skill.ID])
+			}
 		}
-		var contents map[string][]byte
-		if data, ok := h.repo.SkillFileContent(skill.ID, "SKILL.md"); ok {
-			contents = map[string][]byte{"SKILL.md": data}
+		for _, skill := range req.skills {
+			load(skill)
 		}
-		skill.Files = nil
-		skill.FileRefs = nil
-		add(skill, contents)
+		// A shared skill nobody bound or mentioned gets only its SKILL.md: its
+		// other files would be copied into every conversation on the platform
+		// each turn. Mentioning it or binding it to a role installs them.
+		sort.Slice(shared, func(i, j int) bool { return shared[i].ID < shared[j].ID })
+		for _, skill := range shared {
+			if seen[skill.ID] {
+				continue
+			}
+			var contents map[string][]byte
+			if data, ok := h.repo.SkillFileContent(skill.ID, "SKILL.md"); ok {
+				contents = map[string][]byte{"SKILL.md": data}
+			}
+			skill.Files = nil
+			skill.FileRefs = nil
+			add(skill, contents)
+		}
 	}
 	engine, _ := assistantModelEngine(req.Model)
 	home := filepath.Join(root, "home", assistantEngineConfigDir(engine))

@@ -978,8 +978,8 @@ func TestPrepareRepositoryChecksOutExistingRemoteWorkBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCheckedOutWorkBranch(t, workspace, ctx.WorkBranch, "fix\n")
-	if shallow, err := gitwork.IsShallowRepository(t.Context(), workspace); err != nil || shallow {
-		t.Fatalf("published work branch should have full history: shallow=%t err=%v", shallow, err)
+	if shallow, err := gitwork.IsShallowRepository(t.Context(), workspace); err != nil || !shallow {
+		t.Fatalf("published work branch should have depth one: shallow=%t err=%v", shallow, err)
 	}
 }
 
@@ -1673,7 +1673,7 @@ func TestSubmitTerminalDecisionSkipsGatesTelemetry(t *testing.T) {
 	}
 }
 
-func TestSubmitGateResumesSessionWhenResultIsMissing(t *testing.T) {
+func TestSubmitGateMissingStopsWithoutReplay(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s, err := repo.OpenTest()
@@ -1696,24 +1696,16 @@ func TestSubmitGateResumesSessionWhenResultIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, s, run.ID, "succeeded")
+	waitFor(t, s, run.ID, "waiting")
 	current, _ := s.Run(run.ID)
 	node := current.Nodes["review"]
-	if node.GateResult == nil || node.GateResult.Decision != "pass" {
-		t.Fatalf("gate result=%+v", node.GateResult)
+	if node.RecoveryState != domain.RunRecoveryMissingResult || node.GateResult != nil || node.Attempt != 1 {
+		t.Fatalf("unexpected node: %+v", node)
 	}
-	if node.SessionID != "mock-submit-gate-agent" {
-		t.Fatalf("session=%q", node.SessionID)
-	}
-	foundMissing := false
-	for _, event := range current.Telemetry {
-		if event.Name == "gate.submit.missing" {
-			foundMissing = true
-			break
+	for _, event := range current.Events {
+		if event.Type == "agent.session.dropped" {
+			t.Fatal("unexpected session replay")
 		}
-	}
-	if !foundMissing {
-		t.Fatal("missing submit result did not trigger a same-session resume")
 	}
 }
 
@@ -1746,7 +1738,7 @@ func TestInvalidSubmitGatePersistsMissingResultRecovery(t *testing.T) {
 	}
 }
 
-func TestLostCLISessionRestartsInsteadOfWaiting(t *testing.T) {
+func TestLostCLISessionDoesNotRestartMissingGate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s, err := repo.OpenTest()
@@ -1771,22 +1763,16 @@ func TestLostCLISessionRestartsInsteadOfWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, s, run.ID, "succeeded")
+	waitFor(t, s, run.ID, "waiting")
 	current, _ := s.Run(run.ID)
-	if current.Nodes["fix"].Status != "succeeded" {
-		t.Fatalf("status=%s error=%s", current.Nodes["fix"].Status, current.Nodes["fix"].Error)
+	node := current.Nodes["fix"]
+	if node.RecoveryState != domain.RunRecoveryMissingResult || node.GateResult != nil || node.Attempt != 1 {
+		t.Fatalf("unexpected node: %+v", node)
 	}
-	dropped := false
 	for _, event := range current.Events {
 		if event.Type == "agent.session.dropped" {
-			dropped = true
+			t.Fatal("unexpected session replay")
 		}
-		if event.Type == "gate.waiting" {
-			t.Fatalf("lost session became a human gate: %s", event.Message)
-		}
-	}
-	if !dropped {
-		t.Fatal("missing CLI session was not dropped")
 	}
 }
 
@@ -4091,8 +4077,8 @@ func TestGateOnFailureIsConfiguredNotInferred(t *testing.T) {
 	if shouldRetryFailedAttempt(node, 1, verdict) {
 		t.Fatal("verification failures are handled by gate onFailure, not extra node attempts")
 	}
-	if !shouldRetryFailedAttempt(node, 1, fmt.Errorf("executor exited without a terminal result")) {
-		t.Fatal("protocol errors may still retry the same node")
+	if shouldRetryFailedAttempt(node, 1, fmt.Errorf("executor exited without a terminal result")) {
+		t.Fatal("unknown outcomes must not retry")
 	}
 	if shouldRetryFailedAttempt(node, 1, runtime.ErrMaxTurns) {
 		t.Fatal("max turns must not auto-consume extra attempts")

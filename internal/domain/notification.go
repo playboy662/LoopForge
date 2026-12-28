@@ -17,6 +17,10 @@ type BotChat struct {
 	// proactive send succeeded (target_verified_at of the bound sender).
 	VerifiedAt *time.Time `json:"verifiedAt,omitempty"`
 }
+
+// NotificationOriginApproval is a text-only alert authorized in channel management.
+const NotificationOriginApproval = "approval"
+
 type NotificationBot struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
@@ -30,6 +34,7 @@ type NotificationBot struct {
 	BotID              string     `json:"botId"`
 	InteractionEnabled bool       `json:"interactionEnabled"`
 	Enabled            bool       `json:"enabled"`
+	ApprovalNotices    bool       `json:"approvalNotices,omitempty"`
 	SecretConfigured   bool       `json:"secretConfigured"`
 	Target             *BotChat   `json:"target,omitempty"`
 	Health             string     `json:"health"`

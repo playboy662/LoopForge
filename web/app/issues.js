@@ -810,13 +810,15 @@ function issueWorkflowOptions(issue){
   if(issue.kind==='issue'||issue.source==='gongfeng')common.add('issue-fix-production');
   const runnable=runnableWorkflowOptions();
   const options=runnable.map(workflow=>{
-    const searchOnly=common.has(workflow.id)?'':' data-search-only="true"';
+    const searchOnly=common.has(workflow.id)||(workflow.generic&&requiresDeliveryIssue(workflow))?'':' data-search-only="true"';
     const search=[workflow.id,...(workflow.tags||[])].join(' ');
     return `<option value="${escapeHTML(workflow.id)}" data-search="${escapeHTML(search)}"${searchOnly} data-i18n-skip>${escapeHTML(workflowDisplayName(workflow))}</option>`;
   });
   const boundId=issue?.id?String(issue.workflowId||'').trim():'';
   const boundWf=boundId?(state.data.workflows||[]).find(w=>w.id===boundId):null;
-  const staleOption=boundId&&!runnable.some(w=>w.id===boundId)
+  const staleOption=boundId&&retainedTemplate(boundId)
+    ?`<option value="${escapeHTML(boundId)}" selected data-i18n-skip>${escapeHTML(boundId)}${lfT('（原绑定）',' (existing binding)')}</option>`
+    :boundId&&!runnable.some(w=>w.id===boundId)
     ?`<option value="${escapeHTML(boundId)}" selected disabled data-i18n-skip>${escapeHTML(boundWf?workflowDisplayName(boundWf):boundId)}${boundWf?.disabled?lfT('（已禁用，请启用或改选）',' (disabled — enable or choose another)'):lfT('（不可用，请改选）',' (unavailable — choose another)')}</option>`:'';
   const defaultWorkflow=issueWithoutSOP(issue)?lfT('不使用 LOOP','No LOOP'):lfT('使用来源默认流程',"Use source's default LOOP");
   const missing=issue.id&&missingIssueWorkflows(issue).length;
@@ -1166,8 +1168,9 @@ function fillImportTAPDWorkflow(){
   if(!select)return;
   const opts=runnableWorkflowOptions();
   const selected=defaultSOPForIssue({projectId:state.projectFilter,source:'tapd',kind:'requirement'});
-  const chosen=opts.some(w=>w.id===selected)?selected:(opts[0]?.id||'');
-  select.innerHTML=opts.map(w=>`<option value="${escapeHTML(w.id)}" ${w.id===chosen?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('')||'<option value="">暂无可选 LOOP</option>';
+  const chosen=opts.some(w=>w.id===selected)?selected:'';
+  const placeholder=!chosen&&opts.length?`<option value="">${lfT('请选择 LOOP','Choose a LOOP')}</option>`:'';
+  select.innerHTML=placeholder+opts.map(w=>`<option value="${escapeHTML(w.id)}" ${w.id===chosen?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('')||'<option value="">暂无可选 LOOP</option>';
 }
 function fillImportTAPDRepository(){
   const host=$('#importTAPDRepository');
@@ -1399,20 +1402,21 @@ function defaultSOPForIssue(issue){
   const allowConfiguredDisabled=Boolean(issue?.id);
   const knownSOP=id=>allowConfiguredDisabled&&id&&(state.data.workflows||[]).some(w=>w.id===id);
   const projectFix=projectId?`${projectId}-issue-fix`:'';
-  // 项目默认 LOOP 是平台通用模板（如新建项目自带的通用后端交付 LOOP）时，
-  // 工蜂缺陷也默认走它；绑定生产 LOOP 的旧项目保持原默认不变。
-  const projectSOPDef=(state.data.workflows||[]).find(w=>w.id===projectSOP);
-  const genericSOP=!!projectSOPDef&&!!projectSOPDef.generic&&(inRunnable(projectSOP)||knownSOP(projectSOP));
-  if(issue?.source==='gongfeng'||issue?.kind==='issue'){
-    if(projectFix&&(inRunnable(projectFix)||knownSOP(projectFix)))return projectFix;
-    if(genericSOP)return projectSOP;
-    return inRunnable('issue-fix-production')?'issue-fix-production':(runnable[0]?.id||'');
+  if(issue&&!isRequirementWorkItem(issue)){
+    const bound=issue?.workflowId||issue?.sopBindings?.[0]?.workflowId;
+    if(bound)return bound;
+    const published=id=>runnable.some(w=>w.id===id&&(!w.status||w.status==='published'));
+    if(projectFix&&published(projectFix))return projectFix;
+    return published('issue-fix-production')?'issue-fix-production':'';
   }
+  if(retainedTemplate(projectSOP))return '';
   const playbook=projectPlaybook(project);
   if(playbook?.bindings?.[0]&&(inRunnable(playbook.bindings[0].workflowId)||knownSOP(playbook.bindings[0].workflowId)))return playbook.bindings[0].workflowId;
   if(inRunnable(projectSOP))return projectSOP;
   if(projectSOP&&knownSOP(projectSOP))return projectSOP;
-  return inRunnable('requirement-development-production')?'requirement-development-production':(runnable[0]?.id||'');
+  if(inRunnable('requirement-development-production'))return 'requirement-development-production';
+  if(inRunnable('generic-full-delivery'))return 'generic-full-delivery';
+  return runnable.find(w=>!w.generic||!requiresDeliveryIssue(w))?.id||'';
 }
 function bindIssueTriggers(root=document){root.querySelectorAll('[data-trigger-issue]').forEach(button=>{button.onclick=e=>{e.stopPropagation();e.preventDefault();triggerIssue(button.dataset.triggerIssue)}})}
 async function resumeRun(runId,fromEl){
@@ -1462,6 +1466,11 @@ async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,m
     toast(lfT('原 LOOP 已不可用，请先改选','Original LOOP unavailable. Choose another first.'));
     return false;
   }
+  if(!workflowId&&!isRequirementWorkItem(issue)){
+    if(!$('#issueModal').classList.contains('open'))openIssueDetail(issue.id,'sop');
+    toast(lfT('请先为缺陷选择 LOOP','Select a LOOP for this defect first.'));
+    return false;
+  }
   if(issueDispatchPreflights.has(issue.id)||issueDispatchInFlight.has(issue.id))return false;
   issueDispatchPreflights.add(issue.id);
   try{
@@ -1485,6 +1494,8 @@ async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,m
         projectId:issue.projectId,
         loadCheck:async()=>{
           const result=await api(`/api/issues/${encodeURIComponent(issue.id)}/dispatch-preflight`,{method:'POST',silent:true,body:JSON.stringify({workflowId,rerun,reopen})});
+          if(requiresDeliveryIssue(workflow)&&result.workflowId!==workflowId&&!result.blocker)
+            throw new Error(lfT('预检流程与所选流程不一致，请重新确认。','The checked workflow differs from the selection. Review it again.'));
           return {...result,issueDispatch:true};
         },
         onResult:ready=>{start.disabled=!ready}

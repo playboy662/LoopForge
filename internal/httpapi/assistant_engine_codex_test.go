@@ -330,3 +330,64 @@ func TestCodexAppServerTurnFailure(t *testing.T) {
 		t.Fatalf("stream failure: %v", err)
 	}
 }
+
+func TestCodexResumeLargeHistory(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		inv, in, root := codexTestTurn(t, true)
+		readCodexTestRPC(t, in)
+		inv.translate(`{"id":1,"result":{}}`)
+		readCodexTestRPC(t, in)
+		req := readCodexTestRPC(t, in)
+		if req.Method != "thread/resume" || req.Params["excludeTurns"] != true || req.Params["threadId"] != "019a-old" {
+			t.Fatal("expected compact resume")
+		}
+		if legacy {
+			inv.translate(`{"id":2,"error":{"code":-32602,"message":"unknown field excludeTurns"}}`)
+			req = readCodexTestRPC(t, in)
+			if _, ok := req.Params["excludeTurns"]; ok || req.Method != "thread/resume" || req.Params["threadId"] != "019a-old" {
+				t.Fatal("incorrect legacy retry")
+			}
+		}
+		// Model the server's retained history separately from its wire response.
+		history := []string{strings.Repeat("x", (8<<20)+1)}
+		if legacy {
+			history = []string{"old thread"}
+		}
+		thread := map[string]any{"id": "019a-old"}
+		if req.Params["excludeTurns"] != true {
+			thread["turns"] = history
+		}
+		frame := codexLine(map[string]any{"id": req.ID, "result": map[string]any{"thread": thread}})
+		if len(frame) > 8<<20 {
+			t.Fatal("resume response exceeds the native buffer")
+		}
+		inv.translate(frame)
+		inv.translate(frame)
+		turn := readCodexTestRPC(t, in)
+		if turn.Method != "turn/start" || turn.Params["threadId"] != "019a-old" || readCodexThread(root, "s1") != "019a-old" || (!legacy && len(history[0]) <= 8<<20) {
+			t.Fatal("lost context")
+		}
+		inv.translate(codexLine(map[string]any{"id": turn.ID, "result": map[string]any{"turn": map[string]string{"id": "next"}}}))
+		inv.translate(`{"method":"turn/completed","params":{"turn":{"id":"next","status":"completed","items":[]}}}`)
+		if _, err := in.ReadByte(); err != io.EOF {
+			t.Fatal("duplicate request")
+		}
+	}
+}
+
+func TestCodexResumeFailurePreservesSession(t *testing.T) {
+	for _, reply := range []string{`{"id":2,"error":{"message":"permission denied"}}`, `{"id":2,"result":{"thread":{"id":"other"}}}`} {
+		inv, in, root := codexTestTurn(t, true)
+		readCodexTestRPC(t, in)
+		inv.translate(`{"id":1,"result":{}}`)
+		readCodexTestRPC(t, in)
+		readCodexTestRPC(t, in)
+		out := inv.translate(reply)
+		if len(out) != 1 || strings.Contains(out[0], "No conversation found") || readCodexThread(root, "s1") != "019a-old" {
+			t.Fatal("unexpected session fallback")
+		}
+		if _, err := in.ReadByte(); err != io.EOF {
+			t.Fatal("unexpected dispatch")
+		}
+	}
+}

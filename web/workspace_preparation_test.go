@@ -25,6 +25,7 @@ eval(source.slice(source.indexOf('  async function refreshEnvironment('),source.
 (async()=>{
  const preparation=prepareEnvironment();
  assert.equal(preparingEnvironment,true);
+ await prepareEnvironment();assert.equal(painted.length,1);
  const slowPoll=refreshEnvironment();
  completeAction({status:'ready',steps:[{name:'索引',status:'ready'}]});await preparation;
  completePoll({status:'preparing'});await slowPoll;
@@ -36,7 +37,7 @@ eval(source.slice(source.indexOf('  async function refreshEnvironment('),source.
  action=async()=>{const e=new Error('temporarily reserved');e.code='workspace_busy';e.retryAfterMs=2000;throw e};await prepareEnvironment();
  assert.equal(environmentState.status,'busy','normal handoff reservation is not preparation failure');
  assert.equal(preparingEnvironment,false);assert.equal(typeof retryAction,'function','busy state must retry without a user click');
- action=async()=>({status:'ready'});await retryAction();assert.equal(environmentState.status,'ready','retry must recover after reservation ends');
+ const retry=retryAction();completePoll({status:'ready'});await retry;assert.equal(environmentState.status,'ready','retry must recover after reservation ends');
  const previous=painted.length;editing=false;await prepareEnvironment();assert.equal(painted.length,previous,'read-only browsing must not execute preparation');
 })().catch(err=>{console.error(err);process.exitCode=1});
 `
@@ -190,6 +191,7 @@ async function openIDE({ status, readOnly = false, preparation, language, editor
   const preparation = new Promise(resolve => { finishPreparation = resolve; });
   const cold = await openIDE({ status: 'unprepared', preparation });
   assert.deepEqual(cold.preparationMethods, ['GET', 'POST']);
+  assert.equal(cold.document.querySelector('.vscode-environment').hidden, false);
   cold.startWorkbench();
   await cold.settle();
   assert.equal(cold.terminal.disabled, true);

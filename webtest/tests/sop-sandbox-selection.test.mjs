@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {loadApp, settle} from '../lib/load-app.mjs';
+import {loadApp as loadShell, settle} from '../lib/load-app.mjs';
+
+const loadApp=()=>loadShell({routes:[{path:'/api/notification-bot-options',body:[]}]});
 
 async function submit(app) {
   await app.evaluate('createSOPFromWizard').call(null, {
@@ -234,7 +236,7 @@ test('generic aliases and assistant preferences respect disabled installed asset
     assistantPrefsUI.skills=[{id:'old',disabled:true},{id:'new',disabled:true}]`);
   assert.equal(app.evaluate("genericTemplateMCPOptions([]).find(o=>o.id==='github').disabled"),true);
   // jsdom lacks the browser's named form properties.
-  for(const name of ['proactiveRoles','proactiveSops','instructions','memory','memoryEnabled','workspaceDriver']){
+  for(const name of ['memory','workspaceDriver']){
     Object.defineProperty(app.window.HTMLFormElement.prototype,name,{configurable:true,get(){return this.elements.namedItem(name)}});
   }
   app.evaluate(`assistantPrefsUI.saved={skills:['old']};assistantPrefsUI.skillsLoaded=true;renderAssistantSettings()`);

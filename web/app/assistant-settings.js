@@ -1,7 +1,5 @@
-// AI 助手设置：生成中消息的发送方式、主动派发、对话工作区倾向、绑定技能、记忆、帮我批准审查模型（跟随当前对话 / 自定义 CLI / 自定义 API），以及每轮自定义规则。只对当前用户生效。
-const ASSISTANT_RULES_MAX=4000;
+// AI 助手设置：生成中消息的发送方式、对话工作区倾向、技能和 MCP、记忆、帮我批准审查模型（跟随当前对话 / 自定义 CLI / 自定义 API）。只对当前用户生效。
 const ASSISTANT_MEMORY_MAX=4000;
-const ASSISTANT_SKILLS_MAX=20;
 const ASSISTANT_WORKSPACE_DRIVERS=[['','由 Agent 选择'],['docker','Docker'],['native','系统轻量隔离']];
 const ASSISTANT_REVIEW_MODEL_MAX=160;
 const ASSISTANT_REVIEW_CUSTOM='__custom__';
@@ -43,9 +41,9 @@ const ASSISTANT_FAMILY_MARKS={claude:'',gpt:'',glm:'智',gemini:'G',kimi:'K',dee
 const ASSISTANT_CHEVRON_SVG='<svg class="asst-picker-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const ASSISTANT_CHECK_SVG='<svg class="asst-picker-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
 const ASSISTANT_SEARCH_SVG='<svg class="asst-picker-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-const assistantPrefsUI={saved:null,loading:false,saving:false,error:'',selectApis:[],docCleanup:null,probeToken:0,probeModels:null,skills:[]};
+const assistantPrefsUI={saved:null,loading:false,saving:false,error:'',selectApis:[],docCleanup:null,probeToken:0,probeModels:null};
 
-function assistantPrefsSignedIn(){return !!state.currentUser&&!state.currentUser.isGuest}
+function assistantPrefsSignedIn(){return !!state.currentUser&&!state.currentUser.isGuest&&state.currentUser.isPlatformAdmin===true}
 function assistantPrefsForm(){return document.querySelector('#assistantPrefsForm')}
 function assistantReviewModeOf(p){
  const mode=String(p?.approvalReviewMode||'').trim();
@@ -153,29 +151,16 @@ function assistantPrefsDraft(form){
  const apiKey=String(form.approvalReviewApiKey?.value||'').trim();
  const apiKeyClear=form.approvalReviewApiKeyClear?.value==='1';
  const draft={
-  proactiveRoles:form.proactiveRoles.checked,
-  proactiveSops:form.proactiveSops.checked,
   steerOnSend:form.messageDuringGeneration?.value==='steer',
   workspaceDriver:form.workspaceDriver.value,
   approvalReviewMode:mode,
   approvalReviewModel:String(form.approvalReviewModel?.value||'').trim(),
-  instructions:form.instructions.value.trim(),
  };
  // 记忆：Main Bot 可能已经在别的对话里更新过；只提交用户在本页改过的字段，
  // 省略的字段服务端保留当前值，避免旧内容把较新的记忆覆盖回去。
- if(form.memoryEnabled&&assistantPrefsUI.saved){
-  const enabled=form.memoryEnabled.checked;
-  if(enabled!==!!assistantPrefsUI.saved.memoryEnabled)draft.memoryEnabled=enabled;
- }
  if(form.memory&&assistantPrefsUI.saved){
   const text=form.memory.value.trim();
   if(text!==(assistantPrefsUI.saved.memory||''))draft.memory=text;
- }
- // 技能：列表没读成功时页面上的勾选不代表真实绑定，只在列表读取成功
- // 且用户改动过绑定的时候提交 skills。
- if(typeof form.querySelectorAll==='function'&&form.querySelector?.('#assistantPrefsSkills')&&assistantPrefsUI.skillsLoaded){
-  const skills=[...form.querySelectorAll('input[name="boundSkill"]:checked')].map(input=>input.value);
-  if(assistantPrefsUI.saved&&skills.join('\n')!==assistantSavedSkillIds(assistantPrefsUI.saved).join('\n'))draft.skills=skills;
  }
  if(mode==='api'||apiKey||apiKeyClear){
   draft.approvalReviewApi={protocol:apiProtocol,baseUrl:apiBaseUrl,model:apiModel};
@@ -188,14 +173,9 @@ function assistantPrefsDirty(form){
  const saved=assistantPrefsUI.saved;if(!saved||!form)return false;
  const draft=assistantPrefsDraft(form);
  const savedMode=assistantReviewModeOf(saved);
- if(draft.proactiveRoles!==!!saved.proactiveRoles||
-    draft.proactiveSops!==!!saved.proactiveSops||
-    draft.steerOnSend!==!!saved.steerOnSend||
+ if(draft.steerOnSend!==!!saved.steerOnSend||
     draft.workspaceDriver!==(saved.workspaceDriver||'')||
-    draft.instructions!==(saved.instructions||'')||
-    ('memoryEnabled' in draft)||
     ('memory' in draft)||
-    ('skills' in draft&&draft.skills.join('\n')!==assistantSavedSkillIds(saved).join('\n'))||
     draft.approvalReviewMode!==savedMode)return true;
  if(draft.approvalReviewMode==='cli'){
   return draft.approvalReviewModel!==String(saved.approvalReviewModel||'').trim();
@@ -210,43 +190,19 @@ function assistantPrefsDirty(form){
  }
  return false;
 }
-// Skills the user can bind, as listed by /api/assistant/preferences/skills
-// with the same rule the save endpoint checks.
-function assistantSkillOptions(){
- return (assistantPrefsUI.skills||[]).filter(s=>s?.id).map(s=>({
-  id:s.id,disabled:!!s.disabled,name:s.name||s.id,description:String(s.description||'').trim(),
-  scope:s.shared?'共享技能':(s.projectName||s.projectId),
- }));
-}
-function assistantSavedSkillIds(saved){
- const bound=new Set(saved?.skills||[]);
- return assistantSkillOptions().filter(o=>bound.has(o.id)).map(o=>o.id);
-}
-function assistantSkillsCountText(n){
+function assistantSkillsPanelHTML(){
  const t=(zh,en)=>typeof lfT==='function'?lfT(zh,en):zh;
- return t(`已选 ${n} / ${ASSISTANT_SKILLS_MAX}`,`${n} / ${ASSISTANT_SKILLS_MAX} selected`);
-}
-function assistantSkillsPanelHTML(p){
- const options=assistantSkillOptions();
- const bound=new Set(p.skills||[]);
- const checked=options.filter(o=>bound.has(o.id)).length;
- const rows=options.map(o=>`<label class="asst-skill-row"><input type="checkbox" name="boundSkill" value="${escapeHTML(o.id)}" ${bound.has(o.id)?'checked':''}${o.disabled?(bound.has(o.id)?' data-remove-only':' disabled'):''}><span><b>${escapeHTML(o.name)}${o.disabled?(bound.has(o.id)?' · 已禁用，仅可解除绑定':' · 已禁用'):''}</b><small><em data-i18n-data>${escapeHTML(o.scope)}</em>${o.description?` · <span data-i18n-data>${escapeHTML(o.description)}</span>`:''}</small></span></label>`).join('');
- return `<section class="asst-panel"><header class="asst-panel-head"><h2>绑定技能和 MCP</h2><p>绑定的技能每轮都会交给 AI 助手，任务对得上时它会主动加载，不用每次 @。项目技能只在所属项目的对话里生效。</p></header>
-  <div id="assistantPrefsSkills" class="asst-skill-list">${rows||'<p class="asst-review-note">还没有可以绑定的技能，可以先到「能力资产 · 技能」创建或安装。</p>'}</div>
-  ${options.length?`<div class="asst-rules-foot"><span id="assistantPrefsSkillsCount" class="asst-count">${assistantSkillsCountText(checked)}</span></div>`:''}
-  <p class="asst-review-note asst-mcp-note">MCP 无需单独绑定：当前项目已启用的 HTTP MCP 和你已启用的个人 MCP，会自动挂载到 AI 助手的每轮对话。<button type="button" class="asst-link-btn" id="assistantPrefsManageMcp">管理 MCP</button></p>
+ return `<section class="asst-panel"><header class="asst-panel-head"><h2>${t('技能和 MCP','Skills and MCP')}</h2>
+  <p>${t('助手可按需使用当前项目、内置和共享的技能与 MCP。仅限已启用且你有权使用的资源。','The assistant can use project, built-in and shared skills and MCP servers on demand. Only enabled resources you can access are available.')}</p></header>
+  <p class="asst-review-note asst-mcp-note">${t('禁用后不再自动加载。','Disabled resources no longer load automatically.')} <button type="button" class="asst-link-btn" id="assistantPrefsManageMcp">${t('管理 MCP','Manage MCP')}</button></p>
  </section>`;
 }
 function assistantMemoryPanelHTML(p){
  const memory=p.memory||'';
- return `<section class="asst-panel"><header class="asst-panel-head"><h2>记忆</h2><p>打开后 AI 助手每轮都会带上这些记忆，并在你让它记住、或发现长期有用的偏好时自己更新，保存不需要确认。只对你本人生效，不会记录密钥和密码。</p></header>
-  <div class="asst-rows">${assistantPrefsSwitchRow('memoryEnabled','跨会话记忆','关闭后 AI 助手不再读取或更新记忆，已有内容会保留。',p.memoryEnabled)}</div>
+ return `<section class="asst-panel"><header class="asst-panel-head"><h2>记忆</h2><p>助手会使用和更新你的个人记忆。可在这里修改，或清空后保存。请勿填写凭据和敏感信息。</p></header>
   <label class="asst-rules-label" for="assistantPrefsMemory">记忆内容</label>
   <textarea id="assistantPrefsMemory" class="input asst-rules asst-memory" name="memory" rows="6" maxlength="${ASSISTANT_MEMORY_MAX}" placeholder="例如：我主要维护 数字员工 后端；提交信息用英文；PR 描述附上测试命令。">${escapeHTML(memory)}</textarea>
   <div class="asst-rules-foot"><span id="assistantPrefsMemoryCount" class="asst-count">${memory.length} / ${ASSISTANT_MEMORY_MAX}</span></div></section>`;
-}
-function assistantPrefsSwitchRow(name,title,help,on){
- return `<label class="asst-switch-row"><span><b>${title}</b><small>${help}</small></span><input type="checkbox" role="switch" name="${name}" ${on?'checked':''}></label>`;
 }
 function assistantReviewCliLabel(cli,catalogData,unconfigured){
  const name=catalogData.allEngines.get(cli)?.name||cli||'选择 CLI';
@@ -384,7 +340,6 @@ function assistantReviewApiBoxHTML(mode,saved){
  </div>`;
 }
 function assistantPrefsFormHTML(p){
- const rules=p.instructions||'';
  const mode=assistantReviewModeOf(p);
  const reviewModel=String(p.approvalReviewModel||'').trim();
  const catalogData=assistantReviewCatalogData();
@@ -394,12 +349,7 @@ function assistantPrefsFormHTML(p){
    <div class="asst-rows"><label class="asst-switch-row" for="assistantPrefsMessageDuringGeneration"><span><b>生成中发送消息</b><small>排队会等当前回复结束；立即发送会打断当前回复，保留已输出内容并继续处理新消息。</small></span>
     <select id="assistantPrefsMessageDuringGeneration" class="input" name="messageDuringGeneration"><option value="queue" ${p.steerOnSend?'':'selected'}>排队</option><option value="steer" ${p.steerOnSend?'selected':''}>立即发送</option></select>
    </label></div></section>
-  <section class="asst-panel"><header class="asst-panel-head"><h2>主动派发</h2><p>打开后 AI 助手会更主动地把事情交给角色或 LOOP。派角色不需要确认；走 LOOP 在「请求批准」下先征求同意，「帮我批准」下由 AI 审查直接裁决，「完全权限」下直接启动。</p></header>
-   <div class="asst-rows">
-    ${assistantPrefsSwitchRow('proactiveRoles','主动派角色','整件事是某个角色的本职（如独立评审、整套测试），或改了高风险代码需要复核时，直接交给这个角色。',p.proactiveRoles)}
-    ${assistantPrefsSwitchRow('proactiveSops','主动走 LOOP','遇到要落到仓库的新需求时，先交给项目里用途对得上的 LOOP，而不是自己直接改代码。',p.proactiveSops)}
-   </div></section>
-  ${assistantSkillsPanelHTML(p)}
+  ${assistantSkillsPanelHTML()}
   ${assistantMemoryPanelHTML(p)}
   <section class="asst-panel"><header class="asst-panel-head"><h2>对话工作区</h2><p>会话里没有固定运行环境时，AI 助手自己选择在哪类沙箱里打开工作区。</p></header>
    <div class="asst-rows"><label class="asst-switch-row" for="assistantPrefsWorkspaceDriver"><span><b>倾向的沙箱</b><small>没有特殊要求时优先用这一类；任务需要的语言或工具链只有其他环境具备时仍会换。</small></span>
@@ -412,10 +362,6 @@ function assistantPrefsFormHTML(p){
     ${assistantReviewCliBoxHTML(mode,reviewModel,catalogData)}
     ${assistantReviewApiBoxHTML(mode,p)}
    </div></section>
-  <section class="asst-panel"><header class="asst-panel-head"><h2>自定义规则</h2><p>每轮对话都会带上这些规则，适合写你的习惯和偏好；不会越过审批模式和平台规则。</p></header>
-   <label class="asst-rules-label" for="assistantPrefsRules">规则</label>
-   <textarea id="assistantPrefsRules" class="input asst-rules" name="instructions" rows="8" maxlength="${ASSISTANT_RULES_MAX}" placeholder="例如：回复先给结论再给细节；改代码前先说明要改哪些文件；不要自动发起 MR。">${escapeHTML(rules)}</textarea>
-   <div class="asst-rules-foot"><span id="assistantPrefsCount" class="asst-count">${rules.length} / ${ASSISTANT_RULES_MAX}</span></div></section>
   <div class="asst-actions"><button type="submit" class="button primary" id="assistantPrefsSave" disabled>${assistantPrefsUI.saving?'保存中…':'保存'}</button></div>
  </fieldset></form>`;
 }
@@ -451,10 +397,6 @@ function assistantReviewApiKeyReuseState(saved,protocol,baseUrl,apiKeyClear){
  return {reusable:false,originChanged:true};
 }
 function validateAssistantPrefsDraft(draft,saved){
- if((draft.skills||[]).length>ASSISTANT_SKILLS_MAX){
-  const t=(zh,en)=>typeof lfT==='function'?lfT(zh,en):zh;
-  return {message:t(`最多绑定 ${ASSISTANT_SKILLS_MAX} 个技能`,`You can bind up to ${ASSISTANT_SKILLS_MAX} skills`),focus:'#assistantPrefsSkills input:checked'};
- }
  if(draft.approvalReviewMode==='cli'&&!draft.approvalReviewModel){
   return {message:'请选择或填写自定义审查模型 ID',focus:'#assistantPrefsReviewModelCustom, #assistantPrefsReviewModelBtn'};
  }
@@ -477,8 +419,6 @@ function captureAssistantPrefsRenderModel(form){
  const apiCfg=assistantReviewSavedApi(saved);
  return {
   ...saved,
-  proactiveRoles:form.proactiveRoles.checked,
-  proactiveSops:form.proactiveSops.checked,
   steerOnSend:form.messageDuringGeneration?.value==='steer',
   workspaceDriver:form.workspaceDriver.value,
   approvalReviewMode:assistantReviewModeOf({approvalReviewMode:form.approvalReviewMode?.value}),
@@ -489,10 +429,7 @@ function captureAssistantPrefsRenderModel(form){
    model:String(form.approvalReviewApiModel?.value||'').trim(),
    apiKeyConfigured:apiCfg.apiKeyConfigured,
   },
-  instructions:form.instructions.value,
-  memoryEnabled:form.memoryEnabled?form.memoryEnabled.checked:!!saved.memoryEnabled,
   memory:form.memory?form.memory.value:(saved.memory||''),
-  skills:typeof form.querySelectorAll==='function'&&form.querySelector?.('#assistantPrefsSkills')?[...form.querySelectorAll('input[name="boundSkill"]:checked')].map(input=>input.value):(saved.skills||[]),
  };
 }
 function renderAssistantSettings(draftOverride){
@@ -503,7 +440,7 @@ function renderAssistantSettings(draftOverride){
  if(!assistantPrefsUI.saved){host.innerHTML='<section class="asst-panel asst-empty"><p>正在读取设置…</p></section>';return}
  const viewModel=draftOverride||assistantPrefsUI.saved;
  host.innerHTML=assistantPrefsFormHTML(viewModel);
- const form=assistantPrefsForm(),save=form.querySelector('#assistantPrefsSave'),count=form.querySelector('#assistantPrefsCount');
+ const form=assistantPrefsForm(),save=form.querySelector('#assistantPrefsSave');
  const catalogData=assistantReviewCatalogData();
  const modeSel=form.querySelector('#assistantPrefsReviewMode');
  const hiddenModel=form.querySelector('#assistantPrefsReviewModel');
@@ -559,15 +496,8 @@ function renderAssistantSettings(draftOverride){
  }
 
  const memoryCount=form.querySelector('#assistantPrefsMemoryCount');
- const skillsCount=form.querySelector('#assistantPrefsSkillsCount');
  const refresh=()=>{
-  count.textContent=`${form.instructions.value.length} / ${ASSISTANT_RULES_MAX}`;
   if(memoryCount)memoryCount.textContent=`${form.memory.value.length} / ${ASSISTANT_MEMORY_MAX}`;
-  if(skillsCount){
-   const picked=form.querySelectorAll('input[name="boundSkill"]:checked').length;
-   skillsCount.textContent=assistantSkillsCountText(picked);
-   skillsCount.classList.toggle('is-over',picked>ASSISTANT_SKILLS_MAX);
-  }
   save.disabled=assistantPrefsUI.saving||!assistantPrefsDirty(form);
  };
  const activeCliId=()=>cliBtn?.dataset.activeCli||'';
@@ -857,10 +787,7 @@ function renderAssistantSettings(draftOverride){
  }
 
  form.addEventListener('input',refresh);
- form.addEventListener('change',event=>{
-  if(event.target.hasAttribute('data-remove-only')&&!event.target.checked)event.target.disabled=true;
-  refresh();
- });
+ form.addEventListener('change',refresh);
  refresh();
  form.onsubmit=async event=>{
   event.preventDefault();
@@ -897,10 +824,7 @@ async function loadAssistantSettings(){
  if(!assistantPrefsUI.saved)renderAssistantSettings();
  try{
   const loadModels=typeof AgentFlowAssistantModels!=='undefined'&&AgentFlowAssistantModels?.load?AgentFlowAssistantModels.load().catch(()=>null):Promise.resolve(null);
-  const loadSkills=api('/api/assistant/preferences/skills',{silent:true}).catch(()=>null);
-  const [saved,,skills]=await Promise.all([api('/api/assistant/preferences',{silent:true}),loadModels,loadSkills]);
-  assistantPrefsUI.skillsLoaded=Array.isArray(skills);
-  if(assistantPrefsUI.skillsLoaded)assistantPrefsUI.skills=skills;
+  const [saved]=await Promise.all([api('/api/assistant/preferences',{silent:true}),loadModels]);
   assistantPrefsUI.saved=saved;
  }
  catch(err){assistantPrefsUI.error=err.message||'读取设置失败'}

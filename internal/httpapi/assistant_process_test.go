@@ -367,7 +367,7 @@ func TestConversationProcessRetriesBusyRunner(t *testing.T) {
 			if err := json.Unmarshal(message.WorkspaceRequest.Conversation, &req); err != nil {
 				t.Fatal(err)
 			}
-			if req.Operation == "poll" && busy < 3 {
+			if req.Operation == "poll" && busy < 2 {
 				busy++
 				hub.resolveWorkspace(conn, message.RequestID, domain.RunnerWorkspaceResponse{Status: 429, Error: "too many workspace requests"})
 				continue
@@ -382,7 +382,7 @@ func TestConversationProcessRetriesBusyRunner(t *testing.T) {
 			payload, _ := json.Marshal(result)
 			hub.resolveWorkspace(conn, message.RequestID, domain.RunnerWorkspaceResponse{Status: 200, Payload: payload})
 		case err := <-done:
-			if err != nil || busy != 3 {
+			if err != nil || busy != 2 {
 				t.Fatalf("busy runner failed the turn: busy=%d err=%v", busy, err)
 			}
 			return

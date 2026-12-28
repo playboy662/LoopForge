@@ -786,8 +786,8 @@ func (r *DeliveryRepo) DiscoverMRDeliveryStatesFromArtifacts() error {
 	}
 	if err := r.DB.Table("run_artifacts").
 		Joins("JOIN runs r ON r.id = "+runIDJoin).
-		Where("run_artifacts.content LIKE ? AND (run_artifacts.name IN ('mr-body','e2e-report','closeout') OR run_artifacts.node_id='mr' OR run_artifacts.name LIKE '%mr%') AND run_artifacts.name NOT LIKE '%patch%' AND run_artifacts.name NOT LIKE '%diff%'", "%merge_requests/%").
-		Select("r.execution_context AS execution_context, run_artifacts.name AS name, run_artifacts.node_id AS node_id, run_artifacts.content AS content").
+		Where("COALESCE(NULLIF(run_artifacts.content, ''), run_artifacts.mr_links) LIKE ? AND (run_artifacts.name IN ('mr-body','e2e-report','closeout') OR run_artifacts.node_id='mr' OR run_artifacts.name LIKE '%mr%') AND run_artifacts.name NOT LIKE '%patch%' AND run_artifacts.name NOT LIKE '%diff%'", "%merge_requests/%").
+		Select("r.execution_context AS execution_context, run_artifacts.name AS name, run_artifacts.node_id AS node_id, COALESCE(NULLIF(run_artifacts.content, ''), run_artifacts.mr_links) AS content").
 		Find(&rows).Error; err != nil {
 		return err
 	}
@@ -1486,12 +1486,15 @@ func (r *DeliveryRepo) mrTextsByRun(runs []domain.Run) map[string]string {
 		byID[run.ID] = run
 	}
 	var rows []runArtifactRow
-	if err := r.DB.Where("run_id IN ? AND content LIKE ? AND name NOT LIKE ? AND name NOT LIKE ?", ids, "%merge_requests/%", "%patch%", "%diff%").
-		Select("run_id", "name", "path", "node_id", "content").Order("created_at, id").Find(&rows).Error; err != nil {
+	if err := r.DB.Where("run_id IN ? AND COALESCE(NULLIF(content, ''), mr_links) LIKE ? AND name NOT LIKE ? AND name NOT LIKE ?", ids, "%merge_requests/%", "%patch%", "%diff%").
+		Select("run_id", "name", "path", "node_id", "content", "mr_links").Order("created_at, id").Find(&rows).Error; err != nil {
 		return out
 	}
 	for _, row := range rows {
 		run := byID[row.RunID]
+		if row.Content == "" {
+			row.Content = row.MRLinks
+		}
 		run.Artifacts = append(run.Artifacts, domain.Artifact{Name: row.Name, Path: row.Path, NodeID: row.NodeID, Content: row.Content})
 		byID[row.RunID] = run
 	}

@@ -30,6 +30,8 @@ type mcpCallConfigFile struct {
 }
 
 type mcpCallServer struct {
+	ScopedStdio bool `json:"scopedStdio,omitempty"`
+
 	ID             string            `json:"id"`
 	Name           string            `json:"name"`
 	MarketID       string            `json:"marketId,omitempty"`
@@ -70,7 +72,7 @@ func PrepareMCPCall(ctx context.Context, sandbox Sandbox, workspace string, serv
 			runtimeServers[i].Command = filepath.Join(workspace, filepath.FromSlash(runtimeServers[i].Command))
 		}
 	}
-	cfg := mcpCallConfigFile{Servers: mcpCallConfigServers(runtimeServers)}
+	cfg, grants := scriptMCPConfig(ctx, runtimeServers)
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return nil, err
@@ -100,10 +102,11 @@ func PrepareMCPCall(ctx context.Context, sandbox Sandbox, workspace string, serv
 	if err := writeManagedFile(workspace, wrapperHost, []byte(mcpCallWrapperScript(helperExec, fallback)), 0o700); err != nil {
 		return nil, fmt.Errorf("write mcp call wrapper: %w", err)
 	}
-	return map[string]string{
-		mcpCallConfigEnv: configEnv,
-		mcpCallBinEnv:    wrapperEnv,
-	}, nil
+	env := map[string]string{mcpCallConfigEnv: configEnv, mcpCallBinEnv: wrapperEnv}
+	if grants != "" {
+		env[scriptStdioGrantsEnv] = grants
+	}
+	return env, nil
 }
 
 // mcpCallConfigServers converts runtime MCP server definitions into the
@@ -669,7 +672,15 @@ func runStdioMCP(server mcpCallServer, method string, params any) (json.RawMessa
 		root := filepath.Dir(filepath.Dir(filepath.Dir(strings.TrimSpace(os.Getenv(mcpCallConfigEnv)))))
 		cmd.Dir = filepath.Join(root, filepath.FromSlash(server.CWD))
 	}
-	cmd.Env = appendEnvironment(os.Environ(), server.Environment)
+	if server.ScopedStdio {
+		env, err := scriptStdioEnvironment(server, os.Getenv(scriptStdioGrantsEnv), os.LookupEnv)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Env = env
+	} else {
+		cmd.Env = appendEnvironment(os.Environ(), server.Environment)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -679,7 +690,9 @@ func runStdioMCP(server mcpCallServer, method string, params any) (json.RawMessa
 		return nil, err
 	}
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	if !server.ScopedStdio {
+		cmd.Stderr = &stderr
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start stdio MCP %s: %w", server.Name, err)
 	}

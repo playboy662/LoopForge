@@ -73,7 +73,7 @@ func (e *Engine) updateRunAfterCheck(id string, settling bool, check func(domain
 	for _, item := range pending {
 		e.applyObservation(&r, item.nodeID, item.event)
 	}
-	wasSucceeded := r.Status == "succeeded"
+	wasTerminal := domain.TerminalRunStatus(r.Status)
 	if mutate != nil {
 		mutate(&r)
 	}
@@ -100,8 +100,8 @@ func (e *Engine) updateRunAfterCheck(id string, settling bool, check func(domain
 	if current, ok := e.repo.RunStreamView(id); ok {
 		e.publishRun(current)
 	}
-	if !wasSucceeded && r.Status == "succeeded" && r.ExecutionContext.ParentRunID == "" && !r.IsWorkspace() {
-		e.wakeRunClaimLoop()
+	if !wasTerminal && domain.TerminalRunStatus(r.Status) && r.ExecutionContext.ParentRunID == "" && !r.IsWorkspace() {
+		e.PromoteQueuedRunsAsync()
 	}
 	return true, nil
 }

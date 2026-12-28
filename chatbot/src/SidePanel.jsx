@@ -14,6 +14,7 @@ import {
 } from "./platform.js";
 import {
   operationSummary,
+  preflightDelivery,
   operationValidation,
   repositoryIds,
   operationError,
@@ -496,11 +497,13 @@ export default function SidePanel({
         api(`/api/workflows?projectId=${encodeURIComponent(projectId)}&includeShared=true`),
         api(`/api/runs?projectId=${encodeURIComponent(projectId)}`),
       ]);
-      setWorkflows(w || []);
+      const available = (w || []).filter((x) => !x.disabled && x.status !== "archived");
+      setWorkflows(available);
       setRuns(r || []);
-      setWorkflowId((current) =>
-        w.some((x) => x.id === current) ? current : w[0]?.id || "",
-      );
+      setWorkflowId((current) => {
+        const preferred = current || chat.projects?.find((p) => p.id === projectId)?.workflowId;
+        return preferred ? available.find((x) => x.id === preferred)?.id || "" : available[0]?.id || "";
+      });
     } catch (e) {
       setError(e.message);
     }
@@ -566,9 +569,8 @@ export default function SidePanel({
           title: name.trim(),
           description: detail,
         });
-        await write(`/api/issues/${encodeURIComponent(issue.id)}/dispatch`, {
-          workflowId,
-        });
+        await preflightDelivery(issue.id, { workflowId });
+        await write(`/api/issues/${encodeURIComponent(issue.id)}/dispatch`, { workflowId });
       }
       setName("");
       setDetail("");

@@ -252,17 +252,5 @@ func redactAgentToolPath(path string) string {
 }
 
 func nativeShouldRetryTerminal(ctx context.Context, err error) bool {
-	if ctx != nil && ctx.Err() != nil {
-		return false
-	}
-	if err == nil {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(msg, "api key"), strings.Contains(msg, "凭据"), strings.Contains(msg, "未找到"), strings.Contains(msg, "unauthorized"), strings.Contains(msg, "401"):
-		return false
-	default:
-		return true
-	}
+	return err == nil && (ctx == nil || ctx.Err() == nil)
 }

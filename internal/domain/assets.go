@@ -75,6 +75,9 @@ type SkillFileRef struct {
 
 type MCPServerDefinition struct {
 	Disabled bool `json:"disabled,omitempty"`
+	// Project-reviewed grants for bound Codex LOOP roles. Empty grants nothing.
+	CodexReadOnlyTools []string `json:"codexReadOnlyTools,omitempty"`
+
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
 	ProjectID        string            `json:"projectId,omitempty"`

@@ -156,6 +156,11 @@ func WithoutUnprovisionableMCP(sandbox Sandbox, assets domain.AgentAssetBundle) 
 // a reused Run container installs once, while a fresh runner task container
 // cannot accidentally reuse a host-workspace marker for global installs.
 func ProvisionMCPAssets(ctx context.Context, sandbox Sandbox, workspace string, assets domain.AgentAssetBundle, sink EventSink) error {
+	// Installation is separate from the authorized tool invocation.
+	_, scoped := ctx.Value(loopProjectKey{}).(string)
+	if scoped {
+		ctx = context.WithValue(ctx, projectCredentialEnvKey{}, nil)
+	}
 	for _, server := range assets.MCPServers {
 		if !strings.EqualFold(strings.TrimSpace(server.Transport), "stdio") && strings.TrimSpace(server.Transport) != "" {
 			continue
@@ -189,6 +194,16 @@ func ProvisionMCPAssets(ctx context.Context, sandbox Sandbox, workspace string, 
 			marker = "/tmp/agentflow-mcp-provision/" + serverID + "-" + hash + ".done"
 		}
 		command := "if [ -f " + shellSingleQuote(marker) + " ]; then exit 0; fi\n"
+		if scoped {
+			// Provisioning gets public settings only, even for optional script MCPs.
+			settings := map[string]string{}
+			for k, v := range server.Environment {
+				if !strings.Contains(v, "${secret:") {
+					settings[k] = v
+				}
+			}
+			server.Environment = settings
+		}
 		environment := resolveMap(server.Environment)
 		if managedMCPProcessRuntime(server, sandboxDriver(sandbox)) {
 			prefix := filepath.Join(workspace, filepath.FromSlash(mcpRuntimeRootRel(server)))

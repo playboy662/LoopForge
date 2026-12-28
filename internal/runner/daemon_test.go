@@ -1436,3 +1436,59 @@ func installFakeDocker(t *testing.T, script string) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
+
+func TestRunnerCodexFrozenToolGrants(t *testing.T) {
+	agent := domain.AgentDefinition{ID: "reader", ProjectID: "p", MCPServers: []string{"docs"}}
+	servers := []domain.MCPServerDefinition{{ID: "docs", ProjectID: "p", Scope: "project", Transport: "http", URL: "https://docs.invalid/mcp", CodexReadOnlyTools: []string{"get_document"}}}
+	policy, err := runtime.ResolveCodexLoopPolicy("p", domain.WorkflowDefinition{ProjectID: "p"}, domain.WorkflowNode{AgentID: agent.ID}, agent, servers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers[0].CodexReadOnlyTools[0] = "get_issue"
+	if policy.Tools["docs"][0] != "get_document" {
+		t.Fatal("policy aliases mutable project setting")
+	}
+	servers[0].CodexReadOnlyTools[0] = "get_document"
+	raw, err := json.Marshal(domain.RunnerInvocation{Agent: agent, Assets: domain.AgentAssetBundle{MCPServers: servers}, LoopProjectID: "p", CodexMCPPolicy: policy, Executor: domain.ExecutorDefinition{Kind: "codex", Binary: "codex"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"approved", "revoked", "old missing list", "wrong project", "write"} {
+		t.Run(mode, func(t *testing.T) {
+			var inv domain.RunnerInvocation
+			if err := json.Unmarshal(raw, &inv); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "revoked":
+				inv.Assets.MCPServers[0].CodexReadOnlyTools = nil
+			case "old missing list":
+				inv.CodexMCPPolicy.Tools = nil
+			case "wrong project":
+				inv.LoopProjectID = "elsewhere"
+			case "write":
+				inv.CodexMCPPolicy.Tools["docs"] = []string{"submit_payment"}
+				inv.Assets.MCPServers[0].CodexReadOnlyTools = []string{"submit_payment"}
+			}
+			opts := runtime.InvocationOptions{CodexMCPPolicy: inv.CodexMCPPolicy}
+			clean, err := runtime.PrepareLoopMCPAssets(runtime.WithLoopProjectCredentials(t.Context(), inv.LoopProjectID, nil), inv.Assets, inv.Agent, &opts)
+			if mode != "approved" {
+				if err == nil {
+					t.Fatal("runner accepted unexpected grant")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := runtime.NewExecutorRunner().PrepareRemote(t.TempDir(), runtime.RemoteInvocation{InvocationID: "fixture", Agent: inv.Agent, Assets: clean, Options: opts, Executor: inv.Executor, Prompt: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Join(prepared.Command.Argv, " ")
+			if strings.Count(args, "approval_mode") != 1 || !strings.Contains(args, `mcp_servers.docs.tools.get_document.approval_mode="approve"`) || !strings.Contains(args, `mcp_servers.docs.enabled_tools=["get_document"]`) {
+				t.Fatal("runner lost the exact policy")
+			}
+		})
+	}
+}

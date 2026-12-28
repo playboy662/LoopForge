@@ -8,19 +8,14 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/engine"
-	"agentflow/internal/repo"
-	"agentflow/internal/runtime"
-	"agentflow/internal/tracker"
 )
 
 func TestRunDetailAndPublicLiveIncludeAutoAssignFailure(t *testing.T) {
-	s, err := repo.OpenTest()
-	if err != nil {
+	f := newApproverFixture(t)
+	s, h := f.store, f.api
+	if _, err := s.GrantPlatformAdmin(f.bystander.LoginName); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(s.Close)
-	h := New(s, engine.New(s, runtime.NewManager(t.TempDir())), tracker.NewService(), "", "")
 	now := time.Now().UTC()
 	for _, scenario := range []struct {
 		name              string
@@ -35,7 +30,7 @@ func TestRunDetailAndPublicLiveIncludeAutoAssignFailure(t *testing.T) {
 			run := domain.Run{
 				ID: scenario.name, WorkflowID: "wf", Status: "failed", CreatedAt: now,
 				ExecutionContext: domain.TelemetryContext{
-					ProjectID: "platform", ExecutionPool: domain.ExecutionPoolProjectAuto, ExecutionMode: scenario.executionMode,
+					ProjectID: "approver-project", ExecutionPool: domain.ExecutionPoolProjectAuto, ExecutionMode: scenario.executionMode,
 				},
 				WorkflowSnapshot: domain.WorkflowDefinition{
 					ID: "wf", AutoSelectSandbox: scenario.autoSelectSandbox,
@@ -68,7 +63,17 @@ func TestRunDetailAndPublicLiveIncludeAutoAssignFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			detail := requestEmptyJSON[domain.Run](t, h, http.MethodGet, "/api/runs/"+run.ID, http.StatusOK)
+			// The project owner sees the same event identity without the
+			// infrastructure diagnosis. Only the platform admin gets the original.
+			visible := slices.Clone(want)
+			if scenario.executionMode == "" {
+				visible[len(visible)-1].Message = "执行未完成，请查看步骤状态。"
+			}
+			member := requestJSONAuthed[domain.Run](t, h, f.owner, http.MethodGet, "/api/runs/"+run.ID, nil, http.StatusOK)
+			if !slices.Equal(member.Events, visible) {
+				t.Fatalf("project GET events = %+v, want %+v", member.Events, visible)
+			}
+			detail := requestJSONAuthed[domain.Run](t, h, f.bystander, http.MethodGet, "/api/runs/"+run.ID, nil, http.StatusOK)
 			if !slices.Equal(detail.Events, want) {
 				t.Fatalf("GET events = %+v, want %+v", detail.Events, want)
 			}
@@ -82,6 +87,11 @@ func TestRunDetailAndPublicLiveIncludeAutoAssignFailure(t *testing.T) {
 			full, ok := s.RunState(run.ID)
 			if !ok {
 				t.Fatal("full run state is unavailable")
+			}
+			for _, view := range []domain.Run{stream, full} {
+				if got := runForViewer(publicLiveRun(view), false); !slices.Equal(got.Events, visible) {
+					t.Fatalf("project SSE events = %+v, want %+v", got.Events, visible)
+				}
 			}
 			if live := publicLiveRun(full); !slices.Equal(live.Events, want) {
 				t.Fatalf("published SSE events = %+v, want %+v", live.Events, want)

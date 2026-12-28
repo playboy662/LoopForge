@@ -45,11 +45,30 @@ func TestScriptRetryReplacesPreviousAttemptOutput(t *testing.T) {
 			if _, err := e.acquireLease(run); err != nil {
 				t.Fatal(err)
 			}
-			e.executeNode(context.Background(), run.ID, wf, node)
+			e.execute(context.Background(), run.ID)
 			first, _ := st.RunState(run.ID)
 			nr := first.Nodes[node.ID]
-			if nr.Status != "pending" || nr.Attempt != 1 || !strings.Contains(nr.Output, "OLD-ATTEMPT-1") || !strings.Contains(nr.Error, "exit status 5") {
+			if first.Status != "failed" || nr.Status != "failed" || nr.Attempt != 1 || !strings.Contains(nr.Output, "OLD-ATTEMPT-1") || !strings.Contains(nr.Error, "exit status 5") {
 				t.Fatalf("first attempt=%+v", nr)
+			}
+			// A script that ran may have side effects. A second attempt requires
+			// an explicit retry of this exact failure, even with budget left.
+			api := New(st, runtime.NewManagerWithLimit(t.TempDir(), 1))
+			api.ConfigureExecution("retry-api", "", 0, false)
+			expected := NodeExpectation{NodeID: node.ID, Status: "failed", Attempt: 1}
+			if err := api.Retry(run.ID, node.ID, "manual retry", "", expected); err != nil {
+				t.Fatal(err)
+			}
+			if err := api.Retry(run.ID, node.ID, "duplicate retry", "", expected); err == nil {
+				t.Fatal("stale retry unexpectedly succeeded")
+			}
+			pending, _ := st.RunState(run.ID)
+			nr = pending.Nodes[node.ID]
+			if pending.Status != "running" || nr.Status != "pending" || nr.Attempt != 1 || nr.Output != "" || nr.Error != "" {
+				t.Fatalf("manual retry did not reset just the failed attempt: %+v", nr)
+			}
+			if _, err := e.acquireLease(pending); err != nil {
+				t.Fatal(err)
 			}
 			e.executeNode(context.Background(), run.ID, wf, retried)
 			second, _ := st.RunState(run.ID)

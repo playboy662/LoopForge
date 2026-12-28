@@ -429,6 +429,7 @@ type runLogRow struct {
 func (runLogRow) TableName() string { return "run_logs" }
 
 type runArtifactRow struct {
+	MRLinks       string     `gorm:"column:mr_links;type:mediumtext;not null;default:('');comment:外置交付物的规范化合并请求链接"`
 	ID            string     `gorm:"column:id;primaryKey;size:64"`
 	RunID         string     `gorm:"column:run_id;index:idx_artifacts_run;size:64"`
 	NodeID        string     `gorm:"column:node_id;size:64"`
@@ -625,7 +626,7 @@ type platformRunnerSettingsRow struct {
 
 func (platformRunnerSettingsRow) TableName() string { return "platform_runner_settings" }
 
-// assistantPreferenceRow: a missing row means switches are off, messages queue
+// assistantPreferenceRow: a missing row enables proactive roles, LOOPs and memory, messages queue
 // and the agent picks conversation workspace sandboxes itself.
 type assistantPreferenceRow struct {
 	UserID              int64      `gorm:"column:user_id;primaryKey;autoIncrement:false"`
@@ -909,7 +910,7 @@ func allModels() []any {
 		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{},
 		mrDeliveryStateRow{}, definitionRevisionRow{},
 		runnerRow{}, runnerTaskRow{}, runnerTaskEventRow{}, userRunnerPrefRow{}, userProjectRunnerPrefRow{}, platformRunnerSettingsRow{},
-		assistantSessionRow{}, assistantActivityChunkRow{}, assistantTaskRow{}, assistantGenerationRow{}, assistantSessionReadRow{}, assistantPreferenceRow{}, assistantDiagnosticsRow{},
+		assistantSessionRow{}, assistantActivityChunkRow{}, assistantTaskRow{}, assistantGenerationRow{}, assistantSessionReadRow{}, assistantRunAlertRow{}, assistantPreferenceRow{}, assistantDiagnosticsRow{},
 		chatRoomRow{}, chatMessageRow{},
 		requirementSpaceRow{}, spaceMemberRow{}, spaceArtifactRow{}, spaceArtifactRevisionRow{}, spaceThreadRow{},
 		engineInstanceRow{},
@@ -920,7 +921,7 @@ func allModels() []any {
 		knowledgeDocumentUsageRow{},
 		knowledgeUsageEventRow{},
 		evoPolicyRow{}, evoFindingRow{}, evoProposalRow{}, evoAssetGateRow{}, evoQueueRow{}, evoReplayRow{}, assetVersionRow{}, runAssetPinRow{}, evoSignalRow{}, evoSampleRow{}, evoSOPPolicyRow{},
-		platformSettingsRow{},
+		platformSettingsRow{}, fileObjectRow{},
 		PlatformGitSSHHost{}, PlatformGitHTTPSHost{}, PlatformGitHTTPHost{},
 	}
 }

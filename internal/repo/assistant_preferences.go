@@ -12,8 +12,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// AssistantPreferences returns the user's Main Bot settings; the zero value
-// when they never saved any.
+// The former switches are now platform policy. Keep legacy columns intact.
+func defaultAssistantPreferences() domain.AssistantPreferences {
+	return domain.AssistantPreferences{ProactiveRoles: true, ProactiveSOPs: true, MemoryEnabled: true}
+}
+
 func (r *AssistantRepo) AssistantPreferences(userID int64) domain.AssistantPreferences {
 	var out domain.AssistantPreferences
 	if userID <= 0 {
@@ -21,17 +24,19 @@ func (r *AssistantRepo) AssistantPreferences(userID int64) domain.AssistantPrefe
 	}
 	var row assistantPreferenceRow
 	if err := r.DB.Where("user_id = ?", userID).Take(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return defaultAssistantPreferences()
+		}
 		return out
 	}
-	out.ProactiveRoles = row.ProactiveRoles
-	out.ProactiveSOPs = row.ProactiveSOPs
+	out = defaultAssistantPreferences()
 	out.SteerOnSend = row.SteerOnSend
 	out.WorkspaceDriver = row.WorkspaceDriver
 	out.Instructions = row.Instructions
 	if row.Skills != nil && strings.TrimSpace(*row.Skills) != "" {
 		_ = json.Unmarshal([]byte(*row.Skills), &out.Skills)
 	}
-	out.MemoryEnabled = row.MemoryEnabled
+
 	out.Memory = row.Memory
 	out.ApprovalReviewMode = strings.TrimSpace(row.ApprovalReviewMode)
 	out.ApprovalReviewModel = strings.TrimSpace(row.ApprovalReviewModel)
@@ -60,9 +65,10 @@ func (r *AssistantRepo) AssistantPreferences(userID int64) domain.AssistantPrefe
 // so a value written while the request ran (a memory Main Bot saved, say)
 // is not replaced by the copy the request read earlier.
 type AssistantPreferencesKeep struct {
-	Skills        bool
-	MemoryEnabled bool
-	Memory        bool
+	ProactiveRoles, ProactiveSOPs, Instructions bool
+	Skills                                      bool
+	MemoryEnabled                               bool
+	Memory                                      bool
 }
 
 // PutAssistantPreferences replaces the user's Main Bot settings.
@@ -114,8 +120,17 @@ func (r *AssistantRepo) SaveAssistantPreferences(userID int64, p domain.Assistan
 		ApprovalReviewAPI:   apiJSON,
 		UpdatedAt:           &now,
 	}
-	columns := []string{"proactive_roles", "proactive_sops", "steer_on_send", "workspace_driver", "instructions",
+	columns := []string{"steer_on_send", "workspace_driver",
 		"approval_review_mode", "approval_review_model", "approval_review_api_json", "updated_at"}
+	if !keep.Instructions {
+		columns = append(columns, "instructions")
+	}
+	if !keep.ProactiveRoles {
+		columns = append(columns, "proactive_roles")
+	}
+	if !keep.ProactiveSOPs {
+		columns = append(columns, "proactive_sops")
+	}
 	if !keep.Skills {
 		columns = append(columns, "skills_json")
 	}
@@ -154,20 +169,24 @@ func (r *AssistantRepo) SaveAssistantPreferences(userID int64, p domain.Assistan
 
 // PutAssistantMemory replaces only what Main Bot remembers, so a memory
 // update during a turn never overwrites settings saved meanwhile. It fails
-// when the user has not turned memory on.
+// on storage errors.
 func (r *AssistantRepo) PutAssistantMemory(userID int64, memory string) error {
 	if userID <= 0 {
 		return errors.New("user id is required")
 	}
 	now := time.Now().UTC()
+	// First use may precede any settings save. Do not overwrite legacy preferences.
+	defaults := defaultAssistantPreferences()
+	row := assistantPreferenceRow{UserID: userID, ProactiveRoles: defaults.ProactiveRoles, ProactiveSOPs: defaults.ProactiveSOPs, MemoryEnabled: defaults.MemoryEnabled, Instructions: defaults.Instructions, UpdatedAt: &now}
+	if err := r.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return err
+	}
 	res := r.DB.Model(&assistantPreferenceRow{}).
-		Where("user_id = ? AND memory_enabled = ?", userID, true).
+		Where("user_id = ?", userID).
 		Updates(map[string]any{"memory": strings.TrimSpace(memory), "updated_at": &now})
 	if res.Error != nil {
 		return res.Error
 	}
-	if res.RowsAffected == 0 {
-		return errors.New("memory is turned off")
-	}
+
 	return nil
 }

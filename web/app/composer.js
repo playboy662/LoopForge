@@ -172,12 +172,12 @@ function fillReqWorkflow(preferred){
   const moduleName=$('#reqModuleSelect')?.value;
   const recommended=moduleName&&currentProject()?.businessModules?.find(m=>m.name===moduleName)?.workflowId;
   const preferredId=String(preferred||recommended||select.value||'').trim();
-  // A module recommendation must not silently turn into the project default.
+  // Keep a missing draft or module choice explicit instead of switching to full delivery.
   const available=opts.some(w=>w.id===preferredId);
-  const needsChoice=recommended&&!available;
+  const needsChoice=!available&&(preferredId||retainedTemplate(currentProject()?.workflowId));
   const fallback=defaultSOPForIssue({projectId:state.projectFilter,kind:'requirement'});
-  const selected=available?preferredId:needsChoice?'':(opts.some(w=>w.id===fallback)?fallback:(opts[0]?.id||''));
-  const placeholder=needsChoice?`<option value="" disabled selected>${lfT('请手动选择可用 LOOP','Choose an available LOOP')}</option>`:'';
+  const selected=available?preferredId:!needsChoice&&opts.some(w=>w.id===fallback)?fallback:'';
+  const placeholder=!selected&&opts.length?`<option value="" disabled selected>${lfT('请手动选择可用 LOOP','Choose an available LOOP')}</option>`:'';
   select.innerHTML=placeholder+opts.map(w=>`<option value="${escapeHTML(w.id)}" ${w.id===selected?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('')||'<option value="">暂无可选 LOOP</option>';
   select.value=selected;
   window.enhanceSelect?.(select)?.refresh?.();
@@ -222,6 +222,8 @@ function renderReqReadiness(){
     return;
   }
   if(!workflow)return;
+  // The saved issue's dispatch preflight supplies the required issue context.
+  if(requiresDeliveryIssue(workflow)){host.hidden=true;return}
   const selected=selectedReqRepositoryIds();
   const ids=selected.length?selected:[''];
   const repos=reqProjectRepositories();
@@ -547,13 +549,15 @@ async function closeRequirementComposer(){
   resetRequirementComposer();
   clearRequirementComposer();
 }
-function openRequirementWizard(){
+function openRequirementWizard({workflowId}={}){
   if(!(state.data.projects||[]).length){switchView('projects');return toast('请先创建项目')}
   if(requirementComposerOpen()){
     setTimeout(()=>$('#chatInput')?.focus(),0);
     return;
   }
+  $('#reqWorkflow').value='';
   resetRequirementComposer();
+  if(workflowId){fillReqWorkflow(workflowId);renderReqDelivery();renderReqFooter()}
   clearRequirementComposer();
   $('#requirementModal').classList.add('open');
   renderReqReadiness();

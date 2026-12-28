@@ -65,12 +65,18 @@ func (codexProvider) Prepare(in providerInvocation) (CommandSpec, error) {
 	command := CommandSpec{
 		Argv:               append(argv, positionalPrompt(in)),
 		Provider:           "codex",
+		checkCodexTools:    in.Compiled.checkCodexTools,
 		CredentialBindings: []CredentialBinding{BindCodex, BindGit, BindMCP},
 		PrivateHome:        true,
 		environment: mergeEnvironmentMaps(in.Compiled.codexMCPHeaderEnv, map[string]string{
 			"AGENTFLOW_RUN_ID": in.Options.RunID, "AGENTFLOW_NODE_ID": in.Options.NodeID,
 		}),
 		credentialEnvKeys: slices.Sorted(maps.Keys(in.Compiled.codexMCPHeaderEnv)),
+	}
+	if in.Options.CodexMCPPolicy != nil {
+		// The script helper exposes project-wide MCPs. LOOP agents must use
+		// the per-role Codex entries, not a second, unfiltered invocation path.
+		command.CredentialBindings = []CredentialBinding{BindCodex, BindGit}
 	}
 	if in.Driver == "seatbelt" && in.SOP {
 		return prepareCodexSOP(command, in.Options.ResumeSessionID)
@@ -185,9 +191,9 @@ func codexHasReasoningEffort(argv []string) bool {
 // withCodexToolEnvironment lets tool shells inherit only explicitly bound
 // credentials, public invocation identity and Git's command-scoped relay. Values stay in the process
 // environment, never in argv or persisted Codex configuration.
-func withCodexToolEnvironment(command CommandSpec, projectEnv map[string]string) CommandSpec {
+func withCodexToolEnvironment(command CommandSpec, projectEnv map[string]string, gitNames ...string) CommandSpec {
 	if slices.Contains(command.CredentialBindings, BindGit) {
-		return WithCodexShellCredentials(command)
+		return withCodexShellCredentials(command, gitNames)
 	}
 	if command.Provider != "codex" || command.NetworkIsolated || len(command.Argv) < 2 {
 		return command
@@ -206,8 +212,11 @@ func withCodexToolEnvironment(command CommandSpec, projectEnv map[string]string)
 	if relay {
 		bindings := make(map[string]string, len(projectEnv)+20)
 		maps.Copy(bindings, projectEnv)
+		for _, name := range gitNames {
+			bindings[name] = ""
+		}
 		for _, name := range []string{
-			SessionGatewayEnv, GitHostsEnv, workspaceGitBinsEnv,
+			SessionGatewayEnv, GitHostsEnv, workspaceGitBinsEnv, loopGitPreflightEnv,
 			workspaceGitHTTPOriginEnv, workspaceGitHTTPSystemGitEnv,
 			"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
 			"GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_SYSTEM",
@@ -259,6 +268,10 @@ func withCodexIsolationEnv(argv []string, overlay map[string]string) []string {
 // WithCodexShellCredentials lets the default Codex shell inherit the credentials
 // already bound to this command. Call it after the Git and project bindings.
 func WithCodexShellCredentials(command CommandSpec) CommandSpec {
+	return withCodexShellCredentials(command, nil)
+}
+
+func withCodexShellCredentials(command CommandSpec, gitNames []string) CommandSpec {
 	if command.Provider != "codex" || command.NetworkIsolated {
 		return command
 	}
@@ -270,6 +283,7 @@ func WithCodexShellCredentials(command CommandSpec) CommandSpec {
 	}
 	if slices.Contains(command.CredentialBindings, BindGit) {
 		names = append(names, codexGitShellNames(command.environment)...)
+		names = append(names, gitNames...)
 	}
 	if len(names) > 0 {
 		command.Argv = withCodexShellEnv(command.Argv, names)

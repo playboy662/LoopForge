@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	AwaitingParentAdmission    = "awaiting_parent"
 	ProjectRunLimit            = domain.DefaultRunnerRunLimit
 	PlatformAdmissionBucketKey = "platform"
 	projectAutoBucketPrefix    = "project-auto:"
@@ -195,6 +196,24 @@ func admissionBuckets(keys []string) (string, []any) {
 	return "quota_bucket IN ?", []any{keys}
 }
 
+// A terminal header can precede the Runner's final acknowledgement. A
+// live execution lease still consumes one slot for its root, even if several
+// child tasks are draining. Maintenance tasks do not extend the reservation.
+func activeExecutionRoots(tx *gorm.DB) *gorm.DB {
+	d := &deps{DB: tx}
+	tasks := tx.Model(&runnerTaskRow{}).Select(d.sqlPayloadJSONText("runId")).
+		Where("status IN ? AND lease_until > ?", []string{domain.RunnerTaskLeased, domain.RunnerTaskRunning}, time.Now().UTC()).
+		Where("COALESCE("+d.sqlPayloadJSONText("action")+", '') NOT IN ?", []string{domain.RunnerTaskActionCleanupRun, domain.RunnerTaskActionArchivePreview})
+		// The checkout may be a separate conversation workspace. Follow the
+	// actual parent chain, not workspaceRunId. UNION also bounds cycles.
+	parent := "COALESCE(quota_parent_run_id, " + d.sqlExecutionContextJSONText("parentRunId") + ", '')"
+	return tx.Raw(`WITH RECURSIVE active_runs(id, parent_id) AS (
+        SELECT id, `+parent+` FROM runs WHERE id IN (?)
+        UNION
+        SELECT r.id, `+parent+` FROM runs r JOIN active_runs a ON r.id = a.parent_id
+    ) SELECT id FROM active_runs WHERE parent_id = ''`, tasks)
+}
+
 // loadSnapshots reads all relevant slot holders and queues in one query so a
 // concurrent write filling a legacy NULL bucket cannot make a slot disappear.
 func (s *admissionScope) loadSnapshots(keys []string, exclude string) (map[string]domain.RunnerLoad, error) {
@@ -210,7 +229,7 @@ func (s *admissionScope) loadSnapshots(keys []string, exclude string) (map[strin
 	q := s.tx.Select("status", "quota_bucket", "quota_parent_run_id", "quota_exempt",
 		"CASE WHEN quota_bucket IS NULL OR quota_bucket = '' OR quota_parent_run_id IS NULL THEN execution_context END AS execution_context").
 		Where("("+buckets+" OR quota_bucket IS NULL OR quota_bucket = '')", args...).
-		Where("status <> ? AND (status = ? OR admission_state IS NULL OR admission_state NOT IN ?)", "succeeded", "queued", []string{"unstarted", "released"}).
+		Where("((status NOT IN ? AND (status = ? OR admission_state IS NULL OR admission_state NOT IN ?)) OR id IN (?))", []string{"succeeded", "failed", "cancelled"}, "queued", []string{"unstarted", "released"}, activeExecutionRoots(s.tx)).
 		Where("(kind IS NULL OR kind <> ?) AND (workflow_id IS NULL OR workflow_id <> ?)", domain.RunKindWorkspace, domain.FreeCollaborationWorkflowID).
 		Where("(quota_parent_run_id IS NULL OR quota_parent_run_id = '')")
 	if exclude != "" {
@@ -296,7 +315,7 @@ func (s *admissionScope) wouldQueue(key, exclude string, limit int) (bool, error
 // RunWouldQueueOnAdmission is a preflight for workspace restoration. Only the
 // eventual write under the bucket lock decides admission.
 func (r *RunsRepo) RunWouldQueueOnAdmission(run domain.Run) (bool, error) {
-	if !isTopLevelSOP(run) || run.AdmissionState != "released" && run.AdmissionState != "unstarted" && run.Status != "succeeded" {
+	if !isTopLevelSOP(run) || run.AdmissionState != "released" && run.AdmissionState != "unstarted" && !domain.TerminalRunStatus(run.Status) {
 		return false, nil
 	}
 	s := newAdmissionScope(r.DB)
@@ -381,7 +400,9 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 		}
 		run.ConcurrencyExempt = exempt
 	}
-	if run.Status == "succeeded" {
+	// A finished LOOP no longer owns execution capacity, even while its
+	// checkout is retained. Keep the marker for work that never started.
+	if domain.TerminalRunStatus(run.Status) && current.Status != "queued" && current.AdmissionState != "unstarted" {
 		run.AdmissionState = "released"
 		return nil
 	}
@@ -403,7 +424,16 @@ func (r *RunsRepo) prepareRunAdmission(tx *gorm.DB, run *domain.Run, current run
 		markRunQueued(run, time.Now().UTC())
 		return nil
 	}
-	if exists && current.Status != "succeeded" && current.AdmissionState != "unstarted" && current.AdmissionState != "released" {
+	if exists && domain.TerminalRunStatus(current.Status) && isTopLevelSOP(*run) {
+		var count int64
+		if err := tx.Model(&runRow{}).Where("id = ? AND id IN (?)", run.ID, activeExecutionRoots(tx)).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return ErrWorkspaceInUse
+		}
+	}
+	if exists && !domain.TerminalRunStatus(current.Status) && current.AdmissionState != "unstarted" && current.AdmissionState != "released" {
 		run.AdmissionState = "held"
 		return r.checkParentAdmission(tx, run)
 	}
@@ -450,6 +480,15 @@ func (r *RunsRepo) ReleaseCleanedRunAdmission(runID, eventMessage string) (bool,
 		row, err := r.takeRunForUpdate(tx, runID)
 		if err != nil {
 			return err
+		}
+		if row.Status == "failed" && row.WorkspaceCleaned != nil && row.AdmissionState == "released" && eventMessage != "" {
+			// A failed run has already released its slot. Record the separate
+			// reclamation event once for this checkout.
+			var count int64
+			if err := tx.Model(&runEventRow{}).Where("run_id = ? AND type = ? AND ts >= ?", runID, "workspace.reclaimed", row.WorkspaceCleaned).Count(&count).Error; err != nil || count != 0 {
+				return err
+			}
+			return releaseRunAdmission(tx, runID, eventMessage)
 		}
 		if row.Status == "running" || row.Status == "queued" || row.WorkspaceCleaned == nil || row.AdmissionState == "unstarted" || row.AdmissionState == "released" {
 			return nil
@@ -527,7 +566,7 @@ func (r *RunsRepo) checkParentAdmission(tx *gorm.DB, run *domain.Run) error {
 		if err != nil {
 			return fmt.Errorf("parent run unavailable: %w", err)
 		}
-		if parent.Status == "succeeded" || parent.Status == "queued" || parent.WorkspaceCleaned != nil || parent.AdmissionState == "unstarted" || parent.AdmissionState == "released" {
+		if domain.TerminalRunStatus(parent.Status) || parent.Status == "queued" || parent.WorkspaceCleaned != nil || parent.AdmissionState == "unstarted" || parent.AdmissionState == "released" {
 			return fmt.Errorf("请从顶层 LOOP 重新运行，父流程尚未获得运行名额")
 		}
 		if parentID == run.ExecutionContext.ParentRunID && run.ExecutionContext.ExecutionPool == domain.ExecutionPoolProjectAuto {
@@ -538,8 +577,8 @@ func (r *RunsRepo) checkParentAdmission(tx *gorm.DB, run *domain.Run) error {
 	return nil
 }
 
-// CancelQueuedRun settles a queued run as cancelled-before-start. It takes
-// only the run row: promotion re-checks the status on that same row.
+// CancelQueuedRun serializes with promotion on the root, then settles only
+// child retries parked by PutRecoveredRun. Ordinary approvals are untouched.
 func (r *RunsRepo) CancelQueuedRun(id string) (bool, error) {
 	cancelled := false
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
@@ -549,6 +588,26 @@ func (r *RunsRepo) CancelQueuedRun(id string) (bool, error) {
 		}
 		if row.Status != "queued" {
 			return nil
+		}
+		// Descendants are frozen while the root is queued. Update in parent
+		// order, using the state predicate again to fence a concurrent edit.
+		parents := []string{id}
+		for len(parents) > 0 {
+			var children []string
+			if err := tx.Model(&runRow{}).Where("quota_parent_run_id IN ? AND status = ? AND admission_state = ?", parents, "waiting", AwaitingParentAdmission).Pluck("id", &children).Error; err != nil {
+				return err
+			}
+			if len(children) == 0 {
+				break
+			}
+			result := tx.Model(&runRow{}).Where("id IN ? AND status = ? AND admission_state = ?", children, "waiting", AwaitingParentAdmission).Updates(map[string]any{"status": "cancelled", "admission_state": "unstarted", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != int64(len(children)) {
+				return ErrRunDecisionStale
+			}
+			parents = children
 		}
 		cancelled = true
 		return tx.Model(&runRow{}).Where("id = ?", id).Updates(map[string]any{"status": "cancelled", "admission_state": "unstarted", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error

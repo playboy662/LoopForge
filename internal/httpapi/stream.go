@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	stdsync "sync"
+	"sync/atomic"
 	"time"
 
 	"agentflow/internal/domain"
@@ -44,9 +45,6 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 	runID := c.Param("id")
 	w := c.Writer
 	r := c.Request
-	// Recheck membership on updates after the initial HTTP guard.
-	user, signedIn := h.requestUser(r, true)
-	restricted := authRequired() && signedIn && !h.isPlatformAdmin(r)
 	updates, cancel, err := h.engine.Subscribe(runID)
 	if err != nil {
 		c.JSON(404, map[string]string{"error": err.Error()})
@@ -69,11 +67,9 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 			if !open {
 				return
 			}
-			if restricted && !run.IsPersonalWorkspace() {
-				project := h.runProject(run)
-				if project.ID != "" && !project.HasMember(user.ID) {
-					return
-				}
+			// Owner changes and revocations apply to open event streams too.
+			if !h.canReadRun(r, run) {
+				return
 			}
 			delta := make([]domain.TelemetryEvent, 0)
 			logDelta := make([]domain.LogRecord, 0)
@@ -95,7 +91,7 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 			if len(logDelta) > 80 {
 				logDelta = logDelta[len(logDelta)-80:]
 			}
-			run = publicLiveRun(run)
+			run = runForViewer(publicLiveRun(run), h.isPlatformAdmin(r))
 			raw, _ := json.Marshal(map[string]any{"run": run, "telemetryDelta": delta, "logDelta": logDelta})
 			_, _ = fmt.Fprintf(w, "id: %d\nevent: run\ndata: %s\n\n", run.Revision, raw)
 			c.Writer.Flush()
@@ -763,7 +759,9 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 	repoInfo["sessionId"] = sessionID
 	emit("open", map[string]any{"repository": repoInfo, "model": modelID, "sessionId": sessionID})
 	emitStatus("正在分析需求…", "Analyzing the work item…")
+	var progressed atomic.Bool
 	emitModelThought := func(event string, payload any) {
+		progressed.Store(true)
 		if lang == locale.English {
 			if thought, ok := payload.(map[string]string); ok && thought["kind"] == "thinking" && locale.ContainsHan(thought["text"]) {
 				return
@@ -790,7 +788,7 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 			repoInfo["sessionId"] = sessionID
 			h.rememberClarifySession(issue.ID, sessionID, responsible.ID, modelID)
 		}
-		if err != nil && resume && !errors.Is(err, errAssistantCredentialRejected) && modelCtx.Err() == nil {
+		if errors.Is(err, errAssistantSessionMissing) && resume && jsonRetries == 0 && turnRaw == "" && !progressed.Load() && !toolSession.nonTerminalCalled.Load() && modelCtx.Err() == nil {
 			// Never reuse the missing/incompatible session ID when starting over.
 			sessionID = newAssistantSessionID()
 			fallbackPrompt := sessionContext
@@ -807,6 +805,9 @@ func (h *streamHandlers) executeClarify(ctx context.Context, issue domain.Issue,
 		}
 		if parsed, raw, ok := takeNativeClarification(toolSession, turnRaw); ok {
 			return parsed, raw, repoInfo, nil
+		}
+		if err != nil {
+			return nil, "", repoInfo, err
 		}
 		if cand, candRaw, ok := recoverNativeClarification(turnRaw); ok && recoveredParsed == nil {
 			recoveredParsed, recoveredRaw = cand, candRaw

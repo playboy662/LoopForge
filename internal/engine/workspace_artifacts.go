@@ -42,7 +42,7 @@ func archivedWorkspaceArtifacts(run domain.Run, executingNode string) map[string
 		if a.Name == "repository-patch" || excluded[a.NodeID] || syntheticResults[a.NodeID] && a.Name == "result" && a.Path == "result.md" {
 			continue
 		}
-		if executingNode != "" && run.WorkflowSnapshot.CollaborationMode != "group" {
+		if executingNode != "" && a.NodeID != deliveryInputNode && run.WorkflowSnapshot.CollaborationMode != "group" {
 			if n := run.Nodes[a.NodeID]; n == nil || n.Status != "succeeded" {
 				continue
 			}
@@ -96,16 +96,16 @@ func archivedWorkspaceFiles(run domain.Run, executingNode string) []domain.Works
 }
 
 func (e *Engine) restoreLocalArchivedOutputs(ctx context.Context, workspace string, run domain.Run, nodeID string) error {
-	if e.hasSavedWorkspace(run) {
-		return nil
-	}
-	artifacts := archivedWorkspaceArtifacts(run, nodeID)
+	artifacts := e.executionArchives(run, nodeID)
 	for _, path := range archivedWorkspacePaths(artifacts) {
 		artifact := artifacts[path]
 		_, err := runtime.RestoreMissingWorkspaceArtifact(workspace, path, artifact.SHA256, func() (io.ReadCloser, error) {
 			_, body, err := e.repo.OpenArtifactContent(ctx, run.ID, artifact.ID)
 			return body, err
 		})
+		if err == nil && managedDelivery(run.WorkflowSnapshot) && reviewInputPath(path) {
+			err = runtime.VerifyWorkspaceArtifact(workspace, path, artifact.SHA256)
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
@@ -169,15 +169,31 @@ func (e *Engine) hasSavedWorkspace(run domain.Run) bool {
 	return ok && meta.SavedAt != nil
 }
 
-func (e *Engine) runnerArchivedInputs(run domain.Run, nodeID string) []domain.RunnerInputFile {
-	if e.hasSavedWorkspace(run) {
+// A checkpoint can predate the review. Restore only confirmed and inherited inputs on
+// saved workspaces, never drafts or mutable outputs of unrelated stages.
+func (e *Engine) executionArchives(run domain.Run, nodeID string) map[string]domain.Artifact {
+	saved := e.hasSavedWorkspace(run)
+	if saved && !managedDelivery(run.WorkflowSnapshot) {
 		return nil
 	}
-	artifacts := archivedWorkspaceArtifacts(run, nodeID)
+	files := archivedWorkspaceArtifacts(run, nodeID)
+	if saved {
+		for path := range files {
+			if !reviewInputPath(path) || (files[path].NodeID != deliveryInputNode && !strings.HasPrefix(path, "delivery/confirmed/")) {
+				delete(files, path)
+			}
+		}
+	}
+	return files
+}
+
+func (e *Engine) runnerArchivedInputs(run domain.Run, nodeID string) []domain.RunnerInputFile {
+	artifacts := e.executionArchives(run, nodeID)
 	files := make([]domain.RunnerInputFile, 0, len(artifacts))
 	for _, path := range archivedWorkspacePaths(artifacts) {
 		file := runnerInputFile(artifacts[path], path, true)
 		file.Restore = true
+		file.VerifyExisting = managedDelivery(run.WorkflowSnapshot) && reviewInputPath(path)
 		files = append(files, file)
 	}
 	return files

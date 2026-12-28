@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"agentflow/internal/domain"
@@ -61,21 +63,38 @@ func (c *Client) taskArtifactRequest(ctx context.Context, method, taskID, action
 	}
 	defer response.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-	return nil, runnerResponseError(method, requestPath, response.StatusCode, payload)
+	return nil, runnerResponseError(method, requestPath, response.StatusCode, payload, response.Header)
 }
 
 // Retrying the transfer leaves the already executed workload untouched.
 func retryTaskTransfer(ctx context.Context, transfer func() error) error {
 	for attempt := 0; ; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		err := transfer()
 		if err == nil || attempt == 2 || ctx.Err() != nil || errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrTaskLeaseLost) {
 			return err
 		}
 		var response *runnerHTTPError
-		if errors.As(err, &response) && response.status < 500 && response.status != http.StatusTooManyRequests && response.status != http.StatusRequestTimeout {
+		if errors.As(err, &response) && !response.retryWithoutDiagnostics && response.status < 500 && response.status != http.StatusTooManyRequests && response.status != http.StatusRequestTimeout {
 			return err
 		}
-		timer := time.NewTimer(time.Duration(attempt+1) * 200 * time.Millisecond)
+		delay := time.Duration(attempt+1) * 200 * time.Millisecond
+		if response != nil && response.retryAfter != "" {
+			value := strings.TrimSpace(response.retryAfter)
+			if seconds, parseErr := strconv.ParseUint(value, 10, 32); parseErr == nil {
+				delay = max(delay, time.Duration(seconds)*time.Second)
+			} else if date, parseErr := http.ParseTime(value); parseErr == nil {
+				delay = max(delay, time.Until(date))
+			} else {
+				return err
+			}
+			if deadline, ok := ctx.Deadline(); delay > 30*time.Second || ok && delay >= time.Until(deadline) {
+				return err
+			}
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

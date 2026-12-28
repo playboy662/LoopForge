@@ -115,15 +115,17 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 			c.JSON(400, map[string]string{"error": err.Error()})
 			return
 		}
+		// Only choose a default on creation. Before the explicit catalog
+		// upgrade, older installations still have their original template.
+		if isNew && strings.TrimSpace(v.WorkflowID) == "" {
+			v.WorkflowID = repo.GenericBackendDeliveryWorkflowID
+			if _, installed := h.repo.GenericWorkflowByID(repo.GenericFullDeliveryWorkflowID); installed {
+				v.WorkflowID = repo.GenericFullDeliveryWorkflowID
+			}
+		}
 		if err := h.validateProjectEnabledWorkflows(v, existing, exists); err != nil {
 			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
-		}
-		// A brand-new project starts with the built-in LoopForge backend
-		// delivery LOOP when none was picked, so synced and newly created
-		// requirements run out of the box (see repo.bindDefaultWorkflow).
-		if isNew && strings.TrimSpace(v.WorkflowID) == "" {
-			v.WorkflowID = repo.GenericBackendDeliveryWorkflowID
 		}
 		if v.OwnerID > 0 {
 			if _, ok := h.repo.User(v.OwnerID); !ok {
@@ -191,6 +193,12 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 		writeProject := h.repo.PutProject
 		if isNew {
 			writeProject = h.repo.CreateProject
+		}
+		before, after := projectWorkflowIDSet(existing), projectWorkflowIDSet(v)
+		addedFull := after[repo.GenericFullDeliveryWorkflowID] && !before[repo.GenericFullDeliveryWorkflowID]
+		addedTesting := after[repo.DeliveryTestingTemplateID] && !before[repo.DeliveryTestingTemplateID]
+		if addedFull || addedTesting {
+			writeProject = func(project domain.Project) error { return h.repo.BindDeliveryProject(project, isNew, addedFull) }
 		}
 		if err := writeProject(v); err != nil {
 			respond(c, err)

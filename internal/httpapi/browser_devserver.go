@@ -176,7 +176,7 @@ func (h *browserHandlers) devServerRun(c *gin.Context, runID string) (domain.Run
 		devServerFail(c, http.StatusUnauthorized, "请先登录平台", false)
 		return domain.Run{}, false
 	}
-	if !h.canControl(r, run, user.ID) {
+	if !h.canReadRun(r, run) || !h.canControl(r, run, user.ID) {
 		devServerFail(c, http.StatusForbidden, "无权访问该任务的开发服务器", false)
 		return domain.Run{}, false
 	}

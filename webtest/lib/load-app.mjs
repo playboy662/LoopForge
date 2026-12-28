@@ -73,6 +73,7 @@ function defaultPayload(pathname, method) {
   if (/\/users\/[^/]+\/git-http-credentials$/.test(pathname)) return [];
   if (/\/workflows\/metrics$/.test(pathname)) return sampleBootstrap().workflowMetrics;
   if (pathname === '/api/workflow-metrics') return sampleBootstrap().workflowMetrics;
+  if (pathname === '/api/notification-bot-options') return [];
   if (pathname === '/api/notification-bots') return sampleBootstrap().bots;
   if (pathname === '/api/notification-deliveries') return [];
   if (pathname === '/api/business-domains') return {

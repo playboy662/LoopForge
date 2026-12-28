@@ -69,13 +69,43 @@ func handleDevServerHTTP(ctx context.Context, runID string, req *domain.BrowserH
 	return state, err
 }
 
+// BindTestedPreview exposes only the retained service port through the existing
+// authenticated run preview. No host port is published.
+var testedPreviews sync.Map
+
+type testedPreview struct {
+	container string
+	port      int
+}
+
+func BindTestedPreview(run, container string, port int) func() {
+	entry := &testedPreview{container, port}
+	testedPreviews.Store(run, entry)
+	return func() { testedPreviews.CompareAndDelete(run, entry) }
+}
+
 // OpenDevServerHTTP returns the response before reading its body. The caller
 // closes the body and enforces DevServerBodyLimit while reading it.
 func OpenDevServerHTTP(ctx context.Context, runID string, req *domain.BrowserHTTPRequest) (domain.BrowserState, io.ReadCloser, error) {
 	if req == nil || req.Port <= 0 || req.Port > 65535 || !strings.HasPrefix(req.Path, "/") || strings.ContainsAny(req.Path, "\r\n") {
 		return domain.BrowserState{}, nil, errors.New("无效的开发服务器请求")
 	}
-	client, endpoint, ok := devServerClientFor(ctx, runID)
+	var client *http.Client
+	var endpoint browserEndpoint
+	var ok bool
+	if raw, found := testedPreviews.Load(runID); found {
+		entry := raw.(*testedPreview)
+		if entry.port != req.Port {
+			return domain.BrowserState{}, nil, errors.New("验收端口不匹配")
+		}
+		endpoint = browserEndpoint{Kind: "docker", Container: entry.container}
+		client = &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialDockerPort(ctx, entry.container, entry.port)
+		}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		ok = true
+	} else {
+		client, endpoint, ok = devServerClientFor(ctx, runID)
+	}
 	if !ok {
 		return domain.BrowserState{Available: false, Reason: "Agent 浏览器尚未启动：开发服务器预览需要它所在的沙箱网络"}, nil, nil
 	}

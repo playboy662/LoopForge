@@ -122,7 +122,10 @@ func (e *Engine) ResumeInterruptedRuns() []string {
 	// must not stop interrupted-run recovery below.
 	e.promoteQueuedRuns()
 	// This scan repeats every few seconds; artifact bodies are not needed here.
-	for _, listed := range e.repo.Runs() {
+	for _, listed := range e.repo.ExecutionRuns() {
+		if !e.repo.AllowsExecution(listed) {
+			continue
+		}
 		if listed.IsWorkspace() || listed.HistoricalGroup() {
 			continue
 		}

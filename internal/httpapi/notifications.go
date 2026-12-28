@@ -22,6 +22,39 @@ type notificationHandlers struct {
 	service *notification.Service
 }
 
+func (h *notificationHandlers) adminOnly(c *gin.Context) {
+	if !authRequired() || h.isPlatformAdmin(c.Request) {
+		return
+	}
+	if _, ok := h.requestUser(c.Request, true); !ok {
+		c.AbortWithStatusJSON(401, gin.H{"error": "请先登录"})
+		return
+	}
+	c.AbortWithStatusJSON(403, gin.H{"error": "只有平台管理员可以管理通道"})
+}
+
+// Business editors need selectable destinations, never connection settings.
+func (h *notificationHandlers) options(c *gin.Context) {
+	projectID := strings.TrimSpace(c.Query("projectId"))
+	if !h.access(c, projectID, false) {
+		return
+	}
+	bots, err := h.repo.NotificationBots(projectID)
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	options := make([]gin.H, 0, len(bots))
+	for _, b := range bots {
+		option := gin.H{"id": b.ID, "name": b.Name, "channel": b.ChannelKind(), "enabled": b.Enabled}
+		if b.Target != nil {
+			option["target"] = gin.H{"name": b.Target.Name, "type": b.Target.Type}
+		}
+		options = append(options, option)
+	}
+	c.JSON(200, options)
+}
+
 func (h *notificationHandlers) access(c *gin.Context, projectID string, write bool) bool {
 	project, ok := h.repo.Project(projectID)
 	if !ok {
@@ -133,6 +166,7 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		BotID              string  `json:"botId"`
 		Secret             string  `json:"secret"`
 		Enabled            bool    `json:"enabled"`
+		ApprovalNotices    *bool   `json:"approvalNotices"`
 		Model              *string `json:"model"`
 		InteractionEnabled *bool   `json:"interactionEnabled"`
 		TargetID           *string `json:"targetId"`
@@ -206,6 +240,9 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 			bot.Health = "unchecked"
 			bot.LastCheckedAt = nil
 		}
+	}
+	if req.ApprovalNotices != nil {
+		bot.ApprovalNotices = *req.ApprovalNotices
 	}
 	if !botChannelOpen(channel) {
 		c.JSON(409, gin.H{"error": "该渠道尚未开放", "code": "channel_not_ready"})

@@ -141,7 +141,7 @@ func existingDevelopmentBranch(repository domain.RepositoryContext) bool {
 }
 
 func shouldShallowClone(repository domain.RepositoryContext) bool {
-	return !repository.ReadOnly && !repository.RequireExistingWorkBranch && existingDevelopmentBranch(repository)
+	return repository.RepositoryID != "" || repository.CloneURL != ""
 }
 
 func prepareRepository(ctx context.Context, workspace string, repository domain.RepositoryContext) error {
@@ -235,7 +235,11 @@ func prepareRepository(ctx context.Context, workspace string, repository domain.
 	if err := reset(workspace); err != nil {
 		return err
 	}
-	if err := clone(baseBranch, true); err != nil {
+	if gitwork.PinnedCommit(baseBranch) {
+		if err := gitwork.CheckoutPinnedCommit(ctx, workspace, remote, baseBranch, cloneWatch(repository)); err != nil {
+			return err
+		}
+	} else if err := clone(baseBranch, true); err != nil {
 		// The retries below recover from a bad --reference cache or an empty
 		// remote. A clone that stalled, timed out or outlived the caller would
 		// only repeat the same wait on the same network.
@@ -291,7 +295,7 @@ func prepareRepository(ctx context.Context, workspace string, repository domain.
 			return fmt.Errorf("set origin url: %w", err)
 		}
 	}
-	if err := gitwork.TrackRemoteBranches(ctx, workspace); err != nil {
+	if err := gitwork.TrackRemoteBranch(ctx, workspace, repository.WorkBranch); err != nil {
 		return err
 	}
 	// Clone and the authorized object cache already fetched this branch. The
@@ -463,10 +467,13 @@ func resumeRepository(ctx context.Context, workspace string, repository domain.R
 		}
 	}
 	if _, err := gitC(ctx, workspace, "remote", "get-url", "origin"); err == nil {
-		if _, err := gitC(ctx, workspace, "fetch", "--prune", "origin", baseBranch); err != nil {
-			if _, fallbackErr := gitC(ctx, workspace, "fetch", "--prune", "origin"); fallbackErr != nil && gitwork.UsesSSH(ctx) {
-				return fmt.Errorf("git fetch: %w", fallbackErr)
+		if gitwork.PinnedCommit(baseBranch) {
+			head, _ := gitRevParse(ctx, workspace, "HEAD")
+			if got, ok := gitRevParse(ctx, workspace, "refs/remotes/origin/"+baseBranch); !ok || !strings.EqualFold(got, baseBranch) || (repository.WorkBranch == "" && !strings.EqualFold(head, baseBranch)) {
+				return fmt.Errorf("已有工作区与指定提交 %s 不符，请使用独立工作区", baseBranch)
 			}
+		} else if err := gitwork.FetchBranch(ctx, workspace, baseBranch); err != nil {
+			return fmt.Errorf("git fetch %s: %w", baseBranch, err)
 		}
 		if repository.WorkBranch != "" {
 			shallow, err := gitwork.IsShallowRepository(ctx, workspace)
@@ -474,7 +481,7 @@ func resumeRepository(ctx context.Context, workspace string, repository domain.R
 				return err
 			}
 			if shallow {
-				if err := gitwork.TrackRemoteBranches(ctx, workspace); err != nil {
+				if err := gitwork.TrackRemoteBranch(ctx, workspace, repository.WorkBranch); err != nil {
 					return err
 				}
 			}
@@ -522,11 +529,6 @@ func checkoutContinuedWorkBranch(ctx context.Context, workspace, branch string) 
 	if strings.TrimSpace(current) != branch {
 		args := []string{"checkout", branch}
 		if _, ok := gitRevParse(ctx, workspace, "refs/heads/"+branch); !ok {
-			// The main-branch clone has a narrow fetch refspec. Register this
-			// existing head so Git recognizes it when setting up tracking.
-			if _, err := gitC(ctx, workspace, "config", "--add", "remote.origin.fetch", "+refs/heads/"+branch+":"+remoteRef); err != nil {
-				return fmt.Errorf("configure existing work branch tracking: %w", err)
-			}
 			args = []string{"checkout", "-b", branch, "--track", remoteRef}
 		}
 		if _, err := gitC(ctx, workspace, args...); err != nil {
@@ -561,11 +563,11 @@ func checkoutNewWorkBranch(ctx context.Context, workspace, workBranch string) er
 
 func fetchRepositoryWorkBranch(ctx context.Context, workspace string, repository domain.RepositoryContext, shallowClone bool) error {
 	branch := strings.TrimSpace(repository.WorkBranch)
-	if repository.CreateNewWorkBranch || branch == "" {
+	if repository.CreateNewWorkBranch || branch == "" || branch == repositoryBaseBranch(repository) {
 		return nil
 	}
 	if repository.RequireExistingWorkBranch {
-		if err := gitwork.FetchBranchHistory(ctx, workspace, branch); err != nil {
+		if err := gitwork.FetchBranch(ctx, workspace, branch); err != nil {
 			return fmt.Errorf("继续开发的分支 %q 不存在或无法读取，请确认已有分支名称和权限：%w", branch, err)
 		}
 	} else if shallowClone {
@@ -634,6 +636,9 @@ func checkoutWorkBranch(ctx context.Context, workspace, workBranch, baseBranch s
 		}
 		if originOK && localSHA != originSHA {
 			if isWorkBranchNamesakeOfBase(ctx, workspace, localSHA, baseBranch) {
+				if status, err := gitC(ctx, workspace, "status", "--porcelain"); err != nil || status != "" {
+					return fmt.Errorf("工作分支 %s 有未保存改动或状态未知，已停止切换", workBranch)
+				}
 				if _, err := gitC(ctx, workspace, "checkout", "--force", "-B", workBranch, originRef); err != nil {
 					return fmt.Errorf("reset namesake work branch %s to origin: %w", workBranch, err)
 				}

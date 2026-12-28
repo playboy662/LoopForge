@@ -59,3 +59,56 @@ func TestMySQLRunnerTaskClaimWithLargePayload(t *testing.T) {
 		t.Fatalf("claimed %s status=%s attempt=%d prompt=%d, want the oldest task leased with its payload", task.ID, task.Status, task.Attempt, len(task.Prompt))
 	}
 }
+
+// A JSON filter can make MySQL filesort copy payload even when the result
+// contains only id and attempt. Exercise the actual scoped claim transaction.
+func TestMySQLScopedClaimLargePayload(t *testing.T) {
+	dsn := os.Getenv("AGENTFLOW_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("AGENTFLOW_TEST_MYSQL_DSN is not set")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := Open(dsn)
+	must(err)
+	defer db.Close()
+	tx := db.DB.Begin()
+	must(tx.Error)
+	defer tx.Rollback()
+	store := newStore(tx)
+	prefix := fmt.Sprintf("claim-scoped-%d", time.Now().UnixNano())
+	must(store.PutUser(domain.User{LoginName: prefix}))
+	user, ok := store.UserByLoginName(prefix)
+	if !ok {
+		t.Fatal("missing claim owner")
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	until := now.Add(time.Hour)
+	runner := domain.Runner{ID: prefix, Name: prefix, OwnerUserID: user.ID, Status: domain.RunnerStatusOnline,
+		RunnerVersion: domain.RunnerVersionDefaultSelection, SessionTokenHash: prefix, SessionExpiresAt: &until,
+		Runtimes: []domain.RunnerRuntime{{Provider: "codex", Status: "online", AuthMode: domain.RuntimeAuthPersonal}}}
+	must(store.PutProject(domain.Project{ID: prefix, Name: prefix, OwnerID: user.ID}))
+	must(store.PutRunner(runner))
+	must(store.SetRunnerSharedProjects(prefix, user.ID, []string{prefix}))
+	store.RunnersRepo.scope = &executionScope{Project: prefix, Runner: prefix, Owner: user.ID}
+	ec := domain.TelemetryContext{ProjectID: prefix, ExecutionRunnerID: prefix, ResponsibleUserID: user.ID, ExecutionMode: "runner", RunnerWorkspaceLayout: domain.RunnerWorkspaceLayoutShared, IssueID: prefix}
+	must(store.PutRun(domain.Run{ID: prefix, WorkflowID: prefix, ExecutionContext: ec, Status: "running", OwnerInstanceID: prefix, Generation: 1, LeaseUntil: until}))
+	sizes := []int{2 << 20, 32}
+	for i, n := range sizes {
+		task := domain.RunnerTask{ID: fmt.Sprintf("%s-%d", prefix, i), Provider: "codex", RunnerID: prefix, RunID: prefix, NodeID: "work",
+			Workspace: "runs/" + prefix + "/workspace", Sandbox: &domain.RunnerSandboxSpec{Profile: domain.SandboxProfile{Driver: domain.SandboxDriverDocker}},
+			Prompt: strings.Repeat("x", n), CreatedAt: now.Add(time.Duration(i) * time.Second)}
+		must(store.QueueRunnerTaskAtLease(task, prefix, 1))
+	}
+	for i, n := range sizes {
+		got, ok, err := store.ClaimRunnerTask(prefix, []string{"codex", "terminal"}, now, time.Minute)
+		must(err)
+		if !ok || got.ID != fmt.Sprintf("%s-%d", prefix, i) || got.Attempt != 1 || got.LeaseOwner != prefix || got.Prompt != strings.Repeat("x", n) {
+			t.Fatalf("unexpected claim %q attempt %d size %d", got.ID, got.Attempt, len(got.Prompt))
+		}
+	}
+}

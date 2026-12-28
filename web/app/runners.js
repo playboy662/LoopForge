@@ -9,8 +9,13 @@ function syncRunModalKnowledgeSummary(){
   if(reset)reset.hidden=override===null||override===undefined;
 }
 function openRunModal(workflowId,{dependenciesOnly=false,projectId=state.projectFilter||currentProject()?.id||'',repositoryId}={}){
-  const select=$('#runWorkflowChoice'),workflows=runnableWorkflowOptions();
+  const select=$('#runWorkflowChoice'),available=runnableWorkflowOptions();
   const chosen=(state.data?.workflows||[]).find(w=>w.id===workflowId)||state.workflow?.id===workflowId&&state.workflow;
+  if(!dependenciesOnly&&requiresDeliveryIssue(chosen)){
+    if(projectId!==state.projectFilter||!available.some(w=>w.id===workflowId)||!issueProjectWritable(projectId))return toast(lfT('请在可写项目中选择可用的 LOOP','Choose an available LOOP in a writable project.'));
+    return openRequirementWizard({workflowId});
+  }
+  const workflows=dependenciesOnly?available:available.filter(w=>!requiresDeliveryIssue(w));
   let disabledChosenOption='';
   if(chosen&&!workflows.some(w=>w.id===chosen.id)){
     if(dependenciesOnly||(!chosen.revision&&!chosen.disabled))workflows.unshift(chosen);
@@ -116,13 +121,16 @@ function runnerConcurrencyLabel(runner){
   const limit=Number(runner?.runLimit)||0;
   return limit>0?lfT(`最多同时运行 ${limit} 条`,`Up to ${limit} concurrent ${limit===1?'run':'runs'}`):lfT('不限同时运行数','No concurrency limit');
 }
+function runnerSlotReleaseHint(){
+  return lfT('顶层 LOOP 成功、失败或取消后，待执行任务结束即释放名额，重试时重新申请。暂停或待确认的 LOOP 默认空闲 1 小时后可归档，成功回收工作区才释放名额。继续或重试时自动恢复工作区。','After a top-level LOOP succeeds, fails or is cancelled, its slot is released once active tasks finish. Retries request a new slot. Paused LOOPs and those awaiting confirmation are eligible for archiving after one idle hour by default. Reclaiming the workspace releases the slot. Resuming or retrying restores the workspace automatically.');
+}
 function runnerRunLimitHTML(runner,platform=false){
   if(platform?!runner.canEditLimit:!(Number(runner?.ownerUserId)>0))return '';
   const limit=Number(runner?.runLimit)||0;
   const scope=platform
     ?lfT('默认 10 条，平台所有项目共用此名额。按顶层 LOOP 计数。','Defaults to 10, shared by every project on the platform. Counts top-level LOOPs. ')
     :lfT('新绑定机器默认 10 条。按顶层 LOOP 计数，共享项目共用机器名额。Runner 0.13.7 及以上版本的本机任务并发数也遵循此上限。','Defaults to 10 top-level LOOPs across all shared projects. Runner 0.13.7 and later use the same limit for concurrent local tasks. ');
-  const tip=scope+lfT('超出名额后排队。失败、暂停、待确认的 LOOP 默认空闲 1 小时后自动归档并回收工作区，释放名额。继续或重试时自动恢复工作区。输入 0 或留空表示不限。','Runs over the limit queue. Failed, paused and awaiting-confirmation LOOPs default to a 1-hour idle limit before archiving and freeing their slots. Continuing or retrying restores the workspace. Enter 0 or leave blank for no limit.');
+  const tip=scope+lfT('超出名额后排队。','Runs over the limit queue. ')+runnerSlotReleaseHint()+lfT('输入 0 或留空表示不限。',' Enter 0 or leave blank for no limit.');
   const id=platform?'runLimit-platform-runner':`runLimit-${escapeHTML(runner.id)}`;
   const control=platform?'data-platform-run-limit':`data-runner-run-limit="${escapeHTML(runner.id)}"`;
   return `<div class="runner-run-limit"><label for="${id}">${lfT('最多同时运行','Max concurrent')}<input id="${id}" type="number" inputmode="numeric" min="0" step="1" placeholder="${lfT('不限','Unlimited')}" value="${limit>0?limit:''}" ${control} data-i18n-data aria-label="${escapeHTML(platform?platformRunnerLabel():runner.name||runner.id)} ${lfT('最多同时运行条数','max concurrent runs')}">${lfT('条','runs')}</label><span class="runner-tip" tabindex="0" role="note" aria-label="${tip}" data-tip="${tip}">?</span></div>`;

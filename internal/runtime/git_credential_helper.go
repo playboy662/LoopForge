@@ -98,6 +98,19 @@ func gitCredentialMain(args []string, in io.Reader, out, errOut io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	reply, err := requestGitCredential(ctx, protocol, attrs["host"], "git")
+	if os.Getenv(loopGitPreflightEnv) == "1" {
+		switch {
+		case err != nil:
+			fmt.Fprintln(errOut, "Git 访问令牌读取失败，请重试，已保留工作区改动")
+			return 0
+		case reply.Password == "":
+			fmt.Fprintln(errOut, "未配置匹配此协议、主机和端口的 Git 访问令牌，请检查个人设置，已保留工作区改动")
+			return 0
+		case reply.PasswordExpiryUTC > 0 && reply.PasswordExpiryUTC <= time.Now().Unix():
+			fmt.Fprintln(errOut, "Git 访问令牌已失效，请更新个人设置后重试，已保留工作区改动")
+			return 0
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(errOut, "agentflow: "+err.Error())
 		return 0
@@ -169,6 +182,49 @@ func requestGitCredential(ctx context.Context, protocol, host, caller string) (g
 	return envelope.Result, nil
 }
 
+const loopGitPreflightEnv = "AGENTFLOW_LOOP_GIT_PREFLIGHT"
+
+// HTTP Git host trust does not authorize a GitLab API call. In particular,
+// an HTTP origin is never a reason to try glab's public default host.
+func gitLabMRHost(args []string, getenv func(string) string, origin func() string) (string, error) {
+	host := ""
+	merge := func(value string) error {
+		if value == "" || host != "" && host != value {
+			return errors.New("GitLab MR 目标不明确，请检查仓库地址及 HTTPS API 主机设置，已保留工作区改动")
+		}
+		host = value
+		return nil
+	}
+	for _, raw := range []string{getenv("GITLAB_HOST"), getenv("GL_HOST"), cliFlagValue(args, "--hostname", "")} {
+		if raw != "" {
+			if err := merge(cliHostScope(raw)); err != nil {
+				return "", err
+			}
+		}
+	}
+	target := cliFlagValue(args, "--repo", "-R")
+	if strings.Contains(target, "://") || strings.Count(target, "/") >= 2 {
+		if strings.HasPrefix(strings.ToLower(target), "http://") {
+			return "", errors.New("HTTP 仓库令牌仅供 Git 使用，请明确指定已授权的 GitLab HTTPS API 主机创建 MR")
+		}
+		if h := cliRepoHost(target); h != "" || strings.Contains(target, "://") {
+			if err := merge(h); err != nil {
+				return "", err
+			}
+		}
+	}
+	if host == "" {
+		raw := origin()
+		if strings.HasPrefix(strings.ToLower(raw), "http://") {
+			return "", errors.New("HTTP 仓库令牌仅供 Git 使用，请明确指定已授权的 GitLab HTTPS API 主机创建 MR")
+		}
+		if err := merge(remoteHost(raw)); err != nil {
+			return "", err
+		}
+	}
+	return host, nil
+}
+
 // cliShimMain runs the real gh or glab with the target host's token in that
 // one process's environment, so the token is never written to a config file
 // and background processes do not inherit it.
@@ -185,10 +241,48 @@ func cliShimMain(args []string) int {
 		return 127
 	}
 	env := os.Environ()
-	if host := cliShimHost(name, rest, os.Getenv, originRemote); host != "" {
+	strictMR := false
+	if name == "glab" && os.Getenv(loopGitPreflightEnv) == "1" {
+		for i := 0; i+1 < len(rest); i++ {
+			if rest[i] == "--" {
+				break
+			}
+			if rest[i] == "mr" && rest[i+1] == "create" {
+				strictMR = true
+				break
+			}
+		}
+	}
+	var host string
+	if strictMR {
+		host, err = gitLabMRHost(rest, os.Getenv, originRemote)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	} else {
+		host = cliShimHost(name, rest, os.Getenv, originRemote)
+	}
+	if host != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		reply, err := requestGitCredential(ctx, "https", host, name)
 		cancel()
+		if strictMR {
+			switch {
+			case os.Getenv(SessionGatewayEnv) == "":
+				fmt.Fprintln(os.Stderr, "未配置 GitLab MR 访问令牌，请检查个人设置，已保留工作区改动")
+				return 1
+			case err != nil:
+				fmt.Fprintln(os.Stderr, "GitLab MR 令牌读取失败，请稍后重试，已保留工作区改动")
+				return 1
+			case reply.Password == "":
+				fmt.Fprintf(os.Stderr, "%s 未配置 GitLab MR 访问令牌，请在个人设置中配置 HTTPS API 令牌，已保留工作区改动\n", host)
+				return 1
+			case reply.PasswordExpiryUTC > 0 && reply.PasswordExpiryUTC <= time.Now().Unix():
+				fmt.Fprintln(os.Stderr, "GitLab MR 令牌已失效，请更新后重试，已保留工作区改动")
+				return 1
+			}
+		}
 		switch {
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "agentflow: no platform token for %s: %v\n", host, err)

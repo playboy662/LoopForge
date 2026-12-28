@@ -261,8 +261,8 @@ func TestNodeOutcomeDecisionAndTransitionBranches(t *testing.T) {
 	if shouldRetryFailedAttempt(domain.WorkflowNode{MaxAttempts: 3}, 1, errors.New("verification failed")) {
 		t.Fatal("verification failure retried")
 	}
-	if !shouldRetryFailedAttempt(domain.WorkflowNode{MaxAttempts: 3}, 1, errors.New("ordinary")) {
-		t.Fatal("ordinary failure not retried")
+	if shouldRetryFailedAttempt(domain.WorkflowNode{MaxAttempts: 3}, 1, errors.New("ordinary")) {
+		t.Fatal("unknown failure was retried")
 	}
 	nodeRun.GateResult = &domain.GateResult{Decision: " ReWork "}
 	if !gateReworkReject(true, nodeRun) || gateReworkReject(false, nodeRun) || gateReworkReject(true, nil) {

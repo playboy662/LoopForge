@@ -270,7 +270,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 			c.JSON(200, struct {
 				domain.AssistantGeneration
 				SessionUpdatedAt time.Time `json:"sessionUpdatedAt"`
-			}{status, updatedAt})
+			}{h.generationForViewer(c, status), updatedAt})
 			return
 		}
 	}
@@ -293,7 +293,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 		return
 	}
 	if c.Query("stream") == "1" {
-		serveAssistantGenerationStream(c, g, func() (domain.AssistantGeneration, bool) {
+		h.serveAssistantGenerationStream(c, g, func() (domain.AssistantGeneration, bool) {
 			return h.currentGeneration(ownerID, g.SessionID)
 		})
 		return
@@ -313,7 +313,7 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	if lang := locale.Request(c.Request); lang == locale.English {
 		g = assistantGenerationInEnglish(g)
 	}
-	c.JSON(200, g)
+	c.JSON(200, h.generationForViewer(c, g))
 }
 
 type generationHTTPWriter struct {

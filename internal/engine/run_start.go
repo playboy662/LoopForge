@@ -9,6 +9,7 @@ import (
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
+	"agentflow/internal/repo"
 )
 
 // assignWorkBranches gives every repository without a branch the first
@@ -73,10 +74,40 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if wf.Status == "archived" {
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
 	}
+	var handoff []domain.Artifact
+	if admittedChild && executionContext.ParentRunID != "" && managedDelivery(wf) {
+		parent, ok := e.repo.RunState(executionContext.ParentRunID)
+		if !ok || parent.ExecutionContext.ProjectID != executionContext.ProjectID || parent.ExecutionContext.IssueID != executionContext.IssueID {
+			return domain.Run{}, fmt.Errorf("无法核实上级交接来源")
+		}
+		if managedDelivery(parent.WorkflowSnapshot) {
+			upstream := ancestors(parent.WorkflowSnapshot, executionContext.ParentNodeID)
+			for _, a := range currentNodeArtifacts(parent) {
+				if !upstream[a.NodeID] || !reviewInputPath(a.Path) {
+					continue
+				}
+				if a.RepositoryDir != "" || a.SHA256 != sha256Hex([]byte(a.Content)) {
+					return domain.Run{}, fmt.Errorf("上级交接文件不完整")
+				}
+				handoff = append(handoff, a)
+			}
+		}
+	}
 	if !admittedChild && !executionContext.IsEvolutionReplay() {
+		if repo.IsDeliveryStage(workflowID) || repo.IsProjectTestingStage(wf) {
+			repositories = append([]domain.RepositoryContext(nil), repositories...)
+			var err error
+			handoff, err = e.deliveryInputs(&wf, repositories, executionContext)
+			if err != nil {
+				return domain.Run{}, err
+			}
+		}
 		lang := locale.FromContext(ctx)
 		if executionContext.Language != "" {
 			lang = locale.Language(executionContext.Language)
+		}
+		if err := e.resolveDelivery(&wf, repositories, executionContext); err != nil {
+			return domain.Run{}, err
 		}
 		if err := ValidateWorkflowEnabledForProject(e.repo, wf, executionContext.ProjectID, lang); err != nil {
 			return domain.Run{}, err
@@ -105,6 +136,13 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 		if !allowed {
 			return domain.Run{}, fmt.Errorf("LOOP 不在共享任务的引用范围内")
 		}
+	}
+	if len(handoff) > 0 {
+		return e.startWorkflowDefinitionSeeded(ctx, wf, input, repositories, executionContext, false, func(r *domain.Run) {
+			for _, a := range handoff {
+				r.Artifacts = append(r.Artifacts, newArtifact(r.ID, deliveryInputNode, 0, a.Name, a.Path, a.MediaType, []byte(a.Content)))
+			}
+		})
 	}
 	return e.startWorkflowDefinition(ctx, wf, input, repositories, executionContext, false)
 }
@@ -215,6 +253,11 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	}
 	if !workspace {
 		if err := e.applyWorkflowRunnerBinding(wf, &executionContext); err != nil {
+			return domain.Run{}, err
+		}
+	}
+	if !workspace {
+		if err := e.preflightGitDelivery(ctx, wf, executionContext, repositories); err != nil {
 			return domain.Run{}, err
 		}
 	}
@@ -362,6 +405,9 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	// Control plane persists an unowned running row. The worker claims it
 	// through ResumeInterruptedRuns. Combined instances still insert already
 	// leased so another process cannot start a second execute() on the same run.
+	if !e.repo.AllowsExecution(r) {
+		return domain.Run{}, repo.ErrRunnerProjectDenied
+	}
 	if autoAssign {
 		err = e.submitAutoAssignRun(r, candidates)
 	} else {

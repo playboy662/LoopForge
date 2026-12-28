@@ -271,6 +271,7 @@ func (h *agentToolGateway) callTool(ctx context.Context, session *AgentToolSessi
 	if name == submitClarificationTool || name == submitAssistantReplyTool || name == submitNotificationReportTool {
 		return h.callTerminal(session, name, params.Arguments)
 	}
+	session.nonTerminalCalled.Store(true)
 	if session.terminalToolsOnly() {
 		return nil, errAgentToolForbidden
 	}
@@ -304,6 +305,10 @@ func (h *agentToolGateway) callTool(ctx context.Context, session *AgentToolSessi
 	tool, ok := lookupAgentTool(catalog, name)
 	if !ok {
 		kind, upstream, parsed := parseNamespacedAgentTool(name)
+		// 外部工具必须来自本轮目录，不能从名字猜测某个安装。
+		if session.useMainBotAssets() && kind != "agentflow" {
+			return nil, fmt.Errorf("%w: %s", errAgentToolUnknown, name)
+		}
 		if !parsed || !agentToolNameAllowed(session.Mode, kind, upstream) {
 			return nil, fmt.Errorf("%w: %s", errAgentToolUnknown, name)
 		}
@@ -456,6 +461,13 @@ func (h *agentToolGateway) dispatch(ctx context.Context, session *AgentToolSessi
 			if !assistantPlatformToolAllowed(session.ExecMode, tool.UpstreamName) {
 				return "", fmt.Errorf("%s 不可在当前审批模式下直接调用：请把该操作连同完整参数放入 drafts（每轮 1 个，删除类需先自查引用并携带目标 id）供用户确认后执行", tool.UpstreamName)
 			}
+			if !session.sopDesigner() && (tool.UpstreamName == "issues_dispatch" || tool.UpstreamName == "runs_start" || tool.UpstreamName == "issues_save") {
+				input := assistantToolInput(assistantMCPCall{Server: "agentflow", Tool: tool.UpstreamName, Arguments: args})
+				body, _ := input.Body.(map[string]any)
+				if deliveryWorkflow(h.assistant().deliveryTarget(tool.UpstreamName, input.Path["id"], body)) {
+					return "", fmt.Errorf("请使用 submit_assistant_reply 提交交付范围确认卡，不能直接保存或执行")
+				}
+			}
 			ctx = withAssistantExecMode(ctx, session.ExecMode)
 		} else if !agentToolNameAllowed(session.Mode, "agentflow", tool.UpstreamName) {
 			return "", errAgentToolForbidden
@@ -507,7 +519,7 @@ func (h *agentToolGateway) dispatch(ctx context.Context, session *AgentToolSessi
 			ctx = session.workspaceTurn.withLease(ctx, assistantToolInput(call).Path["id"])
 		}
 		asst := h.assistant()
-		text, err := asst.callAssistantPlatform(ctx, session.User, session.ProjectID, call)
+		text, err := asst.callAssistantPlatformForTurn(ctx, session.User, session.ProjectID, call, session.useMainBotAssets())
 		if err != nil {
 			return "", err
 		}
@@ -564,6 +576,18 @@ func (h *agentToolGateway) dispatch(ctx context.Context, session *AgentToolSessi
 	if session.Mode == AgentToolClarify {
 		stream := &streamHandlers{deps: h.deps}
 		text, err := stream.dispatchClarifyMCPCall(asst, session.User, session.ProjectID, call, nil)
+		if err != nil {
+			return "", err
+		}
+		return redactAgentToolResult(text, session.User), nil
+	}
+	if session.useMainBotAssets() {
+		// 等待审批期间也可能撤权、停用或替换安装。只用重新核验的原件。
+		server, ok := h.currentAssistantMCP(session, call.Server)
+		if !ok {
+			return "", errAgentToolForbidden
+		}
+		text, err := asst.invokeAssistantMCP(ctx, session.User, server, call)
 		if err != nil {
 			return "", err
 		}

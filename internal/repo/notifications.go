@@ -180,6 +180,13 @@ func (r *NotificationsRepo) saveNotificationBot(out *domain.NotificationBot, sec
 					return err
 				}
 			}
+			// A webhook URL identifies the group even though every webhook has
+			// the same synthetic target ID. Never carry pending alerts across a rotation.
+			if prior.IsWebhook() && secret != "" {
+				if err := tx.Model(&domain.NotificationDelivery{}).Where("bot_id = ? AND origin = ? AND status IN ?", b.ID, domain.NotificationOriginApproval, notificationPendingStatuses).Updates(map[string]any{"status": "cancelled", "last_error": "Webhook 已变更"}).Error; err != nil {
+					return err
+				}
+			}
 			if prior.Enabled && !b.Enabled {
 				if err := r.stopNotificationDeliveries(tx, b.ID, false); err != nil {
 					return err
@@ -585,7 +592,47 @@ func (r *NotificationsRepo) enqueueRunNotifications(tx *gorm.DB, run domain.Run,
 			}
 		}
 	}
-	return r.enqueueOriginNotification(tx, run, event, seq, nodeTrigger, runTrigger, reminderAt)
+	if err := r.enqueueOriginNotification(tx, run, event, seq, nodeTrigger, runTrigger, reminderAt); err != nil {
+		return err
+	}
+	if reminderAt.IsZero() || projectID == "" {
+		return nil
+	}
+	return r.enqueueApprovalNotices(tx, run, event, seq, reminderAt)
+}
+
+// Explicit workflow and origin deliveries take precedence. Reuse their keys
+// so an additional admin subscription never duplicates the same destination.
+func (r *NotificationsRepo) enqueueApprovalNotices(tx *gorm.DB, run domain.Run, event domain.RunEvent, seq int64, reminderAt time.Time) error {
+	projectID := notificationRunProject(run)
+	var rows []notificationBotRow
+	if err := tx.Where("project_id = ? AND enabled = ?", projectID, true).Order("id").Find(&rows).Error; err != nil {
+		return err
+	}
+	node := run.Nodes[event.NodeID]
+	now := time.Now().UTC()
+	for _, row := range rows {
+		bot, err := row.bot()
+		if err != nil {
+			return err
+		}
+		if !bot.ApprovalNotices || !bot.Enabled || bot.ProjectID != projectID || bot.ID != row.ID || bot.Target == nil || strings.TrimSpace(bot.Target.ID) == "" || (bot.Target.Type != "single" && bot.Target.Type != "group") {
+			continue
+		}
+		// A project-wide alert carries no approval body, question, mentions or actions.
+		item := domain.NotificationDelivery{
+			ID: hexSHA256(fmt.Sprintf("run:%s:%d:%s", run.ID, seq, bot.ID)), ProjectID: projectID, BotID: bot.ID,
+			Origin: domain.NotificationOriginApproval, SourceType: "run", SourceID: run.ID, RunID: run.ID, NodeID: event.NodeID,
+			Attempt: node.Attempt, ReworkCount: node.ReworkCount, EventType: "waiting", WaitingPolicy: "actionable",
+			TargetID: bot.Target.ID, TargetName: bot.Target.Name, TargetType: bot.Target.Type,
+			Content:       locale.Language(run.ExecutionContext.Language).Text("有新的待确认事项，请登录平台查看。", "An approval is pending. Sign in to review it.") + "\n" + domain.NotificationURLMarker,
+			ContentSource: "template", Status: "pending", CreatedAt: now, NextAttemptAt: now,
+		}
+		if err := saveNotificationDelivery(tx, item, reminderAt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func approvalReminderTime(run domain.Run, event domain.RunEvent, trigger string) time.Time {
@@ -727,7 +774,7 @@ func (r *NotificationsRepo) enqueueOriginNotification(tx *gorm.DB, run domain.Ru
 		values["error"] = lang.Text("请在平台查看运行详情", "View the run in LoopForge.")
 	}
 	key := fmt.Sprintf("origin:%s:%d:%s", run.ID, seq, bot.ID)
-	if bot.Target != nil && bot.Target.ID == target && kind != "run.succeeded" && kind != "run.failed" {
+	if bot.Target != nil && bot.Target.ID == target && bot.Target.Type == targetType && kind != "run.succeeded" && kind != "run.failed" {
 		// Same Bot and receiver as the LOOP's node reminders: share the key.
 		key = fmt.Sprintf("run:%s:%d:%s", run.ID, seq, bot.ID)
 	}

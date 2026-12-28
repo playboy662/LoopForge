@@ -65,6 +65,12 @@ func checkoutRepositoryForPreparation(ctx context.Context, workspace string, rep
 		}
 		return cloneRepository(ctx, workspace, repository)
 	}
+	if pin := strings.TrimSpace(repository.Ref); gitwork.PinnedCommit(pin) {
+		got, ok := gitwork.RevParse(ctx, workspace, "refs/remotes/origin/"+pin)
+		if !ok || !strings.EqualFold(got, pin) || (repository.WorkBranch == "" && !strings.EqualFold(head, pin)) {
+			return fmt.Errorf("已有工作区与指定提交 %s 不符，请使用独立工作区", pin)
+		}
+	}
 	if repository.RequireExistingWorkBranch {
 		return checkoutExistingRepositoryBranch(ctx, workspace, repository)
 	}

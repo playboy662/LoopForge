@@ -34,6 +34,11 @@ func TestMergeWorkIntoSharedBranchPushesMergeCommit(t *testing.T) {
 	workHead := workBranchGit(t, checkout, "rev-parse", "HEAD")
 	base := workBranchGit(t, remote, "rev-parse", "refs/heads/preview")
 
+	if _, _, err := MergeWorkIntoSharedBranch(t.Context(), checkout, "feature/existing", "preview"); err == nil || !strings.Contains(err.Error(), "历史不足") {
+		t.Fatalf("expected missing history: %v", err)
+	}
+	// Only the test operator supplies the missing ancestry before retrying.
+	workBranchGit(t, checkout, "fetch", "--unshallow", "origin", "main", "preview")
 	head, conflicts, err := MergeWorkIntoSharedBranch(context.Background(), checkout, "feature/existing", "preview")
 	if err != nil || len(conflicts) > 0 {
 		t.Fatalf("merge: head=%q conflicts=%v err=%v", head, conflicts, err)

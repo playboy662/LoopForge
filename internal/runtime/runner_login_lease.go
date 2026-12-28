@@ -69,9 +69,12 @@ func newRunnerLoginLease(ctx context.Context, manager *runnerLoginManager, sourc
 		lease.protected = append(lease.protected, source.origin)
 	}
 	if source.provider == "codex" {
-		address, host := "127.0.0.1:0", "127.0.0.1"
+		address, err := conversationRelayAddress(docker)
+		if err != nil {
+			return nil, err
+		}
+		host := "127.0.0.1"
 		if docker {
-			address = "0.0.0.0:0"
 			host, _, err = conversationDockerAccess(ctx)
 			if err != nil {
 				return nil, err

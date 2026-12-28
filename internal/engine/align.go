@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/gitwork"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
@@ -59,6 +60,9 @@ func (e *AlignConflictError) Error() string {
 }
 
 func alignOnlyRun(r domain.Run) bool {
+	if managedDelivery(r.WorkflowSnapshot) {
+		return false
+	}
 	if r.WorkflowID == BaselineAlignWorkflowID || r.WorkflowSnapshot.ID == BaselineAlignWorkflowID {
 		return true
 	}
@@ -138,6 +142,11 @@ func ShouldAlignIntegrate(r domain.RepositoryContext) bool {
 // returned as AlignConflictError (with extracted conflict hunks); the remote
 // integrate branch is left unchanged.
 func AlignIntegrateBaseline(repository domain.RepositoryContext, credentials runtime.RunCredentials, locks IntegrationLocker) error {
+	if ShouldAlignIntegrate(repository) {
+		if err := gitwork.ProbeHTTPDelivery(context.Background(), "", repository.CloneURL, credentials.GitHTTPCredentials); err != nil {
+			return err
+		}
+	}
 	return alignIntegrateBaseline(withRunGitCredentials(context.Background(), credentials), repository, locks)
 }
 

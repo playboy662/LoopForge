@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -168,15 +170,12 @@ type errApprovalPolicyBlocked struct {
 
 func (e errApprovalPolicyBlocked) Error() string { return e.msg }
 
-// errApprovalHTTPFatal marks a definitive auth or missing-model HTTP error
-// where falling back to spawning the same CLI with the same key/model would
-// only burn extra seconds before failing again.
-type errApprovalHTTPFatal struct {
-	status int
-	msg    string
+// An attempted inference must never cascade into another candidate or CLI.
+type errApprovalStopped struct {
+	msg string
 }
 
-func (e errApprovalHTTPFatal) Error() string { return e.msg }
+func (e errApprovalStopped) Error() string { return e.msg }
 
 type approvalHTTPTarget struct {
 	Protocol string
@@ -199,6 +198,13 @@ func resolveApprovalHTTPTarget(user domain.User, model string) (approvalHTTPTarg
 		switch strings.ToLower(modelID) {
 		case "sonnet", "haiku", "opus":
 			return approvalHTTPTarget{}, false
+		}
+	}
+	if engine == runtime.AgentCLIAntigravity {
+		for _, alias := range executorModelCatalogs("", assistantModelCatalog{})[engine].Models {
+			if modelID == alias.ID {
+				return approvalHTTPTarget{}, false
+			}
 		}
 	}
 	var protocol, baseURL, apiKey string
@@ -242,7 +248,34 @@ func resolveApprovalHTTPTarget(user domain.User, model string) (approvalHTTPTarg
 }
 
 func resolveApprovalCustomAPITarget(cfg domain.ApprovalReviewAPIConfig) (approvalHTTPTarget, bool) {
-	return buildApprovalHTTPTarget(cfg.Protocol, cfg.BaseURL, cfg.APIKey, cfg.Model)
+	key, mode := approvalAPIAuth(cfg.Protocol, cfg.BaseURL, cfg.APIKey)
+	target, ok := buildApprovalHTTPTarget(cfg.Protocol, cfg.BaseURL, key, cfg.Model)
+	target.authMode = mode
+	return target, ok
+}
+
+// Choose once, before sending credentials. Custom Messages proxies follow
+// discovery's Bearer default. Explicit prefixes override the default.
+func approvalAPIAuth(protocol, base, key string) (string, string) {
+	key = strings.TrimSpace(key)
+	if scheme, value, ok := strings.Cut(key, " "); ok {
+		switch strings.ToLower(scheme) {
+		case "bearer":
+			return strings.TrimSpace(value), domain.ClaudeCodeAuthBearer
+		case "x-api-key":
+			if protocol == runtime.AgentCLIProtocolMessages {
+				return strings.TrimSpace(value), domain.ClaudeCodeAuthAPIKey
+			}
+		}
+	}
+	if protocol == runtime.AgentCLIProtocolMessages {
+		u, _ := url.Parse(strings.TrimSpace(base))
+		if u != nil && u.Hostname() != "" && !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+			return key, domain.ClaudeCodeAuthBearer
+		}
+		return key, domain.ClaudeCodeAuthAPIKey
+	}
+	return key, ""
 }
 
 func buildApprovalHTTPTarget(protocol, baseURL, apiKey, modelID string) (approvalHTTPTarget, bool) {
@@ -317,48 +350,195 @@ func buildApprovalHTTPTarget(protocol, baseURL, apiKey, modelID string) (approva
 // reasoning/thinking first so reviews finish in ~1s with minimal tokens instead
 // of cold-starting a full CLI subprocess.
 func runAssistantApprovalHTTP(ctx context.Context, target approvalHTTPTarget, systemPrompt, prompt string) (assistantApprovalReview, error) {
+	ctx, cancel := context.WithTimeout(ctx, assistantApprovalMaxTimeout)
+	defer cancel()
 	payloads := approvalHTTPPayloads(target.Protocol, target.Model, systemPrompt, prompt)
-	var lastErr error
-	for _, payload := range payloads {
-		raw, status, err := postApprovalHTTP(ctx, target, payload)
-		if err != nil {
-			lastErr = err
-			var policyErr errApprovalPolicyBlocked
-			if errors.As(err, &policyErr) {
-				return assistantApprovalReview{}, policyErr
-			}
-			if status == http.StatusUnauthorized || status == http.StatusForbidden {
-				return assistantApprovalReview{}, errApprovalHTTPFatal{status: status, msg: err.Error()}
-			}
-			// On Gemini, CLI aliases (such as agy's effort-suffixed IDs) may 404
-			// on raw generateContent and should fall back to the CLI instead of
-			// aborting immediately.
-			if status == http.StatusNotFound && target.Protocol != runtime.AgentCLIProtocolGemini {
-				return assistantApprovalReview{}, errApprovalHTTPFatal{status: status, msg: err.Error()}
-			}
-			// 400/422 often means the endpoint does not recognize thinking/reasoning_effort;
-			// try the simpler fallback payload.
-			if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
-				continue
-			}
-			return assistantApprovalReview{}, err
+	// Compatibility negotiation and transient failures consume the same budget.
+	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return assistantApprovalReview{}, ctx.Err()
 		}
-		text, err := extractApprovalHTTPText(target.Protocol, raw)
-		if err != nil || strings.TrimSpace(text) == "" {
-			lastErr = fmt.Errorf("empty review content")
-			continue
+		raw, status, after, err := postApprovalHTTP(ctx, target, payloads[0])
+		var policy errApprovalPolicyBlocked
+		if errors.As(err, &policy) {
+			return assistantApprovalReview{}, policy
 		}
-		review, err := decodeAssistantApprovalReview(text)
-		if err != nil {
-			lastErr = err
-			continue
+		if ctx.Err() != nil {
+			return assistantApprovalReview{}, ctx.Err()
 		}
-		return review, nil
+		var providerDelay time.Duration
+		reason, retry := classifyApprovalFailure(status, raw, err, &providerDelay)
+		if err == nil {
+			text, parseErr := extractApprovalHTTPText(target.Protocol, raw)
+			if parseErr == nil {
+				if review, e := decodeAssistantApprovalReview(text); e == nil {
+					if ctx.Err() != nil {
+						return assistantApprovalReview{}, ctx.Err()
+					}
+					return review, nil
+				}
+			}
+			reason = "invalid review output"
+			if cause, _ := approvalFailure(status, raw, errors.New("invalid output")); cause == "quota exhausted" || cause == "quota or credits" || cause == "authentication or permission denied" {
+				reason = cause
+			}
+		}
+		if reason == approvalUnsupportedReasoning && len(payloads) > 1 {
+			payloads = payloads[1:]
+			retry = true
+		}
+		msg := fmt.Sprintf("%s (attempt %d/3)", reason, attempt)
+		if status != 0 {
+			msg = fmt.Sprintf("HTTP %d %s", status, msg)
+		}
+		assistantDiagnosticsFrom(ctx).platform("model.request_failed", msg, domain.User{})
+		stop := errApprovalStopped{msg: msg}
+		if !retry || attempt >= 3 {
+			return assistantApprovalReview{}, stop
+		}
+		delay, ok := approvalRetryDelay(after, attempt, time.Now())
+		delay = max(delay, providerDelay)
+		deadline, _ := ctx.Deadline()
+		if !ok || delay >= time.Until(deadline) {
+			stop.msg += ": retry window unavailable"
+			return assistantApprovalReview{}, stop
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return assistantApprovalReview{}, ctx.Err()
+		case <-timer.C:
+		}
 	}
-	if lastErr == nil {
-		lastErr = errors.New("approval HTTP review produced no valid assessment")
+}
+
+func approvalRetryDelay(after string, attempt int, now time.Time) (time.Duration, bool) {
+	delay := 200 * time.Millisecond << (attempt - 1)
+	after = strings.TrimSpace(after)
+	if after == "" {
+		return delay, true
 	}
-	return assistantApprovalReview{}, lastErr
+	if seconds, err := strconv.ParseUint(after, 10, 32); err == nil {
+		return max(delay, time.Duration(seconds)*time.Second), true
+	}
+	date, err := http.ParseTime(after)
+	return max(delay, date.Sub(now)), err == nil
+}
+
+const approvalUnsupportedReasoning = "unsupported reasoning option"
+
+// Retry only a pre-send dial failure or an explicit provider rejection.
+// A bare 429 can be billing, and a gateway 5xx can hide a completed POST.
+func approvalFailure(status int, raw []byte, err error) (string, bool) {
+	var delay time.Duration
+	return classifyApprovalFailure(status, raw, err, &delay)
+}
+func classifyApprovalFailure(status int, raw []byte, err error, delay *time.Duration) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var op *net.OpError
+	if status == 0 && errors.As(err, &op) && op.Op == "dial" && (op.Timeout() || errors.Is(op, syscall.ECONNREFUSED)) {
+		return "connection unavailable", true
+	}
+	if raw == nil {
+		return "unknown request outcome", false
+	}
+	// Accept only an error envelope. A mixed result, even nested inside
+	// error, cannot establish that the upstream refused the request.
+	var envelope struct {
+		Type      string
+		RequestID string `json:"request_id"`
+		Error     struct {
+			Code, Type, Message, Param string
+			RequestID                  string `json:"request_id"`
+		}
+	}
+	body := strings.ToLower(strings.TrimSpace(string(raw)))
+	if json.Valid(raw) {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if !uniqueApprovalJSON(raw) || decoder.Decode(&envelope) != nil || envelope.Type != "" && envelope.Type != "error" {
+			return "ambiguous response", false
+		}
+		body = strings.ToLower(envelope.Error.Message + " " + envelope.Error.Code + " " + envelope.Error.Type)
+	}
+	rejection := envelope.Error
+	for _, word := range assistantQuotaWording {
+		if strings.Contains(body, word) {
+			return "quota exhausted", false
+		}
+	}
+	if status == 402 || strings.Contains(body, "credit") || strings.Contains(body, "quota") || strings.Contains(body, "balance") || strings.Contains(body, "额度") || strings.Contains(body, "充值") || strings.Contains(body, "余额") || strings.Contains(body, "billing") {
+		return "quota or credits", false
+	}
+	if status == 401 || status == 403 {
+		return "authentication or permission denied", false
+	}
+	normalized := strings.NewReplacer("_", " ", "-", " ").Replace(body)
+	for _, word := range []string{"permission", "not authorized", "not authorised", "not allowed", "unauthorized", "forbidden", "权限", "鉴权", "invalid api key", "authentication", "access denied", "invalid token", "401", "403"} {
+		if strings.Contains(normalized, word) {
+			return "authentication or permission denied", false
+		}
+	}
+	if (status == 400 || status == 422) && rejection.Type == "invalid_request_error" && rejection.Code == "unsupported_parameter" && rejection.Param == "reasoning_effort" && rejection.Message == "reasoning_effort unsupported" {
+		return approvalUnsupportedReasoning, false
+	}
+	if strings.Contains(normalized, "invalid parameter") || strings.Contains(normalized, "invalid request") {
+		return "invalid parameters", false
+	}
+	if status == 400 || status == 422 {
+		message := strings.TrimSpace(body)
+		if json.Valid(raw) {
+			if rejection.Code != "" && rejection.Code != "unsupported_parameter" || rejection.Type != "" && rejection.Type != "invalid_request_error" {
+				return "invalid parameters", false
+			}
+			message = strings.ToLower(rejection.Message)
+		}
+		switch message {
+		case "thinking unsupported", "thinkingbudget unsupported", "reasoning_effort unsupported", "reasoning unsupported":
+			return approvalUnsupportedReasoning, false
+		}
+		return "invalid parameters", false
+	}
+	// A code alone may describe a temporary rejection. If the provider
+	// adds detail, require that it agrees rather than guessing from substrings.
+	message := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rejection.Message)), ".")
+	if rejection.Param != "" {
+		return "ambiguous response", false
+	}
+	if status == 429 {
+		switch message {
+		case "", "rate limit", "rate limit exceeded", "too many requests", "temporarily rate limited":
+		default:
+			// Only a complete matching per-minute rejection carries a usable
+			// wait hint. Unknown units or additional prose remain ambiguous.
+			prefix := "rate limit reached on " + rejection.Type + " per min. please try again in "
+			wait, matched := strings.CutPrefix(message, prefix)
+			if !matched || rejection.Type != "tokens" && rejection.Type != "requests" || rejection.Code != "rate_limit_exceeded" {
+				return "unconfirmed rate limit", false
+			}
+			duration, parseErr := time.ParseDuration(wait)
+			if parseErr != nil || duration <= 0 {
+				return "unconfirmed rate limit", false
+			}
+			*delay = duration
+		}
+		switch rejection.Type {
+		case "", "tokens", "requests", "rate_limit_error":
+			if rejection.Code == "rate_limit_exceeded" || rejection.Type == "rate_limit_error" && rejection.Code == "" {
+				return "temporary rate limit", true
+			}
+		}
+	}
+	if (status == 503 || status == 529) && rejection.Type == "overloaded_error" && rejection.Code == "" {
+		switch message {
+		case "", "overloaded", "temporarily overloaded", "server overloaded":
+			return "provider overloaded", true
+		}
+	}
+	return "request rejected or outcome unknown", false
 }
 
 func approvalHTTPPayloads(protocol, model, systemPrompt, prompt string) []map[string]any {
@@ -447,175 +627,387 @@ func approvalHTTPPayloads(protocol, model, systemPrompt, prompt string) []map[st
 	}
 }
 
-func postApprovalHTTP(ctx context.Context, target approvalHTTPTarget, payload map[string]any) ([]byte, int, error) {
+func postApprovalHTTP(ctx context.Context, target approvalHTTPTarget, payload map[string]any) ([]byte, int, string, error) {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
-	schemes := []string{"bearer"}
-	switch target.authMode {
-	case domain.ClaudeCodeAuthAPIKey:
-		schemes = []string{"x-api-key"}
-	case "":
-		switch target.Protocol {
-		case runtime.AgentCLIProtocolMessages:
-			schemes = []string{"x-api-key", "bearer"}
-		case runtime.AgentCLIProtocolGemini:
-			schemes = []string{"x-goog-api-key", "bearer"}
-		}
+	scheme := "bearer"
+	if target.authMode == domain.ClaudeCodeAuthAPIKey || target.authMode == "" && target.Protocol == runtime.AgentCLIProtocolMessages {
+		scheme = "x-api-key"
 	}
-	var lastStatus int
-	var lastErr error
-	for _, scheme := range schemes {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.Endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, 0, err
+	if target.authMode == "" && target.Protocol == runtime.AgentCLIProtocolGemini {
+		scheme = "x-goog-api-key"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.Endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, 0, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if target.Protocol == runtime.AgentCLIProtocolMessages {
+		req.Header.Set("anthropic-version", "2023-06-01")
+	}
+	switch scheme {
+	case "x-api-key":
+		req.Header.Set("x-api-key", target.APIKey)
+	case "x-goog-api-key":
+		req.Header.Set("x-goog-api-key", target.APIKey)
+	default:
+		req.Header.Set("Authorization", "Bearer "+target.APIKey)
+	}
+	// Bound direct HTTP inference at assistantApprovalMaxTimeout (5m) so
+	// slow reasoning models succeed without leaking hung connections.
+	client := approvalHTTPClientFactory(assistantApprovalMaxTimeout)
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
+	if err != nil {
+		var policyErr errApprovalPolicyBlocked
+		if errors.As(err, &policyErr) {
+			return nil, 0, "", policyErr
 		}
-		req.Header.Set("Content-Type", "application/json")
-		if target.Protocol == runtime.AgentCLIProtocolMessages {
-			req.Header.Set("anthropic-version", "2023-06-01")
-		}
-		switch scheme {
-		case "x-api-key":
-			req.Header.Set("x-api-key", target.APIKey)
-		case "x-goog-api-key":
-			req.Header.Set("x-goog-api-key", target.APIKey)
-		default:
-			req.Header.Set("Authorization", "Bearer "+target.APIKey)
-		}
-		// Bound direct HTTP inference at assistantApprovalMaxTimeout (5m) so
-		// slow reasoning models succeed without leaking hung connections.
-		client := approvalHTTPClientFactory(assistantApprovalMaxTimeout)
-		resp, err := client.Do(req)
-		if err != nil {
-			var policyErr errApprovalPolicyBlocked
-			if errors.As(err, &policyErr) {
-				return nil, 0, policyErr
-			}
-			return nil, 0, err
-		}
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			resp.Body.Close()
-			return nil, resp.StatusCode, errApprovalPolicyBlocked{msg: fmt.Sprintf("审查接口返回重定向 HTTP %d，已拒绝跟随跳转", resp.StatusCode)}
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		return nil, 0, "", err
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
-		if readErr != nil {
-			return nil, resp.StatusCode, readErr
-		}
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return raw, resp.StatusCode, nil
-		}
-		lastStatus = resp.StatusCode
-		lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(raw)), 200))
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			continue
-		}
-		return raw, resp.StatusCode, lastErr
+		return nil, resp.StatusCode, "", errApprovalPolicyBlocked{msg: fmt.Sprintf("审查接口返回重定向 HTTP %d，已拒绝跟随跳转", resp.StatusCode)}
 	}
-	return nil, lastStatus, lastErr
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, (512<<10)+1))
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, resp.StatusCode, "", readErr
+	}
+	if len(raw) > 512<<10 {
+		return nil, resp.StatusCode, "", errors.New("oversized response")
+	}
+	if resp.StatusCode == http.StatusOK {
+		return raw, resp.StatusCode, "", nil
+	}
+	return raw, resp.StatusCode, strings.Join(resp.Header.Values("Retry-After"), ","), fmt.Errorf("HTTP %d", resp.StatusCode)
+}
+
+// encoding/json normally accepts duplicate keys and keeps only the last
+// verdict. Reject them, including escaped and case-variant duplicates.
+func uniqueApprovalJSON(raw []byte) bool {
+	if !json.Valid(raw) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var visit func(int) bool
+	visit = func(depth int) bool {
+		if depth > 64 {
+			return false
+		}
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch token {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return false
+				}
+				key := strings.ToLower(k.(string))
+				if seen[key] || !visit(depth+1) {
+					return false
+				}
+				seen[key] = true
+			}
+		case json.Delim('['):
+			for dec.More() {
+				if !visit(depth + 1) {
+					return false
+				}
+			}
+		default:
+			return true
+		}
+		_, err = dec.Token()
+		return err == nil
+	}
+	return visit(0)
+}
+
+func completeApprovalOutput(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		for _, elem := range v {
+			if !completeApprovalOutput(elem) {
+				return false
+			}
+		}
+	case map[string]any:
+		for k, field := range v {
+			if field == nil {
+				if k == "finish_reason" || k == "finishReason" || k == "stop_reason" || k == "status" {
+					return false
+				}
+				continue
+			}
+			switch strings.ToLower(k) {
+			case "ok", "success":
+				if field != true {
+					return false
+				}
+			case "code", "status_code", "statuscode", "http_status", "httpstatus", "errorcode", "error_code", "error_message", "errormessage", "exception", "failed", "failure", "fault":
+				// Model protocols do not use business status wrappers.
+				return false
+			case "role":
+				if field != "assistant" && field != "model" {
+					return false
+				}
+			case "blocked":
+				if field != false {
+					return false
+				}
+			case "tool_calls":
+				if list, ok := field.([]any); !ok || len(list) > 0 {
+					return false
+				}
+			case "error", "errors", "delta", "tool_use", "refusal", "incomplete_details", "function_call", "functioncall", "blockreason":
+				return false
+			case "status":
+				if field != "completed" {
+					return false
+				}
+			case "finish_reason", "finishreason":
+				if field != "stop" && field != "STOP" {
+					return false
+				}
+			case "stop_reason":
+				if field != "end_turn" && field != "stop_sequence" {
+					return false
+				}
+			case "type":
+				if field == "error" || field == "tool_use" || field == "function_call" || field == "refusal" {
+					return false
+				}
+			}
+			if !completeApprovalOutput(field) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Accept only documented fields on the decision path. Unknown proxy fields
+// there may change the meaning of an otherwise valid verdict.
+func approvalFields(m map[string]any, keys string) bool {
+	if m == nil {
+		return false
+	}
+	fields := strings.Fields(keys)
+	for key := range m {
+		if !slices.Contains(fields, key) {
+			return false
+		}
+	}
+	return true
+}
+
+func approvalSingle(v any) map[string]any {
+	list, _ := v.([]any)
+	if len(list) != 1 {
+		return nil
+	}
+	m, _ := list[0].(map[string]any)
+	return m
+}
+
+func approvalFilters(v any) bool {
+	if v == nil {
+		return true
+	}
+	filters, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, raw := range filters {
+		rating, _ := raw.(map[string]any)
+		if !approvalFields(rating, "filtered severity detected") || rating["filtered"] != false || rating["detected"] != nil && rating["detected"] != false {
+			return false
+		}
+	}
+	return true
+}
+
+func approvalSafetyRatings(value any) bool {
+	if value == nil {
+		return true
+	}
+	ratings, ok := value.([]any)
+	if !ok {
+		return false
+	}
+	for _, raw := range ratings {
+		rating, _ := raw.(map[string]any)
+		if !approvalFields(rating, "category probability probabilityScore severity severityScore blocked") || rating["blocked"] != nil && rating["blocked"] != false {
+			return false
+		}
+	}
+	return true
 }
 
 func extractApprovalHTTPText(protocol string, raw []byte) (string, error) {
+	var m map[string]any
+	invalid := errors.New("ambiguous or incomplete approval response")
+	if !uniqueApprovalJSON(raw) || json.Unmarshal(raw, &m) != nil {
+		return "", invalid
+	}
+	// Responses metadata is caller-supplied string data, not a verdict.
+	if protocol == runtime.AgentCLIProtocolResponses && m["metadata"] != nil {
+		meta, ok := m["metadata"].(map[string]any)
+		if !ok {
+			return "", invalid
+		}
+		for _, v := range meta {
+			if _, ok := v.(string); !ok {
+				return "", invalid
+			}
+		}
+		delete(m, "metadata")
+	}
+	if !completeApprovalOutput(m) {
+		return "", invalid
+	}
+	const common = "id model usage provider request_id ok success error "
+	if p, ok := m["provider"]; ok {
+		if _, ok := p.(string); !ok {
+			return "", invalid
+		}
+	}
+	for _, key := range []string{"success", "ok"} {
+		if v, ok := m[key]; ok && v != true {
+			return "", invalid
+		}
+	}
+	var blocks []any
+	var textType string
 	switch protocol {
 	case runtime.AgentCLIProtocolMessages:
-		var resp struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
+		if !approvalFields(m, common+"type role content stop_reason stop_sequence container context_management stop_details") || m["context_management"] != nil || m["stop_details"] != nil || m["type"] != "message" || m["role"] != "assistant" || m["stop_reason"] != "end_turn" || m["container"] != nil {
+			return "", invalid
 		}
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			return "", err
-		}
-		var b strings.Builder
-		for _, block := range resp.Content {
-			if block.Type == "text" {
-				b.WriteString(block.Text)
-			}
-		}
-		return b.String(), nil
+		blocks, _ = m["content"].([]any)
+		textType = "text"
 	case runtime.AgentCLIProtocolResponses:
-		var resp struct {
-			OutputText string `json:"output_text"`
-			Output     []struct {
-				Type    string `json:"type"`
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"output"`
+		if !approvalFields(m, common+"object status output created_at completed_at incomplete_details service_tier background billing instructions max_output_tokens max_tool_calls metadata parallel_tool_calls previous_response_id prompt prompt_cache_key prompt_cache_retention reasoning safety_identifier store temperature text tool_choice tools top_logprobs top_p truncation user conversation context_management") || m["context_management"] != nil || m["object"] != "response" || m["status"] != "completed" {
+			return "", invalid
 		}
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			return "", err
-		}
-		if strings.TrimSpace(resp.OutputText) != "" {
-			return resp.OutputText, nil
-		}
-		var b strings.Builder
-		for _, item := range resp.Output {
-			if item.Type != "message" {
+		items, _ := m["output"].([]any)
+		found := false
+		for _, item := range items {
+			obj, _ := item.(map[string]any)
+			if obj["type"] == "reasoning" && approvalFields(obj, "id type summary encrypted_content content status") {
 				continue
 			}
-			for _, block := range item.Content {
-				if block.Type == "output_text" || block.Type == "text" || block.Type == "" {
-					b.WriteString(block.Text)
-				}
+			if found || !approvalFields(obj, "id type status role content phase") || obj["type"] != "message" || obj["role"] != "assistant" || obj["status"] != "completed" || obj["phase"] != nil && obj["phase"] != "final_answer" {
+				return "", invalid
 			}
+			found = true
+			blocks, _ = obj["content"].([]any)
 		}
-		return b.String(), nil
+		textType = "output_text"
 	case runtime.AgentCLIProtocolGemini:
-		var resp struct {
-			Candidates []struct {
-				Content struct {
-					Parts []struct {
-						Text    string `json:"text"`
-						Thought bool   `json:"thought"`
-					} `json:"parts"`
-				} `json:"content"`
-			} `json:"candidates"`
+		if !approvalFields(m, common+"candidates modelVersion responseId usageMetadata promptFeedback createTime") {
+			return "", invalid
 		}
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			return "", err
-		}
-		if len(resp.Candidates) == 0 {
-			return "", nil
-		}
-		var b strings.Builder
-		for _, part := range resp.Candidates[0].Content.Parts {
-			if !part.Thought {
-				b.WriteString(part.Text)
+		if m["promptFeedback"] != nil {
+			feedback, _ := m["promptFeedback"].(map[string]any)
+			if !approvalFields(feedback, "safetyRatings") || !approvalSafetyRatings(feedback["safetyRatings"]) {
+				return "", invalid
 			}
 		}
-		return b.String(), nil
-	default: // chat completions
-		var resp struct {
-			Choices []struct {
-				Message struct {
-					Content any `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
+		candidate := approvalSingle(m["candidates"])
+		if detail := candidate["finishMessage"]; detail != nil {
+			// A conflicting finish explanation must not authorize a write.
+			text, ok := detail.(string)
+			if !ok {
+				return "", invalid
+			}
+			switch strings.ToLower(strings.TrimSpace(text)) {
+			case "", "done", "stop", "completed":
+			default:
+				return "", invalid
+			}
 		}
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			return "", err
+		content, _ := candidate["content"].(map[string]any)
+		if !approvalFields(candidate, "index finishReason content safetyRatings citationMetadata avgLogprobs groundingMetadata finishMessage logprobsResult") || candidate["logprobsResult"] != nil || candidate["finishReason"] != "STOP" || !approvalSafetyRatings(candidate["safetyRatings"]) || !approvalFields(content, "role parts") || content["role"] != "model" {
+			return "", invalid
 		}
-		if len(resp.Choices) == 0 {
-			return "", nil
+		blocks, _ = content["parts"].([]any)
+	case runtime.AgentCLIProtocolChat:
+		if !approvalFields(m, common+"object choices created system_fingerprint service_tier prompt_filter_results") || m["object"] != nil && m["object"] != "chat.completion" {
+			return "", invalid
 		}
-		switch content := resp.Choices[0].Message.Content.(type) {
-		case string:
-			return content, nil
-		case []any:
-			var b strings.Builder
-			for _, part := range content {
-				if obj, ok := part.(map[string]any); ok {
-					if text, ok := obj["text"].(string); ok {
-						b.WriteString(text)
-					}
+		if raw, ok := m["prompt_filter_results"]; ok {
+			prompts, ok := raw.([]any)
+			if !ok {
+				return "", invalid
+			}
+			for _, p := range prompts {
+				result, _ := p.(map[string]any)
+				if !approvalFields(result, "prompt_index content_filter_results") || result["content_filter_results"] == nil || !approvalFilters(result["content_filter_results"]) {
+					return "", invalid
 				}
 			}
-			return b.String(), nil
 		}
-		return "", nil
+		choice := approvalSingle(m["choices"])
+		msg, _ := choice["message"].(map[string]any)
+		if finish, ok := choice["native_finish_reason"]; ok && finish != "stop" {
+			return "", invalid
+		}
+		if reasoning := msg["reasoning"]; reasoning != nil {
+			if _, ok := reasoning.(string); !ok {
+				return "", invalid
+			}
+		}
+		if details := msg["reasoning_details"]; details != nil {
+			if list, ok := details.([]any); !ok || len(list) != 0 {
+				return "", invalid
+			}
+		}
+		if !approvalFields(choice, "index message finish_reason native_finish_reason logprobs content_filter_results") || choice["finish_reason"] != "stop" || !approvalFilters(choice["content_filter_results"]) || !approvalFields(msg, "role content refusal annotations tool_calls function_call reasoning_content reasoning reasoning_details") || msg["role"] != "assistant" {
+			return "", invalid
+		}
+		if text, ok := msg["content"].(string); ok && text != "" {
+			return text, nil
+		}
+		blocks, _ = msg["content"].([]any)
+		textType = "text"
+	default:
+		return "", invalid
 	}
+	var result string
+	for _, raw := range blocks {
+		part, _ := raw.(map[string]any)
+		if protocol == runtime.AgentCLIProtocolMessages && (part["type"] == "thinking" || part["type"] == "redacted_thinking") && approvalFields(part, "type thinking signature data") {
+			continue
+		}
+		if protocol == runtime.AgentCLIProtocolGemini {
+			if !approvalFields(part, "text thought thoughtSignature") {
+				return "", invalid
+			}
+			if part["thought"] == true {
+				continue
+			}
+			if part["thought"] != nil && part["thought"] != false {
+				return "", invalid
+			}
+		} else if !approvalFields(part, "type text annotations logprobs citations") || part["type"] != textType {
+			return "", invalid
+		}
+		text, _ := part["text"].(string)
+		if text == "" || result != "" {
+			return "", invalid
+		}
+		result = text
+	}
+	if result == "" {
+		return "", invalid
+	}
+	return result, nil
 }

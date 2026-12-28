@@ -119,6 +119,48 @@ for (const id of ['main', 'qa', 'project-repair', 'issue-fix-production']) {
 }
 assert.match(workflowOptions, /<option value="old-review" data-search="old-review 审核" data-search-only="true" data-i18n-skip>旧审核<\/option>/);
 
+{
+  const full = {id:"generic-full-delivery",generic:true,name:"00 完整交付"};
+  const project = {id:"p",workflowId:full.id};
+  const env = vm.createContext({
+    state:{data:{projects:[project],workflows:[full]}},projectPlaybook:()=>null,
+    runnableWorkflowOptions:()=>env.state.data.workflows,escapeHTML: String,lfT:zh=>zh,workflowDisplayName:w=>w.name
+  });
+  for(const [from,to] of [
+    ["function requiresDeliveryIssue(","function sopCardMenuItems("],["function retainedTemplate(","function catalogOwned("],["function issueWithoutSOP(","function openIssueInChatById("],
+    ["function missingIssueWorkflows(","function issueSOPLabel("],["function isRequirementWorkItem(","function projectSOPBindings("],
+    ["function defaultSOPForIssue(","function bindIssueTriggers("],["function issueWorkflowOptions(","function openIssue("],
+  ]) vm.runInContext(slice(from,to),env);
+  const issue={projectId:"p",kind:"issue"};
+  assert.equal(env.defaultSOPForIssue(issue),"");
+  assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement"}),full.id);
+  assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement",sopMode:"none"}),"");
+  const old={...issue,id:"old",workflowId:"issue-fix-production"};
+  assert.equal(env.missingIssueWorkflows(old).length,0);
+  assert.equal(env.defaultSOPForIssue(old),old.workflowId);
+  assert.equal(env.defaultSOPForIssue({...issue,workflowId:full.id}),full.id);
+  assert.match(env.issueWorkflowOptions(old),/value="issue-fix-production" selected data-i18n-skip/);
+  assert.doesNotMatch(env.issueWorkflowOptions(issue),/issue-fix-production/);
+  assert.equal(env.missingIssueWorkflows({...old,workflowId:"deleted"}).length,1);
+  const testing={...full,id:full.id+"-testing",name:"04 测试与缺陷"};
+  env.state.data.workflows.unshift(testing);
+  assert.match(env.issueWorkflowOptions({...issue,kind:"requirement"}),/value="generic-full-delivery-testing" data-search="generic-full-delivery-testing" data-i18n-skip/);
+  assert.equal(env.defaultSOPForIssue(issue),"");
+  assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement"}),full.id);
+  const select={value:""};
+  Object.assign(env,{$:selector=>selector==="#reqWorkflow"?select:null,currentProject:()=>project,window:{}});
+  vm.runInContext(slice("function fillReqWorkflow(","function renderReqWorkflowPreview("),env);
+  env.fillReqWorkflow(testing.id);
+  assert.equal(select.value,testing.id);
+  env.state.data.workflows=[full];
+  env.fillReqWorkflow(testing.id);
+  assert.equal(select.value,"","a removed stage must never switch to 00");
+  env.state.data.workflows.push({id:"p-issue-fix"});
+  assert.equal(env.defaultSOPForIssue(issue),"p-issue-fix");
+  env.state.data.workflows=[{id:"issue-fix-production",generic:true}];
+  assert.equal(env.defaultSOPForIssue(issue),"issue-fix-production");
+}
+
 async function testDispatchUsesSelectedWorkflow() {
   const issue = {id: 'issue-1', workflowId: 'repair', latestTaskId: 'qa-task'};
   const qa = {id: 'qa-task', issueId: issue.id, workflowId: 'qa', status: 'failed', createdAt: '2026-01-02T00:00:00Z'};

@@ -439,3 +439,60 @@ func assertProjectCredentialProcess(t *testing.T, ctx context.Context, sandbox S
 		t.Fatalf("an unbound command inherited project credentials: %v", err)
 	}
 }
+
+func TestCodexDeliveryGitShellBinding(t *testing.T) {
+	const remote = "https://git.example.invalid:4443/org/project.git"
+	t.Setenv("LOOPFORGE_DELIVERY_DOCKER_IP", "192.168.1.10")
+	t.Setenv("LOOPFORGE_DELIVERY_REMOTE", remote)
+	t.Setenv("LOOPFORGE_DELIVERY_PROJECT", "example")
+	ctx := WithLoopProjectCredentials(t.Context(), "example", nil)
+	env := map[string]string{
+		SessionGatewayEnv: "http://relay.invalid/private-session", GitHostsEnv: "git.example.invalid:4443=gitlab",
+		loopGitPreflightEnv: "1", workspaceGitBinsEnv: dockerGitToolsMount + "/bin",
+		"GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+		"GIT_CONFIG_VALUE_1": "!'" + dockerGitToolsMount + "/bin/agentflow-helper' git-credential",
+	}
+	applyDockerDeliveryGit(env, remote)
+	cmd := CommandSpec{Provider: "codex", Argv: []string{"codex", "exec", "-c", codexCoreShellEnvironment, "task"}, CredentialBindings: []CredentialBinding{BindGit}}
+	bound := WithCommandEnvironment(cmd, env)
+	for _, bindings := range [][]CredentialBinding{{BindGit}, nil} {
+		c := WithCommandEnvironment(bound, map[string]string{"GIT_CONFIG_KEY_7": "unexpected", "GIT_CONFIG_VALUE_7": "unexpected", "GIT_SSL_NO_VERIFY": "1"})
+		c.CredentialBindings = bindings
+		for _, project := range []map[string]string{nil, {"SERVICE_KEY": "project-value"}} {
+			got, err := sandboxCommandEnvironment(WithProjectCredentialEnv(ctx, project), c, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Join(got.Argv, " ")
+			for k := range env {
+				if strings.HasPrefix(k, "GIT_CONFIG_") && !strings.Contains(args, `"`+k+`"`) {
+					t.Errorf("missing %s", k)
+				}
+			}
+			for _, k := range []string{"GIT_CONFIG_KEY_7", "GIT_CONFIG_VALUE_7", "GIT_SSL_NO_VERIFY", remote, env[SessionGatewayEnv], env["GIT_CONFIG_VALUE_1"], "project-value"} {
+				if strings.Contains(args, k) {
+					t.Errorf("unexpected argument %s", k)
+				}
+			}
+		}
+	}
+	for key := range env {
+		c := WithCommandEnvironment(cmd, env)
+		delete(c.environment, key)
+		if _, err := sandboxCommandEnvironment(ctx, c, nil); err == nil {
+			t.Errorf("accepted missing %s", key)
+		}
+	}
+	for key, value := range map[string]string{"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_KEY_2": "http.https://other.invalid/.curloptResolve", "GIT_CONFIG_VALUE_4": "false", "GIT_CONFIG_VALUE_5": "true", "GIT_CONFIG_VALUE_6": "http://proxy.invalid"} {
+		if _, err := sandboxCommandEnvironment(ctx, WithCommandEnvironment(bound, map[string]string{key: value}), nil); err == nil {
+			t.Errorf("accepted changed %s", key)
+		}
+	}
+	if _, err := sandboxCommandEnvironment(WithLoopProjectCredentials(ctx, "other", nil), bound, nil); err == nil {
+		t.Fatal("foreign project")
+	}
+	bound.NetworkIsolated = true
+	if got, err := sandboxCommandEnvironment(ctx, bound, nil); err != nil || !slices.Equal(got.Argv, cmd.Argv) {
+		t.Fatal("isolated command changed")
+	}
+}

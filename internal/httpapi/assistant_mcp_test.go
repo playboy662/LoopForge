@@ -270,7 +270,7 @@ func TestAssistantPlatformReadsSessionByLink(t *testing.T) {
 	if !ok {
 		t.Fatal("seed user")
 	}
-	if err := st.PutProject(domain.Project{ID: "other", Name: "Other"}); err != nil {
+	if err := st.PutProject(domain.Project{ID: "other", Name: "Other", Members: []domain.ProjectMember{{UserID: user.ID, Role: domain.ProjectRoleMember}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutAssistantSession(user.ID, domain.AssistantSession{
@@ -291,6 +291,24 @@ func TestAssistantPlatformReadsSessionByLink(t *testing.T) {
 	listed, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_list"})
 	if err != nil || !strings.Contains(listed, "跨项目对话") {
 		t.Fatalf("assistant_sessions_list: %s %v", listed, err)
+	}
+
+	// The storage owner also needs current membership, even with the exact link.
+	project, ok := st.Project("other")
+	if !ok {
+		t.Fatal("missing conversation project")
+	}
+	project.Members = []domain.ProjectMember{}
+	if err := st.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	denied, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "assistant_sessions_get", Path: map[string]any{"id": "chat-link"}})
+	if err == nil || strings.Contains(denied, "帮我看看构建失败的原因") {
+		t.Fatalf("removed member read conversation: %s %v", denied, err)
+	}
+	after, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "assistant_sessions_list"})
+	if err != nil || strings.Contains(after, "chat-link") || strings.Contains(after, "跨项目对话") {
+		t.Fatalf("removed member saw conversation: %s %v", after, err)
 	}
 
 	// The tools read as the conversation's user, so a personal conversation

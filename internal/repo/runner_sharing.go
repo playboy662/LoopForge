@@ -1,7 +1,10 @@
 package repo
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -266,4 +269,142 @@ func (r *RunnersRepo) SetProjectRunnerPreference(userID int64, projectID, runner
 		}
 		return upsert(tx, "user_project_runner_prefs", values)
 	})
+}
+
+// A dedicated worker may only narrow normal project authorization. Its
+// configuration is captured once, before opening the database.
+type executionScope struct {
+	Project string `json:"project"`
+	Runner  string `json:"runner"`
+	Owner   int64  `json:"owner"`
+}
+
+func readExecutionScope() (*executionScope, error) {
+	raw, set := os.LookupEnv("LOOPFORGE_EXECUTION_SCOPE")
+	if !set {
+		return nil, nil
+	}
+	var s executionScope
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&s) != nil || decoder.Decode(new(any)) != io.EOF || s.Project == "" || s.Runner == "" || s.Owner <= 0 || strings.ContainsAny(s.Project+s.Runner, " \t\r\n/*,") {
+		return nil, errors.New("invalid LOOPFORGE_EXECUTION_SCOPE")
+	}
+	return &s, nil
+}
+
+func (r *RunnersRepo) ExecutionScoped() bool { return r.scope != nil }
+
+// The routing header never grants access. Marked requests must not reach an
+// unconfigured general-purpose queue, even after a deployment rollback.
+func (r *RunnersRepo) AcceptsClaim(runner string, projects []string) bool {
+	if r.scope == nil {
+		return len(projects) == 0
+	}
+	return runner == r.scope.Runner && len(projects) == 1 && projects[0] == r.scope.Project
+}
+
+func (s *executionScope) matches(run domain.Run) bool {
+	ec := run.ExecutionContext
+	return run.ID != "" && !run.IsWorkspace() && !run.HistoricalGroup() && ec.ProjectID == s.Project && ec.ResponsibleUserID == s.Owner && ec.ExecutionRunnerID == s.Runner && ec.ExecutionMode == "runner" && ec.ExecutionPool == "" && !ec.IsEvolutionReplay() && ec.ScheduleJobID == "" && ec.SharedScheduleID == "" && ec.Purpose == "" && ec.IssueID != ""
+}
+
+// Re-read the same memberships and sharing that ordinary admission uses.
+// Lock the mutable grants on the transaction performing the write.
+func (r *RunnersRepo) scopedGrant(tx *gorm.DB, lock bool) bool {
+	s := r.scope
+	if s == nil {
+		return true
+	}
+	if lock && r.projects.lockProjectInTx(tx, s.Project) != nil {
+		return false
+	}
+	q := tx
+	if lock {
+		q = r.locking(tx)
+	}
+	var rr runnerRow
+	if q.Where("id = ?", s.Runner).Take(&rr).Error != nil {
+		return false
+	}
+	machine := runnerFromRow(rr)
+	if machine.ID != s.Runner || machine.OwnerUserID != s.Owner || machine.DefaultSelectionBlocker() != "" || machine.AllowPrivilegedSandbox || machine.RuntimeAuthMode("codex") != domain.RuntimeAuthPersonal || len(machine.SharedProjectIDs) != 1 || machine.SessionTokenHash == "" || machine.SessionExpiresAt == nil || !machine.SessionExpiresAt.After(time.Now()) {
+		return false
+	}
+	var u userRow
+	if lock {
+		q = r.locking(tx)
+	}
+	if q.Select("id").Where("id=? AND disabled_at IS NULL", s.Owner).Take(&u).Error != nil {
+		return false
+	}
+	project, err := r.projects.projectWithMembersInTx(tx, s.Project)
+	return err == nil && project.OwnerID == s.Owner && writableRunnerProject(project, s.Project, s.Owner) && runnerSharedByWritableOwner(machine, project)
+}
+
+func (r *RunnersRepo) scopedRun(tx *gorm.DB, run domain.Run, lock bool) bool {
+	s := r.scope
+	if s == nil {
+		return true
+	}
+	if !s.matches(run) {
+		return false
+	}
+	ec := run.ExecutionContext
+	if ec.ParentRunID != "" {
+		parent, ok := takeRun(tx, ec.ParentRunID)
+		if !ok || parent.ID != ec.ParentRunID || !s.matches(runFromRow(parent)) || runFromRow(parent).ExecutionContext.IssueID != ec.IssueID {
+			return false
+		}
+	}
+	if ec.WorkspaceRunID != "" && ec.WorkspaceRunID != run.ID {
+		root, ok := takeRun(tx, ec.WorkspaceRunID)
+		if !ok || root.ID != ec.WorkspaceRunID || !s.matches(runFromRow(root)) || runFromRow(root).ExecutionContext.IssueID != ec.IssueID {
+			return false
+		}
+	}
+	return r.scopedGrant(tx, lock)
+}
+
+func (r *RunnersRepo) AllowsExecution(run domain.Run) bool { return r.scopedRun(r.DB, run, false) }
+
+func (r *RunnersRepo) scopedRuns(q *gorm.DB) *gorm.DB {
+	if r.scope == nil {
+		return q
+	}
+	return q.Where("quota_project_id = ? AND "+r.sqlExecutionContextJSONText("executionRunnerId")+" = ?", r.scope.Project, r.scope.Runner)
+}
+
+func (r *RunnersRepo) scopedTasks(q *gorm.DB, runner string) *gorm.DB {
+	if r.scope == nil {
+		return q
+	}
+	if runner != r.scope.Runner {
+		return q.Where("1=0")
+	}
+	ids := r.scopedRuns(q.Session(&gorm.Session{NewDB: true}).Model(&runRow{})).Select("id")
+	return q.Where("runner_id = ? AND "+r.sqlPayloadJSONText("runId")+" IN (?) AND COALESCE("+r.sqlPayloadJSONText("action")+",'')=''", runner, ids)
+}
+
+func (r *RunnersRepo) scopedTask(tx *gorm.DB, t domain.RunnerTask, lock bool) bool {
+	s := r.scope
+	if s == nil {
+		return true
+	}
+	if t.Action != "" || t.RunnerID != s.Runner || t.RunID == "" || t.NodeID == "" || t.Sandbox == nil || t.Sandbox.Profile.Driver != domain.SandboxDriverDocker {
+		return false
+	}
+	if inv := t.Invocation; inv != nil && (inv.LoopProjectID != s.Project || inv.RunID != t.RunID || inv.NodeID != t.NodeID) {
+		return false
+	}
+	row, ok := takeRun(tx, t.RunID)
+	if !ok || row.ID != t.RunID || row.Status != "running" || row.CancelRequested || row.PauseRequested || row.OwnerInstanceID == "" || row.LeaseUntil == nil || !row.LeaseUntil.After(time.Now()) {
+		return false
+	}
+	run := runFromRow(row)
+	root := run.ExecutionContext.WorkspaceRunID
+	if root == "" {
+		root = run.ID
+	}
+	return t.Workspace == "runs/"+root+"/workspace" && r.scopedRun(tx, run, lock)
 }

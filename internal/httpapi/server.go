@@ -205,6 +205,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		e.MergeIntoBranch = syncSvc.EnsureAndMergeBranchMR
 		e.FindBranchMR = syncSvc.FindBranchMR
 		e.FindBranchMRsInto = syncSvc.FindBranchMRsInto
+		e.MergeTestedGitLab = syncSvc.MergeTestedGitLab
 	}
 	// Wake long-polling CLI runners the moment the engine queues a task.
 	e.SetRunnerDispatchNotify(func(provider string) { api.runners.runnerWaiters.notify([]string{provider}) })
@@ -247,17 +248,19 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	}
 	g.Use(d.runWriteGuard(), d.assetWriteGuard())
 
-	g.GET("/api/notification-bots", api.notifications.bots)
-	g.POST("/api/notification-bots", api.notifications.bots)
-	g.PUT("/api/notification-bots/:id", api.notifications.bot)
-	g.DELETE("/api/notification-bots/:id", api.notifications.bot)
-	g.GET("/api/notification-bots/:id/sessions", api.notifications.sessions)
-	g.POST("/api/notification-bots/:id/test", api.notifications.test)
-	g.POST("/api/notification-bots/:id/targets/verify", api.notifications.verifyTarget)
+	g.GET("/api/notification-bot-options", api.notifications.options)
+	channels := g.Group("", api.notifications.adminOnly)
+	channels.GET("/api/notification-bots", api.notifications.bots)
+	channels.POST("/api/notification-bots", api.notifications.bots)
+	channels.PUT("/api/notification-bots/:id", api.notifications.bot)
+	channels.DELETE("/api/notification-bots/:id", api.notifications.bot)
+	channels.GET("/api/notification-bots/:id/sessions", api.notifications.sessions)
+	channels.POST("/api/notification-bots/:id/test", api.notifications.test)
+	channels.POST("/api/notification-bots/:id/targets/verify", api.notifications.verifyTarget)
 	g.POST("/api/notification-preview", api.notifications.preview)
-	g.GET("/api/notification-deliveries", api.notifications.deliveries)
-	g.POST("/api/notification-deliveries/:deliveryId/retry", api.notifications.retry)
-	g.POST("/api/notification-deliveries/:deliveryId/confirm", api.notifications.retry)
+	channels.GET("/api/notification-deliveries", api.notifications.deliveries)
+	channels.POST("/api/notification-deliveries/:deliveryId/retry", api.notifications.retry)
+	channels.POST("/api/notification-deliveries/:deliveryId/confirm", api.notifications.retry)
 
 	// --- auth & users ---
 	g.GET("/api/health", api.health)
@@ -307,6 +310,10 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.PUT("/api/platform/git-https-hosts/:host", api.httpsHostTrust.save)
 	g.DELETE("/api/platform/git-https-hosts/:host", api.httpsHostTrust.remove)
 	g.GET("/api/git-https-hosts", api.httpsHostTrust.choices)
+	g.GET("/api/platform/file-storage", api.platformSetting.fileStorage)
+	g.PUT("/api/platform/file-storage", api.platformSetting.fileStorage)
+	g.DELETE("/api/platform/file-storage", api.platformSetting.fileStorage)
+	g.POST("/api/platform/file-storage/test", api.platformSetting.fileStorage)
 	g.GET("/api/platform/public-url", api.platformSetting.publicURL)
 	g.PUT("/api/platform/public-url", api.platformSetting.publicURL)
 	g.DELETE("/api/platform/public-url", api.platformSetting.publicURL)
@@ -362,13 +369,13 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		runAfterGate(bg.gate(), asst.startBotClarifyLoop)
 	}
 	api.botInteractions = &botInteractionHandlers{deps: d, notifications: api.notifications}
-	g.GET("/api/notification-bots/:id/interactions", api.botInteractions.records)
-	g.GET("/api/notification-bots/:id/tenant", api.notifications.tenant)
-	g.POST("/api/notification-bots/:id/tenant/confirm", api.notifications.tenantConfirm)
-	g.GET("/api/bot-interactions/pending", api.botInteractions.pending)
-	g.POST("/api/bot-interactions/:interactionId/resend", api.botInteractions.act)
-	g.POST("/api/bot-interactions/:interactionId/confirm", api.botInteractions.act)
-	g.POST("/api/bot-interactions/:interactionId/push-resend", api.botInteractions.act)
+	channels.GET("/api/notification-bots/:id/interactions", api.botInteractions.records)
+	channels.GET("/api/notification-bots/:id/tenant", api.notifications.tenant)
+	channels.POST("/api/notification-bots/:id/tenant/confirm", api.notifications.tenantConfirm)
+	channels.GET("/api/bot-interactions/pending", api.botInteractions.pending)
+	channels.POST("/api/bot-interactions/:interactionId/resend", api.botInteractions.act)
+	channels.POST("/api/bot-interactions/:interactionId/confirm", api.botInteractions.act)
+	channels.POST("/api/bot-interactions/:interactionId/push-resend", api.botInteractions.act)
 	g.POST("/api/bot-bindings/claim", api.botIdentities.binding)
 	g.POST("/api/bot-bindings/status", api.botIdentities.binding)
 	g.GET("/api/bot-bindings", api.botIdentities.list)
@@ -401,6 +408,8 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/assistant/sessions", asst.listSessions)
 	g.POST("/api/assistant/sessions/:id/archive", asst.archiveSession)
 	g.POST("/api/assistant/sessions/:id/read", asst.markSessionRead)
+	g.GET("/api/assistant/sessions/:id/run-alerts", asst.runAlerts)
+	g.POST("/api/assistant/sessions/:id/run-alerts", asst.runAlerts)
 	g.POST("/api/assistant/sessions/:id/fork", asst.forkSession)
 	g.GET("/api/assistant/sessions/:id", asst.session)
 	g.PUT("/api/assistant/sessions/:id/knowledge", asst.sessionKnowledge)
@@ -626,6 +635,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/knowledge/submissions/:id/reject", api.know.legacyReject)
 
 	// --- runs ---
+	g.GET("/api/approvals/pending", api.runs.pendingApprovals)
 	g.GET("/api/approvals/history", api.runs.approvalHistory)
 	g.GET("/api/runs", api.runs.runs)
 	g.POST("/api/runs", api.runs.runs)

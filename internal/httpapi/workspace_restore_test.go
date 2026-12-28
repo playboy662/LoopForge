@@ -55,8 +55,12 @@ func TestQueuedActivationLeavesWorkspaceArchivedUntilAdmission(t *testing.T) {
 			if err := a.repo.FinishWorkspaceUse(run.ID, token, time.Now().UTC(), runtime.EmptyWorkspaceCheckpoint(), ""); err != nil {
 				t.Fatal(err)
 			}
-			if released, err := a.repo.ReleaseCleanedRunAdmission(run.ID, ""); err != nil || !released {
+			if released, err := a.repo.ReleaseCleanedRunAdmission(run.ID, ""); err != nil || released != (action == "resume") {
 				t.Fatalf("release archived run: %v, %v", released, err)
+			}
+			// Terminal retries already released their slot. Paused runs release on archival.
+			if got, ok := a.repo.RunState(run.ID); !ok || got.AdmissionState != "released" || got.WorkspaceCleanedAt.IsZero() {
+				t.Fatalf("archived %s state=%s cleaned=%v", action, got.AdmissionState, got.WorkspaceCleanedAt)
 			}
 			for i := range repo.ProjectRunLimit {
 				if err := a.repo.PutRun(domain.Run{ID: fmt.Sprintf("slot-%d", i), Status: "running", ExecutionContext: domain.TelemetryContext{ProjectID: run.ExecutionContext.ProjectID}}); err != nil {
@@ -261,6 +265,7 @@ func TestWorkspaceRestoreEligibilityUsesWorkspaceEditAccess(t *testing.T) {
 	if err = h.repo.FinishWorkspaceUse(run.ID, token, now, nil, ""); err != nil {
 		t.Fatal(err)
 	}
+	run.Kind = domain.RunKindWorkspace
 	run.Status = "succeeded"
 	run.WorkspaceCleanedAt = now
 	run.Nodes = map[string]*domain.NodeRun{"sub": {NodeID: "sub", Status: "succeeded", ChildRunID: "shared-child"}}
@@ -292,6 +297,13 @@ func TestWorkspaceRestoreEligibilityUsesWorkspaceEditAccess(t *testing.T) {
 			for _, path := range []string{workspace, "/api/runs/shared-child/workspace"} {
 				request, response := workbenchContext(tc.user, http.MethodGet, path, bytes.NewBuffer(nil))
 				router.ServeHTTP(response, request.Request)
+				// A shared workspace does not grant access to the owner’s LOOP history.
+				if path != workspace && tc.user.ID != owner.ID {
+					if response.Code != http.StatusForbidden {
+						t.Fatalf("child history exposed to %s: %d", tc.name, response.Code)
+					}
+					continue
+				}
 				var result struct {
 					Available         bool       `json:"available"`
 					Restorable        *bool      `json:"restorable"`
@@ -393,7 +405,7 @@ func TestSOPWorkspaceRestoresConversationCheckpoint(t *testing.T) {
 				info.Available || !info.Restorable || info.CheckpointSavedAt == nil {
 				t.Fatalf("borrowed workspace should be restorable: %d %s", view.Code, view.Body)
 			}
-			if rec := request(viewer, http.MethodGet, ""); rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"restorable":false`)) {
+			if rec := request(viewer, http.MethodGet, ""); rec.Code != http.StatusForbidden {
 				t.Fatalf("viewer workspace info = %d: %s", rec.Code, rec.Body)
 			}
 			if rec := request(viewer, http.MethodPost, "/restore"); rec.Code != http.StatusForbidden {

@@ -127,10 +127,6 @@ body.management-mode .platform-sidebar > .settings-navigation-header {
   .platform-sidebar nav:focus-within {
     scrollbar-color: color-mix(in srgb, var(--muted) 22%, transparent) transparent;
   }
-
-  .sidebar-resizing .platform-sidebar nav {
-    scrollbar-color: transparent transparent;
-  }
 }
 
 .platform-sidebar nav::-webkit-scrollbar {
@@ -164,23 +160,6 @@ body.management-mode .platform-sidebar > .settings-navigation-header {
   background-color: color-mix(in srgb, var(--muted) 40%, transparent);
 }
 
-/* The width handle sits on the same edge. A full-height fill reads as a second scrollbar. */
-.platform-sidebar > .sidebar-resize,
-.platform-sidebar > .sidebar-resize:hover,
-.platform-sidebar > .sidebar-resize:focus-visible,
-.sidebar-resizing .platform-sidebar > .sidebar-resize {
-  background: transparent;
-}
-
-.sidebar-resizing .platform-sidebar > .sidebar-resize {
-  box-shadow: inset -2px 0 0 color-mix(in srgb, var(--muted) 40%, transparent);
-}
-
-.sidebar-resizing .platform-sidebar nav::-webkit-scrollbar-thumb {
-  background-color: transparent;
-}
-
-/* Changing workspace mode swaps the card's contents, never its layout track. */
 body.settings-mode-switch .app-shell,
 body.settings-mode-switch .app-shell::before {
   transition: none !important;
@@ -229,6 +208,7 @@ html[data-theme] .platform-sidebar .nav.active::before {
 /* Keep matching grid tracks in both states so the workspace follows the panel.
    The full-width card is clipped instead of reflowing its text during reveal. */
 body.management-mode {
+  --sidebar-w: 220px;
   --settings-sidebar-duration: 240ms;
   --settings-sidebar-ease: cubic-bezier(.16, 1, .3, 1);
   --settings-sidebar-space: var(--sidebar-w);

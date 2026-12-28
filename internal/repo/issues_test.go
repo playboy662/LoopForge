@@ -8,13 +8,13 @@ import (
 )
 
 func TestDefaultWorkflowID(t *testing.T) {
-	if got := DefaultWorkflowID("gongfeng", ""); got != issueFixWorkflowID {
+	if got := DefaultWorkflowID("gongfeng", ""); got != "" {
 		t.Fatalf("gongfeng default: %s", got)
 	}
 	if got := DefaultWorkflowID("tapd", "requirement"); got != requirementWorkflowID {
 		t.Fatalf("tapd default: %s", got)
 	}
-	if got := DefaultWorkflowID("local", "issue"); got != issueFixWorkflowID {
+	if got := DefaultWorkflowID("local", "issue"); got != "" {
 		t.Fatalf("local issue default: %s", got)
 	}
 }
@@ -104,19 +104,18 @@ func TestPutIssueUsesProjectDefaultRequirementWorkflow(t *testing.T) {
 		t.Fatalf("local requirement should use project default %q, got %+v", projectSOP, req)
 	}
 
-	// Defects (gongfeng) stay on the production repair loop unless the project
-	// has its own {projectId}-issue-fix LOOP.
+	// Defects stay unbound without a published project repair LOOP.
 	if err := s.PutIssue(domain.Issue{ID: "bug-1", ProjectID: "igtm", Source: "gongfeng", Title: "bug"}); err != nil {
 		t.Fatal(err)
 	}
-	if bug, _ := s.Issue("bug-1"); bug.WorkflowID != issueFixWorkflowID || bug.Kind != "issue" {
-		t.Fatalf("gongfeng defect should use repair loop, got %+v", bug)
+	if bug, _ := s.Issue("bug-1"); bug.WorkflowID != "" || bug.Kind != "issue" {
+		t.Fatalf("gongfeng defect must remain unbound, got %+v", bug)
 	}
 
 	if err := s.PutProject(domain.Project{ID: "gslb", Key: "GSLB", Name: "GSLB"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "gslb-issue-fix", Name: "GSLB Issue", SandboxProfileID: "test-native"}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "gslb-issue-fix", ProjectID: "gslb", Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}, Name: "GSLB Issue", SandboxProfileID: "test-native"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutIssue(domain.Issue{ID: "bug-gslb", ProjectID: "gslb", Source: "gongfeng", Title: "bug"}); err != nil {
@@ -146,9 +145,7 @@ func TestPutIssueUsesProjectDefaultRequirementWorkflow(t *testing.T) {
 	}
 }
 
-// 新项目默认 LOOP 是内置通用模板（LoopForge 后端交付）时，同步/新建的需求与
-// 工蜂缺陷都默认使用它，保证开箱即用。
-func TestPutIssueBindsGenericProjectDefaultForAllIssues(t *testing.T) {
+func TestPutIssueBindsGenericProjectDefaultForRequirementsOnly(t *testing.T) {
 	s, err := OpenTest()
 	if err != nil {
 		t.Fatal(err)
@@ -169,11 +166,11 @@ func TestPutIssueBindsGenericProjectDefaultForAllIssues(t *testing.T) {
 	if err := s.PutIssue(domain.Issue{ID: "bug-np", ProjectID: "newproj", Source: "gongfeng", Title: "bug"}); err != nil {
 		t.Fatal(err)
 	}
-	if bug, _ := s.Issue("bug-np"); bug.WorkflowID != GenericBackendDeliveryWorkflowID || bug.Kind != "issue" {
-		t.Fatalf("gongfeng issue should use generic project default, got %+v", bug)
+	if bug, _ := s.Issue("bug-np"); bug.WorkflowID != "" || bug.Kind != "issue" {
+		t.Fatalf("gongfeng issue inherited requirement default, got %+v", bug)
 	}
 	// 项目专属缺陷 LOOP 仍然优先于项目通用默认。
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "newproj-issue-fix", Name: "Newproj fix", SandboxProfileID: "test-native"}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "newproj-issue-fix", ProjectID: "newproj", Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}, Name: "Newproj fix", SandboxProfileID: "test-native"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutIssue(domain.Issue{ID: "bug-np-2", ProjectID: "newproj", Source: "gongfeng", Title: "bug 2"}); err != nil {

@@ -768,6 +768,8 @@ func (h *catalogHandlers) cloneAgentMCPServers(ids []string, projectID string, u
 		}
 		if _, exists := h.repo.MCPServer(source.ID); !exists {
 			source.ProjectID, source.OwnerUserID = projectID, 0
+			// A clone carries implementation, not the source project's approval.
+			source.CodexReadOnlyTools = nil
 			changes = append(changes, repo.MCPServerChange{Definition: source})
 		}
 		out = append(out, source.ID)
@@ -1291,16 +1293,28 @@ func (h *catalogHandlers) workflowArchiveBlocker(id string, languages ...locale.
 			}
 		}
 	}
+	hasDoneBinding := false
 	for _, issue := range h.repo.Issues() {
 		if issue.Status == "closed" {
 			continue
 		}
-		if issue.WorkflowID == id {
+		if issue.WorkflowID != id && !slices.ContainsFunc(issue.SOPBindings, func(b domain.IssueSOPBinding) bool { return b.WorkflowID == id }) {
+			continue
+		}
+		if issue.Status != "done" {
 			return lang.Text("该 LOOP 仍被未关闭的需求使用，请先解除绑定", "This LOOP is still used by an open requirement. Unbind it first."), nil
 		}
-		for _, binding := range issue.SOPBindings {
-			if binding.WorkflowID == id {
-				return lang.Text("该 LOOP 仍被未关闭的需求使用，请先解除绑定", "This LOOP is still used by an open requirement. Unbind it first."), nil
+		hasDoneBinding = true
+	}
+	// Delivery can mark a requirement done before its run finishes.
+	if hasDoneBinding {
+		runs, err := h.repo.RunSummariesFor(domain.AnalyticsFilter{WorkflowID: id, IncludeEvolutionReplays: true}, "")
+		if err != nil {
+			return "", err
+		}
+		for _, run := range runs {
+			if !domain.TerminalRunStatus(run.Status) {
+				return lang.Text("该 LOOP 还有进行中的运行，请待运行结束后再归档", "This LOOP still has active runs. Wait for them to finish before archiving."), nil
 			}
 		}
 	}
@@ -1794,6 +1808,15 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 			c.JSON(http.StatusCreated, stored)
 			return
 		}
+		if repo.IsProjectTestingStage(v) {
+			c.JSON(400, gin.H{"error": "请复制 00 完整交付，不能单独复制内部测试阶段"})
+			return
+		}
+		save := h.repo.PutWorkflow
+		if repo.IsFullDelivery(v) {
+			source := v.ProjectID
+			save = func(w domain.WorkflowDefinition) error { return h.repo.CopyDeliveryWorkflow(w, source) }
+		}
 		v.ID, v.Name, v.Owner = req.ID, req.Name, req.Owner
 		if v.ProjectID != req.ProjectID {
 			for i := range v.Nodes {
@@ -1806,7 +1829,7 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		v.ProjectCredentialIDs = nil
 		v.Status, v.Version, v.Revision = "draft", 1, 0
 		v.CreatedAt, v.UpdatedAt = time.Time{}, time.Time{}
-		if err := h.repo.PutWorkflow(v); err != nil {
+		if err := save(v); err != nil {
 			respond(c, err)
 			return
 		}

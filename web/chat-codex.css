@@ -310,3 +310,11 @@ body.chat-next-active .chat-next-host{display:flex;flex:1;flex-direction:column;
 .collab-dock-body .collab-artifact-icon.kind-image{color:#0f9b6c;background:color-mix(in srgb,var(--green) 12%,transparent)}
 .collab-dock-body .collab-artifact-icon.kind-globe{color:var(--blue);background:var(--blue-soft)}
 .collab-overview-icon{background:transparent}
+
+/* Each primary destination stays accessible on short displays. */
+#platformRail .nav[hidden], #configurationNav[hidden], #configurationNav .nav[hidden]{display:none!important}
+#platformRail .rail-nav{min-height:0}
+@media(max-height:680px){
+ #platformRail .rail-nav{overflow-y:auto!important;overflow-x:hidden!important;scrollbar-width:none}
+ #platformRail .rail-btn{flex-shrink:0}
+}

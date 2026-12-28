@@ -98,6 +98,14 @@ func TestExecutorRunProtocolOutcomes(t *testing.T) {
 			t.Fatalf("got=%q err=%v", got, err)
 		}
 	})
+	t.Run("partial output with process failure", func(t *testing.T) {
+		fault := errors.New("unexpected EOF")
+		sb := &cvRProtocolSandbox{workspace: t.TempDir(), driver: "runner", err: fault, raw: "partial", lines: []domain.TelemetryEvent{{Name: "process.stdout", Message: `{"type":"assistant","message":{"content":[{"type":"text","text":"partial"}]}}`}}}
+		got, err := runner.Run(t.Context(), sb, "inv", domain.ExecutorDefinition{Kind: "claude-code", Binary: "claude", Protocol: "stream-json"}, domain.AgentDefinition{ID: "a"}, domain.AgentAssetBundle{}, "prompt", InvocationOptions{}, nil)
+		if !errors.Is(err, fault) || got != "partial" {
+			t.Fatalf("got=%q err=%v", got, err)
+		}
+	})
 	t.Run("max turns", func(t *testing.T) {
 		sb := &cvRProtocolSandbox{workspace: t.TempDir(), driver: "runner",
 			lines: []domain.TelemetryEvent{{Name: "process.stdout", Message: `{"type":"result","result":"maximum turns reached","is_error":true}`}}}

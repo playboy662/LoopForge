@@ -73,7 +73,7 @@ func (r *IssuesRepo) DeleteIssue(id string) error {
 func (r *IssuesRepo) DeleteIssueAfterRunCleanup(id string, mode IssueDeletionMode) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.DB.Transaction(func(tx *gorm.DB) error {
+	return fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
 		ids, err := r.issueDeletionRuns(tx, id, mode)
 		if err != nil {
 			return err
@@ -86,6 +86,11 @@ func (r *IssuesRepo) DeleteIssueAfterRunCleanup(id string, mode IssueDeletionMod
 		}
 		if err := tx.Where("issue_id = ?", id).Delete(&issueCommentRow{}).Error; err != nil {
 			return err
+		}
+		for _, table := range []string{"issue_images", "issue_attachments"} {
+			if err := releaseFiles(tx, table, "issue_id = ?", id); err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("issue_id = ?", id).Delete(&issueImageRow{}).Error; err != nil {
 			return err

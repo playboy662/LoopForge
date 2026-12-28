@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,6 +95,11 @@ func (h *assistantHandlers) dispatchAssistantMCPCall(ctx context.Context, user d
 }
 
 func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user domain.User, projectID string, call assistantMCPCall) (string, error) {
+	mainBot := assistantSessionOriginFrom(ctx).Source != domain.AssistantSourceScheduled && scheduledAssetsFrom(ctx).Version.ID == ""
+	return h.callAssistantPlatformForTurn(ctx, user, projectID, call, mainBot)
+}
+
+func (h *assistantHandlers) callAssistantPlatformForTurn(ctx context.Context, user domain.User, projectID string, call assistantMCPCall, mainBot bool) (string, error) {
 	if h == nil || h.api == nil {
 		return "", fmt.Errorf("未连接数据源")
 	}
@@ -226,6 +232,29 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	// the handler already scopes them by owner / shared run / membership.
 	if !assistantSessionReadOperation(op.Name) && !scheduledAssetRead(ctx, projectID, op.Name, input.Path["id"]) {
 		if err := assistantRejectForeignProject(projectID, result.Body, op.Name == "workflows_get"); err != nil {
+			return "", err
+		}
+	}
+	if mainBot && op.Name == "skills_list" && projectID != "" && input.Query["includeShared"] == "true" {
+		// 管理接口按来源项目过滤，主助手按已发布技能包授权。仅在目标项目仍可访问时补齐。
+		project, ok := h.repo.Project(projectID)
+		if !ok || user.ID <= 0 || !workbenchProjectAllowsUser(project, user.ID, h.repo.IsPlatformAdmin(user.LoginName)) {
+			return "", errNotProjectMember
+		}
+		skills := h.mainBotSkills(projectID, nil)
+		for i := range skills {
+			// 浏览目录不灌入正文。按 ID 查询时允许读取这份技能说明。
+			skills[i].Files = nil
+			if !slices.Contains(ids, skills[i].ID) {
+				skills[i].Content = ""
+			} else if len(skills[i].FileRefs) != 0 {
+				if data, found := h.repo.SkillFileContent(skills[i].ID, "SKILL.md"); found {
+					skills[i].Content = string(data)
+				}
+			}
+		}
+		result.Body, err = json.Marshal(skills)
+		if err != nil {
 			return "", err
 		}
 	}
@@ -458,6 +487,10 @@ func (h *assistantHandlers) callAssistantMCPContext(ctx context.Context, user do
 	if !ok {
 		return "", fmt.Errorf("当前项目没有名为 %q 的 MCP，或你无权使用", strings.TrimSpace(call.Server))
 	}
+	return h.invokeAssistantMCP(ctx, user, server, call)
+}
+
+func (h *assistantHandlers) invokeAssistantMCP(ctx context.Context, user domain.User, server domain.MCPServerDefinition, call assistantMCPCall) (string, error) {
 	transport := strings.ToLower(strings.TrimSpace(server.Transport))
 	if transport == "" && strings.TrimSpace(server.URL) != "" {
 		transport = "http"
@@ -474,20 +507,43 @@ func (h *assistantHandlers) callAssistantMCPContext(ctx context.Context, user do
 		return "", fmt.Errorf("MCP %s 的 URL 无效", server.Name)
 	}
 	client := mcpclient.New(bound.URL, bound.Headers).WithTimeout(assistantMCPCallTimeout)
+	secrets := assistantMCPSecrets(bound)
 	tool := strings.TrimSpace(call.Tool)
 	if tool == "" || tool == "tools/list" {
 		tools, err := client.ListToolsContext(ctx)
 		if err != nil {
-			return "", fmt.Errorf("列出 %s 工具失败: %w", server.Name, err)
+			return "", fmt.Errorf("列出 %s 工具失败: %s", server.Name, maskProjectSecrets(err.Error(), secrets))
 		}
 		raw, _ := json.Marshal(ginH{"server": server.ID, "name": server.Name, "tools": tools})
-		return redactAssistantSecrets(string(raw), user), nil
+		return redactAssistantSecrets(maskProjectSecrets(string(raw), secrets), user), nil
 	}
 	text, err := client.CallToolContext(ctx, tool, call.Arguments)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s", maskProjectSecrets(err.Error(), secrets))
 	}
-	return redactAssistantSecrets(strings.TrimSpace(text), user), nil
+	return redactAssistantSecrets(maskProjectSecrets(strings.TrimSpace(text), secrets), user), nil
+}
+
+// 不把上游回显的认证头或 URL 凭据带入模型和诊断记录。
+func assistantMCPSecrets(bound domain.MCPServerDefinition) []string {
+	var values []string
+	for _, value := range bound.Headers {
+		values = append(values, value)
+		if scheme, token, ok := strings.Cut(value, " "); ok && (strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
+			values = append(values, token)
+		}
+	}
+	if u, err := url.Parse(bound.URL); err == nil {
+		if password, ok := u.User.Password(); ok {
+			values = append(values, password)
+		}
+		for key, v := range u.Query() {
+			if secretFieldName(key) {
+				values = append(values, v...)
+			}
+		}
+	}
+	return values
 }
 
 func (h *assistantHandlers) lookupAssistantMCP(projectID string, userID int64, ref string) (domain.MCPServerDefinition, bool) {

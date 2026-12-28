@@ -191,3 +191,67 @@ func TestApplyWorkspaceGitAuthRemovesPersistedCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestGitDeliveryPreflight(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	e := New(s, nil)
+	ctx := t.Context()
+	wf := domain.WorkflowDefinition{Requirements: []domain.WorkflowRequirement{{Key: repo.RequirementGongfengGitToken}}}
+	ec := domain.TelemetryContext{ResponsibleUserID: 377}
+	rc := domain.RepositoryContext{CloneURL: "http://gitlab.test:8080/team/backend.git", Name: "backend"}
+	check := func(ctx context.Context, w domain.WorkflowDefinition) error {
+		return e.preflightGitDelivery(ctx, w, ec, []domain.RepositoryContext{rc})
+	}
+	if err := check(ctx, domain.WorkflowDefinition{}); err != nil {
+		t.Fatal(err)
+	}
+	rc.ReadOnly = true
+	if err := check(ctx, wf); err != nil {
+		t.Fatal(err)
+	}
+	rc.ReadOnly = false
+	if err := check(ctx, wf); err == nil || !strings.Contains(err.Error(), "未配置") {
+		t.Fatalf("missing: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := check(canceled, wf); err == nil || !strings.Contains(err.Error(), "读取失败") {
+		t.Fatalf("read: %v", err)
+	}
+	entry := repo.PlatformGitHTTPHost{Host: "gitlab.test:8080"}
+	if err := s.CreatePlatformGitHTTPHost(ctx, &entry); err != nil {
+		t.Fatal(err)
+	}
+	grant := domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Host: "http://gitlab.test:8080"}, Token: "synthetic-test"}
+	if err := s.SaveGitHTTPCredential(ec.ResponsibleUserID, "", grant); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(ctx, wf); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := s.GitHTTPCredentialSecrets(ctx, ec.ResponsibleUserID)
+	if err := e.checkGitDelivery(ctx, ec.ResponsibleUserID, rc, snapshot, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.checkGitDelivery(ctx, ec.ResponsibleUserID+1, rc, snapshot, true); err == nil {
+		t.Fatal("another user authorized")
+	}
+	if err := e.checkGitDelivery(ctx, ec.ResponsibleUserID, rc, nil, true); err == nil {
+		t.Fatal("empty frozen grant accepted")
+	}
+	rc.CloneURL = "https://gitlab.test:8080/team/backend.git"
+	if err := check(ctx, wf); err == nil {
+		t.Fatal("wrong protocol accepted")
+	}
+	rc.CloneURL = "http://gitlab.test:8080/team/backend.git"
+	if err := s.DeletePlatformGitHTTPHost(ctx, entry.Host, entry.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(ctx, wf); err == nil || !strings.Contains(err.Error(), "授权") {
+		t.Fatalf("revoked: %v", err)
+	}
+}

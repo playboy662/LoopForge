@@ -812,13 +812,14 @@ func discoverAssistantEngineModelPages(ctx context.Context, client *http.Client,
 
 func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
 	baseURL = strings.TrimSpace(baseURL)
+	apiKey, authMode := approvalAPIAuth(protocol, baseURL, apiKey)
 	client := approvalHTTPClientFactory(10 * time.Second)
 	switch protocol {
 	case runtime.AgentCLIProtocolMessages:
 		if baseURL == "" {
 			baseURL = assistantAnthropicAPIBase
 		}
-		return discoverAssistantEngineModelsWithClient(ctx, client, true, "", apiKey, baseURL)
+		return discoverAssistantEngineModelsWithClient(ctx, client, true, authMode, apiKey, baseURL)
 	case runtime.AgentCLIProtocolChat, runtime.AgentCLIProtocolResponses:
 		if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
@@ -829,7 +830,7 @@ func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, base
 			baseURL = domain.GeminiAPIBaseURL
 		}
 		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1beta")
-		return discoverGeminiModelsWithClient(ctx, client, apiKey, baseURL)
+		return discoverGeminiModelsWithAuth(ctx, client, apiKey, baseURL, authMode)
 	default:
 		return nil, fmt.Errorf("不支持的接口协议：%s", protocol)
 	}

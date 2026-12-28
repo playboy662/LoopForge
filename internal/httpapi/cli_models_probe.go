@@ -261,6 +261,9 @@ func discoverGeminiModels(ctx context.Context, key, baseURL string) ([]assistant
 }
 
 func discoverGeminiModelsWithClient(ctx context.Context, client *http.Client, key, baseURL string) ([]assistantDiscoveredModel, error) {
+	return discoverGeminiModelsWithAuth(ctx, client, key, baseURL, "")
+}
+func discoverGeminiModelsWithAuth(ctx context.Context, client *http.Client, key, baseURL, mode string) ([]assistantDiscoveredModel, error) {
 	if client == nil {
 		c := *http.DefaultClient
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -279,7 +282,11 @@ func discoverGeminiModelsWithClient(ctx context.Context, client *http.Client, ke
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("x-goog-api-key", key)
+		if mode == domain.ClaudeCodeAuthBearer {
+			req.Header.Set("Authorization", "Bearer "+key)
+		} else {
+			req.Header.Set("x-goog-api-key", key)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err

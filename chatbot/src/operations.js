@@ -1,3 +1,4 @@
+import { api } from "./api.js";
 import { actionName, draftName } from "./platform.js";
 import { displayCopy, uiText } from "./display-copy.js";
 
@@ -96,8 +97,31 @@ const GLOBAL_SAVE_TOOLS = new Set([
   "business_domains_save",
   "sync_config_save",
 ]);
-// repo.GenericBackendDeliveryWorkflowID, bound to new projects by default.
-const DEFAULT_PROJECT_WORKFLOW = "generic-backend-delivery";
+// The server selects a real workflow. Never infer a second choice from the title.
+const deliveryRanges = new Map([
+  ["generic-full-delivery", ["产品、技术、开发、测试、验收交付", "Product through acceptance and delivery"]],
+  ["generic-full-delivery-product", ["仅产品方案与原型", "Product plan and prototype only"]],
+  ["generic-full-delivery-architecture", ["仅技术方案与用例", "Technical design and cases only"]],
+  ["generic-full-delivery-development", ["仅开发与构建", "Development and build only"]],
+  ["generic-full-delivery-testing", ["仅测试与缺陷记录", "Testing and defect reporting only"]],
+  ["generic-full-delivery-delivery", ["仅验收与交付", "Acceptance and delivery only"]],
+]);
+
+export function isDeliveryWorkflow(id) {
+  return deliveryRanges.has(id);
+}
+
+export async function preflightDelivery(issueId, body, headers) {
+  if (!isDeliveryWorkflow(body?.workflowId)) return;
+  if (!issueId) throw Error(uiText("请先保存需求。", "Save the requirement first."));
+  const check = await api(`/api/issues/${encodeURIComponent(issueId)}/dispatch-preflight`, {
+    method: "POST", headers, body: JSON.stringify(body),
+  });
+  if (check?.blocker) throw Error(check.blocker);
+  if (check?.workflowId !== body.workflowId)
+    throw Error(uiText("预检流程与所选流程不一致，请重新确认。", "The checked workflow differs from the selection. Review it again."));
+}
+
 export function operationSummary(
   draft,
   { projects = [], references = [], projectId = "", runs = [] } = {},
@@ -112,8 +136,6 @@ export function operationSummary(
   const name = draftName(draft);
   const existingProject =
     draft.tool === "projects_save" && projects.some((p) => p.id === target);
-  // Mirrors saveProject: a new project without a workflowId is bound to the
-  // generic backend LOOP, so the card says so instead of showing nothing.
   // A requirement that opts out of LOOP drops its workflowId on save.
   const withoutSOP =
     draft.tool === "issues_save" &&
@@ -125,8 +147,11 @@ export function operationSummary(
     : body.workflowId
       ? named("sop", body.workflowId)
       : draft.tool === "projects_save" && !existingProject
-        ? `${references.find((r) => r.type === "sop" && r.id === DEFAULT_PROJECT_WORKFLOW)?.name || "通用后端交付 LOOP"}（默认）`
+        ? "使用平台默认 LOOP"
         : "";
+  const range = !withoutSOP && ["issues_save", "issues_dispatch"].includes(draft.tool)
+    ? deliveryRanges.get(body.workflowId)
+    : null;
   const targetType = targetReferenceType(draft.tool);
   // A run of this conversation is already loaded with its LOOP snapshot.
   const run =
@@ -166,6 +191,7 @@ export function operationSummary(
         .join("、"),
     ],
     ["LOOP", sop],
+    [uiText("范围", "Scope"), range ? uiText(...range) : ""],
     ["节点", nodeName],
     ["说明", body.description || body.reason],
     ["澄清结论", draft.tool === "issues_dispatch" ? body.clarification : ""],
@@ -177,6 +203,7 @@ export function operationSummary(
     {
       issues_import_tapd:
         "从 TAPD 导入需求并关联所选仓库，导入后继续当前对话。",
+      issues_save: range && !draft.proposal ? uiText("仅保存需求，不启动运行。", "Save the requirement without starting a run.") : "",
       issues_dispatch: "为这条需求派发 LOOP，创建新的运行。",
       runs_start: "启动一次新的 LOOP 运行。",
       runs_approve: "批准此节点，流程将继续执行后续节点。",

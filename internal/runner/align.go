@@ -40,13 +40,16 @@ func alignBaseline(ctx context.Context, dir string, inv *domain.RunnerInvocation
 	if integrate == "" || def == "" {
 		return domain.RunnerAlignResult{}, errors.New("align_baseline needs integrate and default branches")
 	}
+	if err := probeRunnerDelivery(ctx, "", repo, inv); err != nil {
+		return domain.RunnerAlignResult{}, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return domain.RunnerAlignResult{}, err
 	}
 	clone := repo
 	clone.Ref, clone.WorkBranch = integrate, ""
 	clone.RequireExistingWorkBranch = false
-	clone.ShallowClone = false
+	clone.ShallowClone = true
 	if err := checkoutRepository(ctx, dir, &clone); err != nil {
 		return domain.RunnerAlignResult{}, err
 	}

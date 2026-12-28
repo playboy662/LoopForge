@@ -23,7 +23,7 @@ test("only owners, members and platform admins chat in a project", () => {
   );
   assert.equal(
     canChatInProject({ id: "open" }, user),
-    true,
-    "a project without owner or members is open",
+    false,
+    "missing membership metadata does not grant access",
   );
 });

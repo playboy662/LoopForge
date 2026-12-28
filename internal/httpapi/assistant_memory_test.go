@@ -48,6 +48,12 @@ func savePreferences(t *testing.T, h *assistantHandlers, user domain.User, body 
 func TestAssistantPreferencesBindSkillsAndMemory(t *testing.T) {
 	h, user := workbenchFixture(t)
 	putMemoryTestSkills(t, h)
+	if err := h.repo.PutSkill(domain.SkillDefinition{ID: "shared-review", Name: "Review", Shared: true}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := savePreferences(t, h, user, `{"skills":["elsewhere-review"]}`); code != 400 {
+		t.Fatal("project-bound skill escaped its scope")
+	}
 	if code, _ := savePreferences(t, h, user, `{"skills":["elsewhere-secret"]}`); code != 400 {
 		t.Fatalf("another project's private skill was bound: %d", code)
 	}
@@ -57,8 +63,8 @@ func TestAssistantPreferencesBindSkillsAndMemory(t *testing.T) {
 	if code, _ := savePreferences(t, h, user, `{"memory":"`+strings.Repeat("记", domain.AssistantPreferencesMemoryMax+1)+`"}`); code != 400 {
 		t.Fatalf("oversized memory accepted: %d", code)
 	}
-	code, saved := savePreferences(t, h, user, `{"skills":["workbench-deploy"," elsewhere-review ","workbench-deploy"],"memoryEnabled":true,"memory":"  用 Go  "}`)
-	if code != 200 || !slices.Equal(saved.Skills, []string{"workbench-deploy", "elsewhere-review"}) || !saved.MemoryEnabled || saved.Memory != "用 Go" {
+	code, saved := savePreferences(t, h, user, `{"skills":["workbench-deploy"," shared-review ","workbench-deploy"],"memoryEnabled":true,"memory":"  用 Go  "}`)
+	if code != 200 || !slices.Equal(saved.Skills, []string{"workbench-deploy", "shared-review"}) || !saved.MemoryEnabled || saved.Memory != "用 Go" {
 		t.Fatalf("save: %d %+v", code, saved)
 	}
 	code, saved = savePreferences(t, h, user, `{"proactiveRoles":true,"instructions":"先给结论"}`)
@@ -66,7 +72,7 @@ func TestAssistantPreferencesBindSkillsAndMemory(t *testing.T) {
 		t.Fatalf("an older client dropped skills or memory: %d %+v", code, saved)
 	}
 	code, saved = savePreferences(t, h, user, `{"skills":[],"memoryEnabled":false}`)
-	if code != 200 || len(saved.Skills) != 0 || saved.MemoryEnabled || saved.Memory != "用 Go" {
+	if code != 200 || len(saved.Skills) != 0 || !saved.MemoryEnabled || saved.Memory != "用 Go" {
 		t.Fatalf("unbinding: %d %+v", code, saved)
 	}
 }
@@ -97,7 +103,7 @@ func TestPreferencesSaveKeepsMemoryWrittenDuringTheRequest(t *testing.T) {
 		t.Fatalf("Bot memory write did not run during the request: %v", botErr)
 	}
 	stored := h.repo.AssistantPreferences(user.ID)
-	if code != 200 || saved.Memory != "Bot 刚写的记忆" || stored.Memory != "Bot 刚写的记忆" || stored.Instructions != "新规则" || !stored.MemoryEnabled || !slices.Equal(stored.Skills, []string{"workbench-deploy"}) {
+	if code != 200 || saved.Memory != "Bot 刚写的记忆" || stored.Memory != "Bot 刚写的记忆" || stored.Instructions != "" || !stored.MemoryEnabled || !slices.Equal(stored.Skills, []string{"workbench-deploy"}) {
 		t.Fatalf("saving rules replaced the newer memory: %d %+v, stored %+v", code, saved, stored)
 	}
 	armed.Store(true)
@@ -137,8 +143,8 @@ func TestBoundSkillsAndMemoryJoinTheTurn(t *testing.T) {
 	if !strings.Contains(req.contextText, "## 你绑定的技能") || !strings.Contains(req.contextText, "skill="+runtime.SkillName("workbench-deploy")) {
 		t.Fatalf("bound skills not named:\n%s", req.contextText)
 	}
-	if strings.Contains(req.contextText, "## 你的记忆") || strings.Contains(req.contextText, "用户偏好 Go") {
-		t.Fatal("memory joined the turn while it is off")
+	if !strings.Contains(req.contextText, "## 你的记忆") || !strings.Contains(req.contextText, "用户偏好 Go") {
+		t.Fatal("missing legacy memory")
 	}
 	personal := build("")
 	if !slices.Equal(skillIDs(personal), []string{"elsewhere-review"}) {
@@ -246,12 +252,24 @@ func TestMemoryToolSavesOnlyWhenEnabled(t *testing.T) {
 		turn := &AgentToolSession{Mode: AgentToolAssistant, UserID: user.ID, RuntimeMode: runtimeMode}
 		return slices.ContainsFunc(gateway.buildCatalog(context.Background(), turn), func(tool agentToolDescriptor) bool { return tool.Name == assistantMemoryTool })
 	}
-	if hasTool("") || hasTool(domain.AssistantModeWorkspace) {
-		t.Fatal("memory tool offered while memory is off")
+	if !hasTool("") || !hasTool(domain.AssistantModeWorkspace) {
+		t.Fatal("missing default tool")
+	}
+	if res, err := gateway.saveMemory(session, json.RawMessage(`{"memory":"first"}`)); err != nil || res["isError"] == true {
+		t.Fatal("first save failed")
+	}
+	if h.repo.AssistantPreferences(user.ID+100).Memory != "" {
+		t.Fatal("cross-account memory")
+	}
+	if code, _ := savePreferences(t, h, user, `{"memoryEnabled":false}`); code != 200 {
+		t.Fatal(code)
+	}
+	if !hasTool("") || !hasTool(domain.AssistantModeWorkspace) {
+		t.Fatal("legacy client disabled memory")
 	}
 	res, err := gateway.saveMemory(session, json.RawMessage(`{"memory":"x"}`))
-	if err != nil || res["isError"] != true {
-		t.Fatalf("saved while memory is off: %v %v", res, err)
+	if err != nil || res["isError"] == true {
+		t.Fatalf("legacy write failed: %v %v", res, err)
 	}
 	if _, err := h.repo.PutAssistantPreferences(user.ID, domain.AssistantPreferences{MemoryEnabled: true, Instructions: "keep"}); err != nil {
 		t.Fatal(err)

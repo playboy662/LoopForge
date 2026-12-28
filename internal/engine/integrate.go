@@ -86,6 +86,14 @@ func (e *Engine) integrateScheduledRun(id string) (bool, error) {
 		if b == "" || w == "" {
 			continue
 		}
+		if err := e.checkGitDelivery(ctx, r.ExecutionContext.ResponsibleUserID, rc, credentials.GitHTTPCredentials, !onRunner); err != nil {
+			return false, err
+		}
+		if !onRunner {
+			if err := gitwork.ProbeHTTPDelivery(ctx, repositoryWorkspacePath(env.Workspace(), rc), rc.CloneURL, credentials.GitHTTPCredentials); err != nil {
+				return false, fmt.Errorf("%s: %w", rc.Name, err)
+			}
+		}
 		unlock, err := lockIntegration(e.repo, rc.RepositoryID)
 		if err != nil {
 			return false, err

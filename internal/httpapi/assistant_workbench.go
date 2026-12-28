@@ -169,6 +169,9 @@ func (h *assistantHandlers) accessibleWorkbenchReference(c *gin.Context, userID 
 		}
 	case "run":
 		if v, ok := h.repo.RunState(ref.ID); ok {
+			if !h.canReadRun(c.Request, v) {
+				return ref, "", fmt.Errorf("无权访问引用对象")
+			}
 			project = v.ExecutionContext.ProjectID
 		}
 	case "repository":
@@ -287,11 +290,19 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 		context.WriteString(req.language.Text("这是编辑消息后的讨论分支。原会话后续执行过的文件修改和平台变更不会回退，可能已经存在；写入前先读取真实状态，避免重复导入、创建或派发。历史 inherited 草稿仅供参考，不可认为它们在当前分支重新执行。\n", "The edited message created a conversation branch. Later changes from the original conversation may still exist. Read the actual state before writing to avoid duplicate imports, creation, or dispatch. Inherited drafts are historical references and did not run again in this branch.\n"))
 	}
 	if req.RunID != "" {
-		_, text, err := h.workbenchReference(domain.AssistantReference{Type: "run", ID: req.RunID}, req.ProjectID, req.language)
-		if err != nil {
-			return err
+		r, ok := h.repo.RunState(req.RunID)
+		if !ok || req.ProjectID == "" || r.ExecutionContext.ProjectID != req.ProjectID {
+			return fmt.Errorf("无权访问任务")
 		}
-		r, _ := h.repo.RunState(req.RunID)
+		// A shared discussion remains accessible without injecting private LOOP output.
+		text := ""
+		if h.canReadRun(c.Request, r) {
+			_, detail, err := h.workbenchReference(domain.AssistantReference{Type: "run", ID: req.RunID}, req.ProjectID, req.language)
+			if err != nil {
+				return err
+			}
+			text = detail
+		}
 		if !h.projectWriterAllowed(c, domain.RunProjectID(r, ""), user.ID) {
 			return fmt.Errorf("只读成员不能在任务会话中执行 Agent 或修改工作区")
 		}
@@ -459,7 +470,7 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 		}
 	}
 	context.WriteString(delegationContext(req, prefs, normalizeAssistantApprovalMode(req.ApprovalMode), hasSOP))
-	context.WriteString(assistantInstructionsContext(prefs, req.language))
+	context.WriteString(assistantInstructionsContext(prefs, req.language, len(req.roles) > 0, hasSOP))
 	var boundSkills []domain.SkillDefinition
 	for _, id := range prefs.Skills {
 		// A project's skills stay inside its conversations.
@@ -833,7 +844,7 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 			c.JSON(500, gin.H{"error": "读取运行失败"})
 			return
 		}
-		for _, v := range runs {
+		for _, v := range h.readableRuns(c.Request, runs) {
 			add("run", v.ID, v.WorkflowSnapshot.Name+" · "+v.ID, v.ExecutionContext.ProjectID, false)
 		}
 	}

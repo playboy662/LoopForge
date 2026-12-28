@@ -13,7 +13,7 @@ import (
 const assistantMemoryTool = "workbench_memory_save"
 
 // memoryToolOffered reports whether Main Bot may rewrite the speaker's
-// memory this turn: only after the user turned memory on. Read-only IM Bots
+// memory this turn. Read-only IM Bots
 // share the Main Bot session type but write nothing, so they never get it.
 func (h *agentToolGateway) memoryToolOffered(session *AgentToolSession) bool {
 	if session == nil || session.Mode != AgentToolAssistant || session.ExecMode.ReadOnly || session.sopDesigner() || session.UserID <= 0 || h.deps == nil || h.repo == nil {
@@ -42,7 +42,7 @@ func memoryToolDescriptor() agentToolDescriptor {
 func (h *agentToolGateway) saveMemory(session *AgentToolSession, raw json.RawMessage) (map[string]any, error) {
 	lang := sessionLanguage(session)
 	if !h.memoryToolOffered(session) {
-		return mcpToolTextResult(lang.Text("用户没有打开记忆，不能保存。", "The user has not turned on memory."), true), nil
+		return mcpToolTextResult(lang.Text("当前会话不允许保存记忆。", "Memory cannot be saved in this session."), true), nil
 	}
 	var input map[string]json.RawMessage
 	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && string(trimmed) != "null" {

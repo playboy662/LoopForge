@@ -1,6 +1,9 @@
 package gitwork
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestHTTPSHostScope(t *testing.T) {
 	cases := map[string]string{
@@ -79,6 +82,20 @@ func TestHTTPSRemoteHost(t *testing.T) {
 		got, ok := HTTPSRemoteHost(remote)
 		if ok != (want != "") || got != want {
 			t.Errorf("HTTPSRemoteHost(%q) = %q, %v; want %q", remote, got, ok, want)
+		}
+	}
+}
+
+func TestHTTPSDeliveryRelay(t *testing.T) {
+	const host = "gitlab.test:5443"
+	const remote = "https://" + host + "/group/repo.git"
+	ctx := WithHTTPCredentials(t.Context(), map[string]HTTPCredential{host: {Token: "test"}})
+	t.Setenv("LOOPFORGE_DELIVERY_CA", "/tmp/sample.crt")
+	t.Setenv("LOOPFORGE_DELIVERY_REMOTE", remote)
+	for _, url := range []string{remote, remote + "-other", "https://other.test:5443/group/repo.git"} {
+		args := strings.Join(command(ctx, "", nil, []string{"ls-remote", url}).Args, " ")
+		if (url == remote) != strings.Contains(args, "curloptResolve="+host+":127.0.0.1") || (url == remote) != strings.Contains(args, "sslCAInfo=/tmp/sample.crt") {
+			t.Fatal("relay scope mismatch")
 		}
 	}
 }

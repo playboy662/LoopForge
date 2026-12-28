@@ -997,3 +997,67 @@
   color: #f38989;
   background: rgb(243 137 137 / 16%);
 }
+
+/* Compact only the open desktop sidebar. The conversation header shares
+   the grid track, so take back its unused space on the sidebar side only. */
+@media (min-width: 851px) {
+  .chat-shell {
+    --sidebar-header-trim: 12px;
+  }
+
+  .chat-shell > .conversation-sidebar {
+    margin-top: calc(-1 * var(--sidebar-header-trim));
+    padding-top: 2px;
+  }
+
+  .chat-shell .sidebar-create-row {
+    margin-block: 0 6px;
+  }
+
+  .chat-shell .sidebar-bucket-tabs {
+    margin-bottom: 8px;
+  }
+
+  .chat-shell .sidebar-project-section {
+    margin-bottom: 12px;
+  }
+
+  .chat-shell .sidebar-section-heading {
+    margin-bottom: 3px;
+  }
+
+  .chat-shell .sidebar-more {
+    margin-block: 0;
+  }
+}
+
+@media (min-width: 851px) and (pointer: fine) {
+  .chat-shell .sidebar-create-row,
+  .chat-shell .sidebar-create-row .new-chat-button {
+    min-height: 34px;
+  }
+
+  .chat-shell .sidebar-create-row .new-chat-button {
+    padding-block: 5px;
+  }
+
+  /* Match the shared sliding tabs' important sizing without changing other tabs. */
+  .chat-shell .sidebar-bucket-tabs[data-sliding-tabs] {
+    height: 40px !important;
+    min-height: 40px !important;
+  }
+
+  .chat-shell .sidebar-bucket-tabs[data-sliding-tabs] > [data-sliding-tab] {
+    height: 32px !important;
+    min-height: 32px !important;
+    padding-block: 4px !important;
+  }
+
+  .chat-shell .conversation-sidebar .sidebar-section-items .session-row {
+    min-height: 32px;
+  }
+
+  .chat-shell .conversation-sidebar .session-link {
+    padding-block: 5px;
+  }
+}

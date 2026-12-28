@@ -313,7 +313,7 @@ function ingestAIDraftBuffer(buffer) {
 
 async function handleAIOrchestratorMessage(event) {
   const frame = aiOrchestratorFrame();
-  if (!frame || event.source !== frame.contentWindow || event.origin !== location.origin) return;
+  if (state.workflowViewOnly || !frame || event.source !== frame.contentWindow || event.origin !== location.origin) return;
   const data = event.data || {};
   switch (data.type) {
     case AI_MESSAGES.ready:
@@ -406,7 +406,7 @@ function placeAIGhost() {
 }
 
 function isCurrentAIBuild(build) {
-  return !!build && aiBuild === build && build.token === aiBuildToken
+  return !state.workflowViewOnly && !!build && aiBuild === build && build.token === aiBuildToken
     && state.projectFilter === build.projectId && state.workflow?.id === build.workflowId;
 }
 
@@ -421,6 +421,7 @@ async function startAIBuild(raw, opts = {}) {
     });
     if (!ok) return null;
   }
+  if (state.workflowViewOnly) return null;
   const token = ++aiBuildToken;
   finishAIBuildVisuals();
   const previous = state.workflow ? aiClone(state.workflow) : null;
@@ -698,6 +699,7 @@ function mergeAIEdit(base, incoming) {
 
 // A canvas with steps is edited in place; an empty one gets a new graph.
 async function beginAIOrchestration() {
+  if (state.workflowViewOnly) return null;
   const hasGraph = !!state.workflow && (state.workflow.nodes || []).length > 0;
   if (hasGraph) {
     const token = ++aiBuildToken;

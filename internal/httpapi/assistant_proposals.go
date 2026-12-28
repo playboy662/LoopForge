@@ -174,6 +174,9 @@ func delegationContext(req *assistantRequest, prefs domain.AssistantPreferences,
 	if strings.TrimSpace(req.ProjectID) == "" {
 		return ""
 	}
+	if deliveryRequestLimit(req.Messages) != "" && !req.sopDesigner() {
+		return deliveryGuidance
+	}
 	var b strings.Builder
 	if prefs.ProactiveRoles || prefs.ProactiveSOPs {
 		b.WriteString(req.language.Text(assistantDelegationHeading, "## Working directly, with skills, with roles, or with a LOOP\n"))
@@ -216,13 +219,32 @@ func delegationContext(req *assistantRequest, prefs domain.AssistantPreferences,
 	return b.String()
 }
 
-// assistantInstructionsContext carries the user's own rules for Main Bot.
-func assistantInstructionsContext(prefs domain.AssistantPreferences, lang locale.Language) string {
-	text := strings.TrimSpace(prefs.Instructions)
+// assistantInstructionsContext adds one built-in policy block per turn.
+func assistantInstructionsContext(prefs domain.AssistantPreferences, lang locale.Language, hasRoles, hasSOP bool) string {
+	// Omit guidance for capabilities unavailable on this turn.
+	var lines []string
+	for _, line := range strings.Split(domain.DefaultAssistantInstructions, "\n") {
+		switch strings.TrimSpace(line) {
+		case domain.AssistantRuleRole:
+			if !prefs.ProactiveRoles || !hasRoles {
+				continue
+			}
+		case domain.AssistantRuleLoop:
+			if !prefs.ProactiveSOPs || !hasSOP {
+				continue
+			}
+		case domain.AssistantRuleMemory:
+			if !prefs.MemoryEnabled {
+				continue
+			}
+		}
+		lines = append(lines, line)
+	}
+	text := strings.TrimSpace(strings.Join(lines, "\n"))
 	if text == "" {
 		return ""
 	}
-	return lang.Text("## 用户给你的自定义规则\n以下是用户在「AI 助手」设置里写的规则，在不违反平台规则和审批模式的前提下照做：\n", "## User instructions\nFollow these instructions from the user's AI assistant settings within the platform rules and approval mode:\n") + text + "\n"
+	return lang.Text("## 交付与协作规范\n遵守平台规则、当前权限和审批模式。\n", "## Delivery and collaboration\nRespect platform rules, permissions and approval mode.\n") + text + "\n"
 }
 
 // assistantBoundSkillsContext names the skills the user bound to Main Bot.
@@ -291,6 +313,9 @@ const (
 // for, outside full access, and rejects proposals the conversation no longer
 // accepts, before submit_assistant_reply ends the turn.
 func (h *assistantHandlers) vetProposalDrafts(session *AgentToolSession, reply *assistantReply) error {
+	if handled, err := h.vetDeliveryDraft(session, reply); handled {
+		return err
+	}
 	if session.ExecMode.AutoWrite {
 		return nil
 	}
@@ -497,7 +522,7 @@ func (h *assistantHandlers) decideProposal(c *gin.Context) {
 	if body.Decision != domain.AssistantProposalAccepted && draft.Proposal.Timing == assistantProposalStart {
 		followUp = &assistantProposalFollowUp{Text: assistantProposalDeclinedText}
 	}
-	c.JSON(200, gin.H{"session": sanitizeAssistantSessionForViewer(stored, user.ID), "followUp": followUp})
+	c.JSON(200, gin.H{"session": h.sanitizeAssistantSessionForViewer(c, stored, user.ID), "followUp": followUp})
 }
 
 const assistantProposalDeclinedText = "不走 LOOP，这件事由你直接完成。"

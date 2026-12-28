@@ -188,8 +188,10 @@ func TestFailedTransitionsKeepRunEnvironmentUntouched(t *testing.T) {
 		},
 		{
 			name: "declined retry",
-			run:  domain.Run{ID: "failed-declined", Status: "waiting", Nodes: map[string]*domain.NodeRun{"work": {Status: "waiting_approval"}}},
-			fail: func(e *Engine) error { return e.DeclineRetry("failed-declined", "work") },
+			run:  domain.Run{ID: "failed-declined", Status: "waiting", Nodes: map[string]*domain.NodeRun{"work": {Status: "waiting_approval", RecoveryState: domain.RunRecoveryRetryDecision}}},
+			fail: func(e *Engine) error {
+				return e.DeclineRetry("failed-declined", "work", NodeExpectation{NodeID: "work", Status: "waiting_approval", Attempt: 0})
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

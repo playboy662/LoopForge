@@ -18,8 +18,17 @@ func TestBootLoaderIsFirstPaint(t *testing.T) {
 			t.Errorf("#bootLoader should carry %s", want)
 		}
 	}
-	if !strings.Contains(html, "正在进入工作台…") {
-		t.Error("#bootLoader should show 正在进入工作台…")
+	login := readThemeSource(t, "login.html")
+	badge := regexp.MustCompile(`<div class="login-brand">\s*<img src="(/favicon\.svg[^"]*)"`).FindStringSubmatch(login)
+	if badge == nil {
+		t.Fatal("login page is missing its employee badge")
+	}
+	loader := regexp.MustCompile(`(?s)<div id="bootLoader".*?</p>`).FindString(html)
+	if strings.Contains(loader, "<svg") || !strings.Contains(loader, `<img class="boot-loader-logo" src="`+badge[1]+`"`) {
+		t.Error("first paint must use the login badge without the old inline logo")
+	}
+	if !strings.Contains(loader, `class="boot-loader-spin"`) || !strings.Contains(loader, "正在进入工作台…") {
+		t.Error("#bootLoader should show the spinner and 正在进入工作台…")
 	}
 	if !regexp.MustCompile(`body\.booting \.app-shell\{visibility:hidden\}`).MatchString(html) {
 		t.Error("the shell must stay hidden while body.booting is set")

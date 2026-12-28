@@ -57,7 +57,7 @@ func TestClaimedTaskRenewsWhileWaitingForWorkspace(t *testing.T) {
 }
 
 func TestTaskLeaseLoopRenewsDuringPreparationAndCancelsOnRejection(t *testing.T) {
-	for _, kind := range []string{"cancel", "lost", "unauthorized", "transient"} {
+	for _, kind := range []string{"cancel", "lost", "unauthorized", "forbidden", "transient"} {
 		t.Run(kind, func(t *testing.T) {
 			var renewals atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +75,8 @@ func TestTaskLeaseLoopRenewsDuringPreparationAndCancelsOnRejection(t *testing.T)
 				case "lost":
 					w.WriteHeader(http.StatusConflict)
 					_, _ = w.Write([]byte(`{"error":"task lease lost"}`))
+				case "forbidden":
+					w.WriteHeader(http.StatusForbidden)
 				case "unauthorized":
 					w.WriteHeader(http.StatusUnauthorized)
 				default:
@@ -93,6 +95,11 @@ func TestTaskLeaseLoopRenewsDuringPreparationAndCancelsOnRejection(t *testing.T)
 			case <-ctx.Done():
 			case <-time.After(2 * time.Second):
 				t.Fatal("task preparation did not stop after cancellation or lost lease")
+			}
+			if kind == "forbidden" {
+				if err := d.reportTaskCompletion(ctx, "slow-preparation", CompleteRequest{Status: domain.RunnerTaskSuccess}); err == nil || renewals.Load() != 3 {
+					t.Fatal("continued after permission rejection")
+				}
 			}
 			if renewals.Load() < 3 {
 				t.Fatalf("preparation did not renew continuously: %d", renewals.Load())
@@ -119,5 +126,20 @@ func TestTaskLeaseStopsAtLastAcknowledgedExpiry(t *testing.T) {
 	case <-ctx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("preparation outlived its acknowledged lease after losing network")
+	}
+}
+
+func TestRetrySafetyReceiptDeadline(t *testing.T) {
+	for _, value := range []string{"10", "invalid", time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		calls := 0
+		err := retryTaskTransfer(ctx, func() error {
+			calls++
+			return runnerResponseError("POST", "/fixture", 503, nil, http.Header{"Retry-After": {value}})
+		})
+		cancel()
+		if err == nil || calls != 1 {
+			t.Fatalf("header=%q calls=%d", value, calls)
+		}
 	}
 }

@@ -20,7 +20,18 @@ function openRunFromId(id,opts={}){
   showRunDetail(id);
 }
 function updateApprovalBadge(){
-  const n=approvalItems().length;
+  const items=approvalItems(),n=items.length;
+  // 首屏可能只有运行摘要。仅在有待办和交付记录时补取关联快照。
+  const runs=state.data.runs||[];
+  if(!state.issueSnapshotReady&&!state.homeOverview&&!state.approvalContextLoading&&
+     items.some(r=>r.executionContext?.issueId&&runs.some(other=>
+       other.executionContext?.issueId===r.executionContext.issueId&&other.nodes?.deliver?.status==='succeeded'))){
+    state.approvalContextLoading=true;
+    const ticket=issueSnapshotTicket(),opt={silent:true};
+    Promise.all([api('/api/issues',opt),api('/api/tasks',opt)]).then(([issues,tasks])=>{
+      if(runs===state.data.runs&&Array.isArray(issues)&&Array.isArray(tasks)&&applyIssueSnapshot(ticket,{issues,tasks}))updateApprovalBadge();
+    }).catch(()=>{}).finally(()=>{state.approvalContextLoading=false});
+  }
   const badge=$('#approvalNavBadge');
   if(!badge)return;
   badge.hidden=!n;
@@ -1924,6 +1935,16 @@ async function renderPersonalSettings(){
 // 谁能改通用模板是平台级权限，不属于任何一个项目，也不属于个人凭据；
 // 只有平台管理员能看到「平台管理」入口。
 function renderPlatformNav(){
+  const admin=isPlatformAdmin();
+  for(const btn of document.querySelectorAll('#platformRail .nav[hidden],#platformRail .nav[data-view],#configurationNav .nav[data-view]')){
+    btn.hidden=!canOpenView(btn.dataset.view);
+  }
+  const configuration=$('#configurationNav');
+  if(configuration)configuration.hidden=!admin;
+  if(!admin&&state.currentView&&!canOpenView(state.currentView)){
+    if(state.currentView==='projects')resetProjectAdminDetail();
+    switchView('collaboration');
+  }
   const group=$('#platformNavGroup');if(!group)return;
   group.hidden=!isPlatformAdmin();
 }
@@ -1934,6 +1955,7 @@ const PLATFORM_TABS=[
   {id:'gitHostTrust',zh:'Git 主机信任',en:'Git Host Trust'},
   {id:'externalSync',zh:'外部同步',en:'External sync'},
   {id:'publicUrl',zh:'外部访问地址',en:'Public Address'},
+  {id:'storage',zh:'文件存储',en:'File storage'},
 ];
 function platformTabsHTML(active){
   return `<div class="pa-tabs-wrap platform-tabs-wrap"><div class="pa-tabs platform-tabs" id="platformTabs" role="tablist" aria-label="平台管理分区">${PLATFORM_TABS.map(t=>{
@@ -1947,6 +1969,8 @@ function platformTabPanel(id,active,body){
 }
 function setPlatformTab(host,tab){
   if(!PLATFORM_TABS.some(t=>t.id===tab))tab=PLATFORM_TABS[0].id;
+  if(tab==='storage'&&state.platformTab!=='storage')loadPlatformStorage(host);
+  if(tab!=='storage'&&state.platformTab==='storage')host.querySelector('#platformPanel-storage').replaceChildren();
   state.platformTab=tab;
   host.querySelectorAll('[data-platform-tab]').forEach(b=>{const on=b.dataset.platformTab===tab;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1});
   host.querySelectorAll('[data-platform-panel]').forEach(p=>{p.hidden=p.dataset.platformPanel!==tab});
@@ -2105,6 +2129,7 @@ function renderPlatformAdminPanel(){
     ${platformTabPanel('gitHostTrust',tab,platformSSHHostTrustHTML()+platformHTTPSHostTrustHTML()+platformHTTPHostTrustHTML())}
     ${platformTabPanel('externalSync',tab,platformSyncConfigHTML())}
     ${platformTabPanel('publicUrl',tab,platformPublicURLHTML())}
+    ${platformTabPanel('storage',tab,'')}
   `;
   bindPlatformTabs(host);
   loadPlatformAccounts(host);
@@ -2113,8 +2138,155 @@ function renderPlatformAdminPanel(){
   loadPlatformHTTPSHosts(host);
   loadPlatformSyncConfig(host);
   loadPlatformPublicURL(host);
+  if(tab==='storage')loadPlatformStorage(host);
   loadPlatformHTTPHosts(host);
   loadPlatformAdmins(host);
+}
+
+// 文件存储仅在管理员打开对应分区时读取。切走即丢弃输入的密钥。
+async function loadPlatformStorage(host) {
+  const panel = host.querySelector('#platformPanel-storage');
+  if (!panel || !isPlatformAdmin()) return;
+  const t = lfT, endpoint = '/api/platform/file-storage', actor = state.currentUser.id;
+  panel.innerHTML = `
+    <section class="platform-admin-main-card">
+      <div class="platform-admin-head">
+        <div class="platform-admin-head-meta">
+          <h2>${t('文件存储', 'File storage')}</h2>
+          <p>${t('默认将新文件存入 MySQL。保存完整配置后，新文件将存入 MinIO。', 'New files go to MySQL by default. Save a complete configuration to use MinIO for new files.')}</p>
+        </div>
+        <span class="platform-admin-count-pill platform-status-pill" data-location>${t('读取中', 'Loading')}</span>
+      </div>
+      <form class="platform-shared-key-form" autocomplete="off" method="post" novalidate>
+        <div class="platform-shared-key-grid">
+          <label class="platform-field"><span>${t('服务器地址', 'Server address')}</span>
+            <input type="url" name="endpoint" placeholder="https://minio.example.com:9000" spellcheck="false" required></label>
+          <label class="platform-field"><span>Bucket</span>
+            <input name="bucket" placeholder="loopforge" spellcheck="false" required></label>
+          <label class="platform-field"><span>Access Key</span>
+            <input type="password" name="accessKey" autocomplete="new-password" spellcheck="false"></label>
+          <label class="platform-field"><span>Secret Key</span>
+            <input type="password" name="secretKey" autocomplete="new-password" spellcheck="false"></label>
+        </div>
+        <small class="platform-field-hint" data-hint></small>
+        <div class="platform-shared-key-footer">
+          <div><button type="button" class="button ghost" data-disable hidden>${t('切回 MySQL', 'Switch to MySQL')}</button></div>
+          <div class="platform-shared-key-actions">
+            <button type="button" class="button ghost" data-test>${t('测试连接', 'Test connection')}</button>
+            <button type="submit" class="button primary">${t('保存', 'Save')}</button>
+          </div>
+        </div>
+      </form>
+      <div class="platform-field-hint" role="status" aria-live="polite" hidden></div>
+      <button type="button" class="button ghost" data-reload hidden>${t('重新读取', 'Reload')}</button>
+    </section>`;
+  const form = panel.querySelector('form'), fields = form.elements;
+  const badge = panel.querySelector('[data-location]'), message = panel.querySelector('[role=status]');
+  const disable = panel.querySelector('[data-disable]'), reload = panel.querySelector('[data-reload]');
+  const current = () => form.isConnected && isPlatformAdmin() && state.currentUser.id === actor;
+  let saved, busy = false;
+
+  function report(text, error = false) {
+    message.textContent = text;
+    message.hidden = !text;
+    message.classList.toggle('danger-text', error);
+  }
+  function draft() {
+    return {endpoint:fields.endpoint.value.trim(), bucket:fields.bucket.value.trim()};
+  }
+  function canKeep(value) {
+    return saved?.enabled && value.endpoint === saved.endpoint && value.bucket === saved.bucket;
+  }
+  form.oninput = () => {
+    report('');
+    panel.querySelector('[data-hint]').textContent = canKeep(draft())
+      ? t('密钥已保存。两项都留空可保留原密钥，更换时请同时填写。', 'Credentials saved. Leave both fields blank to keep them, or enter both to replace them.')
+      : t('首次配置或更换地址、Bucket 时，请填写两项密钥。', 'Enter both keys for a new configuration or when changing the address or bucket.');
+  };
+  function display(data) {
+    if (typeof data?.enabled !== 'boolean' || data.credentialsConfigured !== data.enabled ||
+        typeof data.endpoint !== 'string' || typeof data.bucket !== 'string' ||
+        (data.enabled ? !validAddress(data.endpoint) || !data.bucket.trim() : data.endpoint || data.bucket)) throw Error();
+    saved = {enabled:data.enabled, endpoint:data.endpoint, bucket:data.bucket};
+    fields.endpoint.value = saved.endpoint;
+    fields.bucket.value = saved.bucket;
+    fields.accessKey.value = fields.secretKey.value = '';
+    badge.textContent = t('新文件存入 ', 'New files go to ') + (saved.enabled ? 'MinIO' : 'MySQL');
+    badge.classList.toggle('is-on', saved.enabled);
+    disable.hidden = !saved.enabled;
+    form.oninput();
+  }
+  function validAddress(value) {
+    try {
+      const url = new URL(value);
+      return /^https?:\/\/[^\s/?#@\\]+\/?$/i.test(value) && !!url.hostname;
+    } catch { return false; }
+  }
+  async function request(method, body) {
+    if (busy || !current()) return;
+    busy = true;
+    for (const el of fields) el.disabled = true;
+    report(method === 'POST' ? t('正在测试连接…', 'Testing connection…') : '');
+    try {
+      const data = await api(endpoint + (method === 'POST' ? '/test' : ''), {method, body:JSON.stringify(body)});
+      if (!current()) return;
+      if (method === 'POST') {
+        if (data?.ok !== true) throw Error();
+        report(t('连接成功。测试不会保存配置。', 'Connection successful. Testing does not save changes.'));
+      } else {
+        if (method === 'PUT' && (!data?.enabled || data.bucket !== body.bucket ||
+            new URL(data.endpoint).origin !== new URL(body.endpoint).origin)) throw Error();
+        if (method === 'DELETE' && data?.enabled !== false) throw Error();
+        display(data);
+        if (method !== 'GET') report(t('文件存储设置已保存。', 'File storage settings saved.'));
+      }
+    } catch (err) {
+      // 不展示可能含密钥的服务端原始错误。
+      if (!current()) return;
+      const denied = err?.status === 401 || err?.status === 403;
+      if (denied || method === 'GET' || (method !== 'POST' && !(err?.status >= 400 && err.status < 500))) {
+        saved = null;
+        fields.accessKey.value = fields.secretKey.value = '';
+        disable.hidden = true;
+        badge.textContent = t('存储位置未知', 'Storage unknown');
+        badge.classList.remove('is-on');
+        reload.hidden = false;
+      }
+      report(denied ? t('请使用平台管理员账号重新登录。', 'Sign in again as a platform admin.')
+        : !saved ? t('无法确认当前存储位置，请重新读取。', 'Could not confirm the current storage location. Reload to check.')
+        : t('操作失败，请检查服务器地址、Bucket、密钥和访问权限。', 'Operation failed. Check the server address, bucket, credentials and permissions.'), true);
+    } finally {
+      busy = false;
+      for (const el of fields) el.disabled = !saved;
+    }
+  }
+  function submit(method) {
+    if (!saved || busy || !current()) return;
+    const data = draft(), accessKey = fields.accessKey.value, secretKey = fields.secretKey.value;
+    if (!validAddress(data.endpoint) || !data.bucket) {
+      report(t('请填写含 http:// 或 https:// 的服务器地址和 Bucket。地址不能包含路径或凭据。', 'Enter an HTTP or HTTPS server address and bucket. Omit paths and credentials.'), true);
+      return;
+    }
+    if (accessKey || secretKey || !canKeep(data)) {
+      if (!accessKey.trim() || !secretKey.trim()) {
+        report(t('请同时填写 Access Key 和 Secret Key。', 'Enter both the Access Key and Secret Key.'), true);
+        return;
+      }
+      Object.assign(data, {accessKey, secretKey});
+    }
+    return request(method, data);
+  }
+  form.onsubmit = e => { e.preventDefault(); return submit('PUT'); };
+  panel.querySelector('[data-test]').onclick = () => submit('POST');
+  reload.onclick = () => loadPlatformStorage(host);
+  disable.onclick = async () => {
+    if (saved?.enabled && current() && await afConfirm({
+      title:t('切回 MySQL', 'Switch to MySQL'),
+      message:t('新文件将存入 MySQL。历史文件仍从原位置读取，请保留原 Bucket 和读取权限。', 'New files will go to MySQL. Keep the original bucket and read permissions for existing files.'),
+      confirmText:t('切回 MySQL', 'Switch to MySQL'),
+    })) return request('DELETE');
+  };
+  await request('GET');
 }
 
 // 平台管理 → 成员账号 / 平台共享 CodeBuddy Key.

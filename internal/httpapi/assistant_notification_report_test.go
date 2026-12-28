@@ -174,3 +174,26 @@ func TestSubmitNotificationReportValidationAndModeIsolation(t *testing.T) {
 		t.Fatalf("valid failed %v", err)
 	}
 }
+
+func TestRetrySafetyReportFailureStops(t *testing.T) {
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.PutUser(domain.User{ID: 42, LoginName: "fixture", CodeBuddyAPIKey: "synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	h := &assistantHandlers{deps: &deps{repo: st}}
+	for _, cause := range []string{"insufficient credits", "HTTP 403", "unexpected EOF"} {
+		calls := 0
+		h.generate = func(context.Context, string, domain.User) (string, error) {
+			calls++
+			return "partial", errors.New(cause)
+		}
+		_, err := h.generateSOPReport(t.Context(), domain.Run{ExecutionContext: domain.TelemetryContext{ResponsibleUserID: 42}}, domain.DefaultNotificationReportModel, "fixture")
+		if calls != 1 || !errors.Is(err, notification.ErrReportCLI) {
+			t.Fatalf("calls=%d err=%v", calls, err)
+		}
+	}
+}

@@ -86,3 +86,72 @@ for (const [user, ids] of [[1, ['mine-open']], [2, ['assigned', 'run-owner']], [
 assert.deepEqual(owner.flowApproverCandidates().map(u => u.id), [1, 2, 3], 'read-only members are not offered as approvers');
 owner.state.data.projects = [{id: 'p'}];
 assert.equal(owner.flowApproverCandidates().length, users.length, 'open projects offer every user');
+
+const delegate = context({id: 2});
+delegate.state.assignedApprovals = [{...assigned, approvalOnly: true}];
+assert.equal(delegate.approvalItems()[0].approvalOnly, true);
+assert.equal(delegate.state.data.runs.length, 0, 'assigned gates do not populate run history');
+delegate.state.data.runs = [assigned];
+assert.deepEqual(delegate.approvalItems(), [assigned], 'prefer the readable run without duplicating a gate');
+
+// An already rendered card must recheck access when submitted.
+const card = context({id: 2});
+card.state.data.projects = [structuredClone(project)];
+card.state.approvalItems = card.state.data.runs = [run('review', [2], 2)];
+card.cachedRun = () => card.state.data.runs[0];
+card.failedReviewPreviews = new WeakSet();
+vm.runInContext(source('approvalCardAllowed'), card);
+const canSubmit = () => card.approvalCardAllowed('review', 'gate');
+assert.equal(canSubmit(), true);
+card.state.currentUser.isGuest = true;
+assert.equal(canSubmit(), false);
+card.state.currentUser.isGuest = false;
+card.state.data.projects[0].members[0].role = 'viewer';
+assert.equal(canSubmit(), false);
+card.state.data.projects[0].members[0].role = 'member';
+card.cachedRun().nodes.gate.approvers = {userIds: [3]};
+assert.equal(canSubmit(), false);
+card.cachedRun().nodes.gate.approvers = {userIds: [2]};
+assert.equal(canSubmit(), true);
+card.failedReviewPreviews.add(card.cachedRun());
+assert.equal(canSubmit(), false);
+assert.equal(card.approvalCardAllowed('review', 'gate', true), true);
+
+// A batch elsewhere in the graph does not change an ordinary approval.
+vm.runInContext(source('missingApprovalSource'), card);
+const mixed = {nodes: [{id: 'review'}, {id: 'pack', reviewKind: 'technical'},
+  {id: 'clean', reviewCleanup: 'pack'}], edges: [{source: 'clean', target: 'schema-review'}]};
+const unrelated = {nodes: {old: {reviewBatch: {}}}, workflowSnapshot: mixed};
+assert.equal(card.missingApprovalSource(mixed, 'review', unrelated), false);
+assert.equal(card.missingApprovalSource(mixed, 'schema-review', unrelated), true);
+const declared = {workflowSnapshot: {nodes: [{id: 'renamed', reviewSource: 'pack'}]}};
+assert.equal(card.missingApprovalSource(mixed, 'renamed', declared), true);
+assert.equal(card.missingApprovalSource(mixed, 'renamed', unrelated, declared), true);
+assert.equal(card.missingApprovalSource(mixed, 'review', unrelated, declared), false);
+
+// Test cases use the whole current receipt, including when there is only one file.
+const casesCtx = context({id: 2});
+for (const name of ['approvalExpectation', 'fullReviewManifest', 'reviewSelection']) vm.runInContext(source(name), casesCtx);
+const gate = {id: 'cases-review', type: 'approval', reviewSource: 'review-pack'};
+for (const count of [1, 2]) {
+  const refs = ['management', 'recovery'].slice(0, count).map((id, i) => ({id, sha256: String(i + 1).repeat(64)}));
+  const batch = {kind: 'cases', files: refs, digest: 'receipt'};
+  const item = {id: 'batch', workflowSnapshot: {nodes: [gate]}, nodes: {
+    [gate.id]: {status: 'waiting_approval', attempt: 3},
+    [gate.reviewSource]: {status: 'succeeded', attempt: 3, reviewBatch: batch}
+  }, artifacts: refs.map(f => ({...f, runId: 'batch', nodeId: gate.reviewSource, attempt: 3, path: 'delivery/confirmed/cases/' + f.id + '.md'}))};
+  casesCtx.cachedRun = () => item;
+  const manifest = casesCtx.fullReviewManifest(item, gate);
+  const panel = {hasAttribute: () => true, dataset: {fullManifest: manifest}};
+  const button = {dataset: {approve: item.id, node: gate.id}, closest: s => s === '[data-batch]' ? panel : null};
+  assert.ok(manifest);
+  assert.deepEqual(JSON.parse(JSON.stringify(casesCtx.reviewSelection(button).review)), {digest: batch.digest, files: refs});
+  item.nodes[gate.id].attempt++;
+  assert.throws(() => casesCtx.reviewSelection(button));
+  item.nodes[gate.id].attempt--;
+  item.artifacts.pop();
+  assert.throws(() => casesCtx.reviewSelection(button));
+  batch.files = [];
+  item.artifacts = [];
+  assert.equal(casesCtx.fullReviewManifest(item, gate), '');
+}

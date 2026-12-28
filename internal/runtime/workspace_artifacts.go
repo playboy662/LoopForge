@@ -76,6 +76,38 @@ func RestoreMissingWorkspaceArtifact(root, path, digest string, source func() (i
 	})
 }
 
+// VerifyWorkspaceArtifact rejects conflicting user edits without replacing
+// them. Also reject a symlink anywhere along an approved path.
+func VerifyWorkspaceArtifact(workspace, path, digest string) error {
+	rel, err := archivedArtifactPath(path)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for p := rel; p != "."; p = filepath.Dir(p) {
+		st, err := root.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if p == rel && !st.Mode().IsRegular() || p != rel && !st.IsDir() {
+			return fmt.Errorf("invalid archived path: %s", path)
+		}
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if digest == "" || copyArtifact(io.Discard, f, digest) != nil {
+		return fmt.Errorf("confirmed artifact mismatch: %s", path)
+	}
+	return nil
+}
+
 var ErrStaleArtifactOutput = errors.New("产物仍是上一次执行留下的文件，请为本次执行重新生成")
 
 // ArtifactOutputBaseline records the files that a rerun might inherit from

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,6 +250,7 @@ git-secret refresh-secret agent-secret sk-abcdefghijklmnopqrstuvwxyz
 
 func TestAssistantDiagnosticDownloadChecksSessionAndOwner(t *testing.T) {
 	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	t.Setenv("AGENTFLOW_PLATFORM_ADMINS", "")
 	h, owner := workbenchFixture(t)
 	if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{ID: "diag-session", ProjectID: "workbench"}); err != nil {
 		t.Fatal(err)
@@ -269,6 +271,12 @@ func TestAssistantDiagnosticDownloadChecksSessionAndOwner(t *testing.T) {
 		h.generationDiagnostics(c)
 		return w.Code, w.Body.String(), w.Header().Get("Content-Disposition")
 	}
+	if status, body, disposition := request(owner, g.SessionID); status != 403 || disposition != "" || strings.Contains(body, "NETWORK_ERROR") {
+		t.Fatalf("project owner received diagnostics: %d %s %s", status, disposition, body)
+	}
+	if err := h.repo.SetUserPlatformRole(owner.ID, domain.PlatformRoleAdmin); err != nil {
+		t.Fatal(err)
+	}
 	status, body, disposition := request(owner, g.SessionID)
 	if status != 200 || !strings.Contains(disposition, "attachment;") || !strings.Contains(body, "NETWORK_ERROR") {
 		t.Fatalf("download failed: %d %s %s", status, disposition, body)
@@ -282,6 +290,19 @@ func TestAssistantDiagnosticDownloadChecksSessionAndOwner(t *testing.T) {
 	}
 	if status, _, _ := request(owner, "different-session"); status < 400 {
 		t.Fatal("generation ID bypassed session scope")
+	}
+	if err := h.repo.SetUserPlatformRole(owner.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := request(owner, g.SessionID); status != 403 {
+		t.Fatal("revoked administrator still downloaded report")
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/diagnostics", nil)
+	h.generationDiagnostics(c)
+	if w.Code != 401 {
+		t.Fatalf("anonymous status: %d", w.Code)
 	}
 }
 
@@ -418,5 +439,97 @@ func TestAssistantDiagnosticRecordsUserCancellationTermination(t *testing.T) {
 	report, ok := h.repo.AssistantDiagnostics(u.ID, "cancel-diag-chat", g.ID)
 	if !ok || report.Termination == nil || report.Termination.Code != "USER_CANCELLED" {
 		t.Fatalf("expected USER_CANCELLED in persisted diagnostics, got %+v", report)
+	}
+}
+
+func TestAssistantDiagnosticVisibilityAcrossTranscriptAndStream(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	t.Setenv("AGENTFLOW_PLATFORM_ADMINS", "")
+	h, owner := workbenchFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	failure := &domain.AssistantFailure{Code: "PRIVATE_CODE", Phase: "PRIVATE_PHASE", Message: "请稍后重试", StatusCode: 502, Suggestion: "PRIVATE_HINT"}
+	g := domain.AssistantGeneration{ID: "diag-visibility", SessionID: "diag-private", UserID: owner.ID, Status: "running", StartedAt: now}
+	msg := domain.AssistantMessage{Role: "assistant", Content: "normal reply", CreatedAt: now, GenerationID: g.ID, Failure: failure, Unfinished: "PRIVATE_REASON"}
+	session := domain.AssistantSession{ID: g.SessionID, UserID: owner.ID, Messages: []domain.AssistantMessage{msg}}
+	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.BeginAssistantGeneration(g); err != nil {
+		t.Fatal(err)
+	}
+	g.Status, g.Failure, g.Error = "failed", failure, "PRIVATE_REASON"
+	report := newAssistantDiagnosticsCollector(g).snapshot(g)
+	if err := h.repo.CheckpointAssistantGeneration(g, report); err != nil {
+		t.Fatal(err)
+	}
+	request := func(user domain.User, path string, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+		c, w := workbenchContext(user, "GET", path, bytes.NewBuffer(nil))
+		c.Params = gin.Params{{Key: "id", Value: g.SessionID}, {Key: "generationId", Value: g.ID}}
+		handler(c)
+		return w
+	}
+	check := func(path string, handler gin.HandlerFunc, admin bool) {
+		t.Helper()
+		w := request(owner, path, handler)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, failure.Message) || strings.Contains(body, "PRIVATE_CODE") != admin ||
+			(!admin && (strings.Contains(body, "PRIVATE_") || !strings.Contains(body, `"failure":{"message":"请稍后重试"}`))) {
+			t.Fatalf("admin=%v %s status=%d: %s", admin, path, w.Code, body)
+		}
+		if strings.HasPrefix(path, "/session") && (!strings.Contains(body, msg.Content) || !strings.Contains(body, now.Format(time.RFC3339))) {
+			t.Fatalf("normal reply or timestamp lost: %s", body)
+		}
+	}
+	check("/generation?stream=1", h.generation, false)
+	reads := 0
+	assistantLiveGenerations.Store(g.ID, &assistantLiveGeneration{changed: make(chan struct{}), read: func() domain.AssistantGeneration { return g }, diagnostics: func() domain.AssistantDiagnostics { reads++; return report }})
+	defer assistantLiveGenerations.Delete(g.ID)
+	for _, admin := range []bool{false, true, false} {
+		role := ""
+		if admin {
+			role = domain.PlatformRoleAdmin
+		}
+		if err := h.repo.SetUserPlatformRole(owner.ID, role); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/session", "/session?view=recent", "/session?view=transcript"} {
+			check(path, h.session, admin)
+		}
+		check("/generation", h.generation, admin)
+		check("/generation?stream=1", h.generation, admin)
+		before := reads
+		w := request(owner, "/diagnostics", h.generationDiagnostics)
+		if (admin && (w.Code != 200 || reads != before+1)) || (!admin && (w.Code != 403 || reads != before)) {
+			t.Fatalf("admin=%v report status=%d reads=%d", admin, w.Code, reads)
+		}
+	}
+	if err := h.repo.PutUser(domain.User{LoginName: "diag-unrelated-admin"}); err != nil {
+		t.Fatal(err)
+	}
+	outsider, _ := h.repo.UserByLoginName("diag-unrelated-admin")
+	if err := h.repo.SetUserPlatformRole(outsider.ID, domain.PlatformRoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(outsider, "/diagnostics", h.generationDiagnostics); w.Code != 404 || reads != 1 {
+		t.Fatalf("private session escaped scope: %d", w.Code)
+	}
+	c, _ := workbenchContext(owner, "GET", "/session", bytes.NewBuffer(nil))
+	view := h.sanitizeAssistantSessionForViewer(c, session, owner.ID)
+	if session.Messages[0].Failure.Code != "PRIVATE_CODE" || view.Messages[0].Failure.Code != "" || !restoreAssistantActivities(view.Messages, session.Messages) || view.Messages[0].Failure.Code != "PRIVATE_CODE" {
+		t.Fatal("saving the public transcript would lose the recorded failure")
+	}
+	view.Messages[0].Failure = nil
+	view.Messages[0].Unfinished = "CLI installed"
+	if !restoreAssistantActivities(view.Messages, session.Messages) || view.Messages[0].Failure != nil || view.Messages[0].Unfinished != "CLI installed" {
+		t.Fatal("a resolved CLI setup failure was restored")
+	}
+}
+
+func TestAssistantDiagnosticSummaryOmitsUnavailableActions(t *testing.T) {
+	for _, msg := range []string{"AI 助手生成失败，具体原因见诊断信息", "AI assistant generation failed. Check the diagnostics for details.", "The assistant could not complete this reply. See the diagnostic report for details."} {
+		f := assistantFailureSummary(&domain.AssistantFailure{Message: msg, Code: "GENERATION_FAILED"})
+		if f.Message == "" || strings.Contains(f.Message, "诊断") || strings.Contains(f.Message, "diagnostic") || f.Code != "" {
+			t.Fatalf("unusable error summary: %+v", f)
+		}
 	}
 }

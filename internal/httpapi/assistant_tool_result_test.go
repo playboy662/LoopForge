@@ -252,7 +252,7 @@ func TestAssistantPlatformFieldsAndModelCatalog(t *testing.T) {
 	if !ok {
 		t.Fatal("seed user")
 	}
-	if err := st.PutProject(domain.Project{ID: "proj-fields", Name: "Fields"}); err != nil {
+	if err := st.PutProject(domain.Project{ID: "proj-fields", Name: "Fields", OwnerID: user.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutAgent(domain.AgentDefinition{ID: "proj-fields-planner", Name: "Planner", ProjectID: "proj-fields", ExecutorID: "claude", Model: "claude-opus-5-5", Prompt: "long instructions"}); err != nil {

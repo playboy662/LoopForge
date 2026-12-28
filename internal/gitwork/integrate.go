@@ -45,7 +45,10 @@ func MergeLatestIntegration(ctx context.Context, w, work, integrate, label strin
 			return nil, err
 		}
 	}
-	if err := FetchBranchHistory(ctx, w, integrate); err != nil {
+	if err := FetchBranch(ctx, w, integrate); err != nil {
+		return nil, err
+	}
+	if err := RequireMergeBase(ctx, w, "HEAD", "refs/remotes/origin/"+integrate); err != nil {
 		return nil, err
 	}
 	mergeMsg := labelled("LoopForge: merge latest "+integrate, label)
@@ -90,7 +93,10 @@ func MergeLatestRemoteBranch(ctx context.Context, w, branch string) ([]string, e
 	if branch == "" {
 		return nil, nil
 	}
-	if err := FetchBranchHistory(ctx, w, branch); err != nil {
+	if err := FetchBranch(ctx, w, branch); err != nil {
+		return nil, err
+	}
+	if err := RequireMergeBase(ctx, w, "HEAD", "refs/remotes/origin/"+branch); err != nil {
 		return nil, err
 	}
 	mergeMsg := "LoopForge: merge latest " + branch

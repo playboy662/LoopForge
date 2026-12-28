@@ -1137,7 +1137,7 @@ func knownWorkflow(store *repo.Store, id string) bool {
 	if _, ok := store.Workflow(id); ok {
 		return true
 	}
-	return id == repo.DefaultWorkflowID("tapd", "requirement") || id == repo.DefaultWorkflowID("gongfeng", "issue")
+	return id == repo.DefaultWorkflowID("tapd", "requirement")
 }
 
 func (h issuesHandlers) createIssueOnTracker(v domain.Issue, target string) (domain.Issue, error) {

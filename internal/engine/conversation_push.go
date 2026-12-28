@@ -56,7 +56,8 @@ func (e *Engine) PushConversationWorkspace(ctx context.Context, runID string, re
 	sharedTarget = strings.TrimSpace(sharedTarget)
 	ctx, cancel := context.WithTimeout(ctx, conversationPushTimeout)
 	defer cancel()
-	ctx = withGitIdentity(withRunGitCredentials(ctx, runtime.RunCredentials{GitHTTPCredentials: e.repo.GitHTTPCredentialSecrets(ctx, requesterID)}), gitUserName, gitUserEmail)
+	snapshot := e.repo.GitHTTPCredentialSecrets(ctx, requesterID)
+	ctx = withGitIdentity(withRunGitCredentials(ctx, runtime.RunCredentials{GitHTTPCredentials: snapshot}), gitUserName, gitUserEmail)
 	ctx = gitwork.WithSSHKeys(e.withSSHKnownHosts(ctx), sshKeys)
 	if runnerID := e.defaultExecutionRunner(run); runnerID != "" {
 		return e.pushConversationOnRunner(ctx, runnerID, run, repositories, requesterID, gitUserName, gitUserEmail, message, sharedTarget)
@@ -65,13 +66,26 @@ func (e *Engine) PushConversationWorkspace(ctx context.Context, runID string, re
 	if reason != "" {
 		return nil, errors.New(reason)
 	}
+	// Check every changed repository before the first local commit.
+	changed := make([]domain.RepositoryContext, 0, len(repositories))
+	for _, rc := range repositories {
+		dir := repositoryWorkspacePath(root, rc)
+		if !gitwork.HasWork(withRepositoryGit(ctx, rc), dir, repositoryBaseBranch(rc)) {
+			continue
+		}
+		if err := e.checkGitDelivery(ctx, requesterID, rc, snapshot, true); err != nil {
+			return nil, err
+		}
+		if err := gitwork.ProbeHTTPDelivery(ctx, dir, rc.CloneURL, snapshot); err != nil {
+			return nil, fmt.Errorf("%s: %w", rc.Name, err)
+		}
+		changed = append(changed, rc)
+	}
+	repositories = changed
 	heads := []domain.RunnerWorkBranchHead{}
 	for _, rc := range repositories {
 		ctx := withRepositoryGit(ctx, rc)
 		dir := repositoryWorkspacePath(root, rc)
-		if !gitwork.HasWork(ctx, dir, repositoryBaseBranch(rc)) {
-			continue
-		}
 		if err := gitwork.RequireOnWorkBranch(ctx, dir, rc.WorkBranch); err != nil {
 			return heads, fmt.Errorf("%s: %w", rc.Name, err)
 		}

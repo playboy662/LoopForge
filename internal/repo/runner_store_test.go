@@ -436,3 +436,64 @@ func TestRunnerSessionLookup(t *testing.T) {
 		t.Fatal("expired session resolved")
 	}
 }
+
+func TestRunnerInventoryGap(t *testing.T) {
+	for _, renew := range []bool{true, false} {
+		name := "heartbeat"
+		if renew {
+			name = "registration"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newTestRunner(t)
+			now := time.Now().UTC()
+			machine := domain.Runner{ID: "upgrade", OwnerUserID: 1, Runtimes: []domain.RunnerRuntime{{Provider: "codex", Status: domain.RuntimeStatusOnline, BinaryPath: "old"}}}
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			must(s.RegisterRunner(machine, false))
+			must(s.SetRunnerRuntimeAuthMode(machine.ID, "codex", domain.RuntimeAuthPersonal, now))
+			must(s.SetRunnerRuntimeStatus(machine.ID, "codex", domain.RuntimeStatusDisabled, now))
+			report := func(inventory ...domain.RunnerRuntime) {
+				now = now.Add(time.Second)
+				if renew {
+					machine.Runtimes = inventory
+					must(s.RegisterRunner(machine, true))
+				} else {
+					must(s.RunnerHeartbeat(machine.ID, domain.RunnerHeartbeat{Runtimes: inventory}, now, now.Add(time.Hour)))
+				}
+			}
+			report()
+			report(domain.RunnerRuntime{Provider: "agy", Status: domain.RuntimeStatusOnline})
+			must(s.SetRunnerRuntimeAuthMode(machine.ID, "agy", domain.RuntimeAuthPersonal, now))
+			missing, _ := s.Runner(machine.ID)
+			if missing.SupportsProvider("codex") || len(missing.Runtimes) != 1 {
+				t.Fatalf("missing CLI advertised: %+v", missing.Runtimes)
+			}
+			if s.SetRunnerRuntimeStatus(machine.ID, "codex", domain.RuntimeStatusOnline, now) == nil {
+				t.Fatal("enabled missing CLI")
+			}
+			report(domain.RunnerRuntime{Provider: "Codex", Status: domain.RuntimeStatusOnline, AuthMode: domain.RuntimeAuthLocal, BinaryPath: "new"})
+			back, _ := s.Runner(machine.ID)
+			if back.RuntimeAuthModeForUser("codex", 1) != domain.RuntimeAuthPersonal || back.SupportsProvider("codex") || len(back.Runtimes) != 1 || back.Runtimes[0].BinaryPath != "new" {
+				t.Fatalf("lost saved choice: %+v", back.Runtimes)
+			}
+			must(s.SetRunnerRuntimeStatus(machine.ID, "codex", domain.RuntimeStatusOnline, now))
+			report()
+			report(domain.RunnerRuntime{Provider: "codex", Status: domain.RuntimeStatusOnline})
+			back, _ = s.Runner(machine.ID)
+			if !back.SupportsProvider("codex") || back.RuntimeAuthModeForUser("codex", 1) != domain.RuntimeAuthPersonal {
+				t.Fatalf("lost personal login: %+v", back.Runtimes)
+			}
+			must(s.SetRunnerRuntimeAuthMode(machine.ID, "codex", domain.RuntimeAuthLocal, now))
+			report()
+			report(domain.RunnerRuntime{Provider: "codex", Status: domain.RuntimeStatusOnline, AuthMode: domain.RuntimeAuthPersonal})
+			back, _ = s.Runner(machine.ID)
+			if back.RuntimeAuthModeForUser("codex", 1) != domain.RuntimeAuthLocal || back.RuntimeAuthModeForUser("codex", 2) != domain.RuntimeAuthPersonal {
+				t.Fatalf("wrong user scope: %+v", back.Runtimes)
+			}
+		})
+	}
+}

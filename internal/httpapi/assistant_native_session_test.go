@@ -314,12 +314,11 @@ func TestSharedNativeSessionPreservesIdentityAfterInterruptedTurn(t *testing.T) 
 	}
 }
 
-// A journal that is missing, or that the provider rejects before the phase
-// produced anything, must not make the conversation permanently unusable:
+// A missing journal must not make the conversation permanently unusable:
 // the turn restarts once in a fresh native session from the full transcript,
 // and later turns resume that new session.
-func TestSharedNativeSessionRestartsAfterRejectedResume(t *testing.T) {
-	for _, mode := range []string{"missing", "rejected"} {
+func TestSharedNativeSessionRestartsAfterMissingResume(t *testing.T) {
+	for _, mode := range []string{"missing"} {
 		t.Run(mode, func(t *testing.T) {
 			h, a, b, _, session := sharedWorkbenchFixture(t)
 			dir, calls := nativeCLIRecorder(t)
@@ -390,9 +389,8 @@ func TestSharedNativeSessionRecoversFromSynthesizedContextLimit(t *testing.T) {
 	}
 }
 
-// A fresh session that the provider also rejects is reported as a failure:
-// the turn restarts at most once and never loops.
-func TestSharedNativeSessionRestartsRejectedResumeOnlyOnce(t *testing.T) {
+// A provider rejection does not prove a missing session.
+func TestSharedNativeSessionStopsRejectedResume(t *testing.T) {
 	h, a, b, _, session := sharedWorkbenchFixture(t)
 	dir, calls := nativeCLIRecorder(t)
 	session = sendNativeTurn(t, h, a, session, "第一轮")
@@ -404,8 +402,8 @@ func TestSharedNativeSessionRestartsRejectedResumeOnlyOnce(t *testing.T) {
 	c, w := workbenchContext(b, "POST", "/api/assistant/chat", bytes.NewBuffer(body))
 	h.chat(c)
 	got := calls()
-	if w.Code != 502 || len(got) != 3 || got[1].flag("--resume") == "" || got[2].flag("--session-id") == "" {
-		t.Fatalf("expected one rejected resume and one rejected fresh start: status=%d calls=%d", w.Code, len(got))
+	if w.Code != 502 || len(got) != 2 || got[1].flag("--resume") == "" {
+		t.Fatalf("expected one rejected resume without replay: status=%d calls=%d", w.Code, len(got))
 	}
 }
 

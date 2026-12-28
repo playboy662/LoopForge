@@ -1,14 +1,11 @@
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
-const SIDEBAR_WIDTH_KEY='agentflow.sidebarWidth',SIDEBAR_LAYOUT_KEY='agentflow.sidebarLayoutVersion',SIDEBAR_LAYOUT_VERSION='grasp-reference-v3';
-// Apply the Grasp reference width once before a workbench iframe can read old widths.
-if(localStorage.getItem(SIDEBAR_LAYOUT_KEY)!==SIDEBAR_LAYOUT_VERSION){localStorage.removeItem(SIDEBAR_WIDTH_KEY);localStorage.setItem(SIDEBAR_LAYOUT_KEY,SIDEBAR_LAYOUT_VERSION)}
 window.__AGENTFLOW_APP_DOMAIN__ = document.querySelector('meta[name="agentflow-app-domain"]')?.content || window.__AGENTFLOW_APP_DOMAIN__ || '';
 // Go serialises an unset time as 0001-01-01; treat that like no time at all.
 const knownTime = v => { const d = v ? new Date(v) : null; return d && d.getFullYear() > 1970 ? d : null; };
 const clone = v => v==null ? v : JSON.parse(JSON.stringify(v));
 const state = {
-  data:null, currentUser:null, authRequired:false, currentView:'', analytics:null, workflow:null, workflowSaved:null, workflowDirty:false, selectedNode:null, connectFrom:null, connectCursor:null, activeRun:null,
+  data:null, currentUser:null, authRequired:false, currentView:'', analytics:null, workflow:null, workflowSaved:null, workflowViewOnly:false, workflowDirty:false, selectedNode:null, connectFrom:null, connectCursor:null, activeRun:null,
   selectedAgent:null, selectedRun:null, selectedRunNode:null, runFilter:'all', runQuery:'', runWorkflowFilter:'',
   selectedIssue:null, projectFilter:'', projectDraft:null, requirementIssueId:null, sourceFilter:'',
   projectAdminDetailId:null, projectAdminTab:'basic', projectAdminQuery:'', projectAdminFilter:'', projectDraftFor:'', projectDraftBase:null, projectIdentCustom:false, projectIdentSeed:'', projectAdminErrors:{},
@@ -135,6 +132,7 @@ async function checkProjectAccess(){
     for(const project of previous){
       const fresh=projects.find(p=>p.id===project.id);
       if(fresh&&role(project)!==role(fresh)){
+        if(role(project)==='owner'){document.body.replaceChildren();location.reload();return}
         project.ownerId=fresh.ownerId;
         project.members=fresh.members;
         updateApprovalBadge();
@@ -791,7 +789,12 @@ function resourceIdProblem(id){
   return '';
 }
 function uid(prefix){return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`}
-const PRODUCTION_SOPS=new Set(['issue-fix-production','requirement-development-production']);
+// The upgraded catalog still resolves these retired IDs for existing bindings only.
+function retainedTemplate(id){
+  return ['generic-backend-delivery','generic-product-delivery','generic-frontend-delivery','issue-fix-production'].includes(id)
+    && (state.data.workflows||[]).some(w=>w.generic&&w.id==='generic-full-delivery')
+    && !(state.data.workflows||[]).some(w=>w.id===id);
+}
 function catalogOwned(projectId){return !!state.projectFilter&&projectId===state.projectFilter}
 function catalogForeign(projectId){return !!projectId&&projectId!==state.projectFilter}
 function catalogShared(projectId,shared){return !projectId||(!!shared&&projectId!==state.projectFilter)}
@@ -1043,9 +1046,20 @@ async function hydrateTemplateSourceRoles(wf=state.workflow){
     return false;
   }
 }
+// Resolve nested templates by ID without adding them to any catalog or picker.
+async function hydrateWorkflowStages(wf=state.workflow){
+  if(!wf||(!catalogGeneric(wf)&&!workflowTemplateSource(wf)))return false;
+  const ids=[...new Set((wf.nodes||[]).filter(n=>n.type==='sop').map(n=>n.sopWorkflowId))].filter(id=>id&&!state.data.workflows.some(w=>w.id===id));
+  if(!ids.length)return false;
+  const stages=await Promise.all(ids.map(id=>api('/api/workflows/'+encodeURIComponent(id),{silent:true}).catch(()=>null)));
+  if(state.workflow?.id!==wf.id)return false;
+  const items=stages.filter((w,i)=>w?.id===ids[i]&&(w.generic||(w.projectId===wf.projectId&&workflowTemplateSource(w))));
+  state.workflowStages={id:wf.id,items};
+  return true;
+}
 async function refreshGenericWorkflowRoles(){
-  const [generic,source]=await Promise.all([hydrateGenericWorkflowRoles(),hydrateTemplateSourceRoles()]);
-  if(generic||source){
+  const [generic,source,stages]=await Promise.all([hydrateGenericWorkflowRoles(),hydrateTemplateSourceRoles(),hydrateWorkflowStages()]);
+  if(generic||source||stages){
     renderCanvas();
     renderProperties();
   }
@@ -1070,8 +1084,9 @@ function scopedRuns(runs){const pid=state.projectFilter,list=runs||[];return pid
 function isSOPRun(r){return r?.kind!=='workspace'}
 function sopRuns(runs){return (runs||[]).filter(isSOPRun)}
 function preferredWorkflow(){
-  const usable=catalogWorkflows().filter(w=>w.status!=='archived'),enabled=usable.filter(w=>!w.disabled),mine=enabled.filter(w=>catalogOwned(w.projectId)),ownAll=usable.filter(w=>catalogOwned(w.projectId));
-  return mine.find(w=>w.id==='issue-fix-production')||mine[0]||enabled.find(w=>w.id==='issue-fix-production')||enabled[0]||ownAll.find(w=>w.id==='issue-fix-production')||ownAll[0]||usable[0]||null;
+  const usable=catalogWorkflows().filter(w=>w.status!=='archived'),enabled=usable.filter(w=>!w.disabled);
+  const bound=(state.data.projects||[]).find(p=>p.id===state.projectFilter)?.workflowId;
+  return enabled.find(w=>w.id===bound)||enabled.find(w=>catalogOwned(w.projectId))||enabled[0]||usable.find(w=>catalogOwned(w.projectId))||usable[0]||null;
 }
 function syncWorkflowToProject(){
   if(state.workflow&&!catalogGeneric(state.workflow)&&catalogVisible(state.workflow.projectId,state.workflow.shared))return;
@@ -1216,6 +1231,7 @@ async function boot(){
     if(linkedProject){state.projectFilter=linkedProject;rememberActiveProject(linkedProject)}
     else missingWorkflowLinkToast();
   }
+  state.workflowViewOnly=!!linkedWorkflow&&routePart(2)==='view';
   state.workflow = clone(restoreOpenWorkflow());
   state.workflowSaved = clone(state.workflow);
   state.workflowDirty = false;
@@ -1287,6 +1303,7 @@ async function boot(){
   else switchView(view);
   settleBootLoader();
   if(!state.homeOverview&&!['approvals','issues','runs','sops'].includes(state.currentView))preloadApprovalBadge();
+  if(state.currentView!=='approvals'&&state.authRequired)void refreshAssignedApprovals();
   restoreRequirementComposer();
 }
 const BOOT_LOADER_CHAT_TIMEOUT_MS=8000;
@@ -1698,24 +1715,6 @@ function bind(){
   $('.platform-sidebar .brand')?.addEventListener('click',()=>switchView('collaboration'));
   $('.rail-brand') && ($('.rail-brand').onclick=()=>switchView('collaboration'));
   $('#railUserBadge') && ($('#railUserBadge').onclick=()=>switchView('settings'));
-  (function bindSidebarResize(){
-    const KEY=SIDEBAR_WIDTH_KEY,MIN=220,MAX=420,wide=matchMedia('(min-width:1001px)'),sidebar=$('.platform-sidebar');
-    const handle=document.createElement('button');handle.type='button';handle.className='sidebar-resize';handle.title='拖动调整侧栏宽度，双击恢复默认';handle.setAttribute('aria-label','调整侧栏宽度');sidebar.append(handle);
-    const clamp=px=>Math.round(Math.min(MAX,Math.max(MIN,px)));
-    const apply=()=>{const saved=Number(localStorage.getItem(KEY));if(wide.matches&&saved)document.documentElement.style.setProperty('--sidebar-w',clamp(saved)+'px');else document.documentElement.style.removeProperty('--sidebar-w')};
-    const save=px=>{localStorage.setItem(KEY,String(clamp(px)));apply()};
-    apply();wide.addEventListener('change',apply);
-    window.addEventListener('storage',event=>{if(!event.key||event.key===KEY||event.key===SIDEBAR_LAYOUT_KEY)apply()});
-    handle.onpointerdown=ev=>{
-      if(ev.button!==0)return;ev.preventDefault();
-      const startX=ev.clientX,startW=sidebar.getBoundingClientRect().width;
-      handle.setPointerCapture(ev.pointerId);document.body.classList.add('sidebar-resizing');
-      handle.onpointermove=move=>document.documentElement.style.setProperty('--sidebar-w',clamp(startW+move.clientX-startX)+'px');
-      handle.onpointerup=handle.onpointercancel=()=>{handle.onpointermove=handle.onpointerup=handle.onpointercancel=null;document.body.classList.remove('sidebar-resizing');save(sidebar.getBoundingClientRect().width)};
-    };
-    handle.ondblclick=()=>{localStorage.removeItem(KEY);apply()};
-    handle.onkeydown=ev=>{const cur=sidebar.getBoundingClientRect().width;if(ev.key==='ArrowRight'){ev.preventDefault();save(cur+16)}if(ev.key==='ArrowLeft'){ev.preventDefault();save(cur-16)}};
-  })();
   $('#dashImportTAPD')&&($('#dashImportTAPD').onclick=openImportTAPDModal);
   $('#dashNewRequirement').onclick=openRequirementWizard;
   $('#dashNewRun').onclick=()=>switchView('issues');
@@ -2109,11 +2108,18 @@ function settingsSidebarExpanded(){
 }
 let settingsSidebarEntryFrame=0;
 let settingsSidebarWasManaged=false;
-const settingsManagementViews=['settings','assistant','projects','bots','projectCredentials','sops','flow','runs','aiSchedules','agents','mcp','rules','skills','knowledge','runners','sandboxes','evolution','guide','platform'];
+const personalViews=['settings','guide','runs','aiSchedules','runners'];
+const settingsManagementViews=['assistant','bots','projectCredentials','sops','flow','agents','mcp','rules','skills','knowledge','sandboxes','evolution','platform'];
 const settingsRouteMotion=matchMedia('(prefers-reduced-motion: reduce)');
 let settingsRouteTransition=null;
 let settingsRouteApplying=false;
 function isSettingsManagementView(name){return settingsManagementViews.includes(name)}
+function canOpenView(name){
+  if(isPlatformAdmin())return true;
+  if(name==='projects')return (state.data?.projects||[]).some(canManageProjectSettings);
+  if(isSettingsManagementView(name)||name==='management')return false;
+  return true;
+}
 function settingsRouteSurface(name){
   if(isSettingsManagementView(name)){
     const card=$('#settingsSidebar'),nav=card?.querySelector('nav');
@@ -2183,7 +2189,6 @@ function startSettingsRouteTransition(name){
   // Grasp keeps its card mounted: only the navigation inside it changes mode.
   // Suppress the host's unrelated two/three-column grid interpolation here.
   document.body.classList.add('settings-mode-switch');
-  if(home?.geometry.width>0)document.documentElement.style.setProperty('--sidebar-w',`${home.geometry.width+2}px`);
   const hold=nav=>{
     if(!nav||transition.held.some(held=>held.nav===nav))return;
     const doc=nav.ownerDocument;
@@ -2309,11 +2314,16 @@ function restoredView(){
   if(hash==='access')return 'guide';
   if(['assets','dockerfiles','environments'].includes(hash))return 'sandboxes';
   if(hash==='playbooks')return 'sops';
-  if(hash==='management')return 'settings';
+  if(['settings','management'].includes(hash)&&personalViews.includes(routePart(1))){
+    const next=location.hash.replace(/^#\/?(?:settings|management)\//,'#/');
+    history.replaceState(history.state,'',next);
+    return routePart(0);
+  }
+  if(hash==='management')return 'assistant';
   if(titles[hash])return hash;
   const saved=localStorage.getItem('agentflow.activeView');
   if(saved==='playbooks')return 'sops';
-  if(saved==='management')return 'settings';
+  if(saved==='management')return 'assistant';
   if(titles[saved]&&saved!=='dashboard')return saved;
   return 'collaboration';
 }
@@ -2414,12 +2424,16 @@ function savedWorkflowId(){
   const id=state.workflow?.id||'';
   return id&&(state.data?.workflows||[]).some(w=>w.id===id)?id:'';
 }
-function flowViewHash(){const id=savedWorkflowId();return id?`#/flow/${encodeURIComponent(id)}`:'#/flow'}
+function flowViewHash(){
+  const id=savedWorkflowId();
+  return id?`#/flow/${encodeURIComponent(id)}${state.workflowViewOnly?'/view':''}`:'#/flow';
+}
 function restoreOpenWorkflow(){
   const id=flowRouteId();
   // An explicit ?projectId pins the project, so only a LOOP visible there is
   // restored; otherwise the link may follow a template or another project.
   const route=linkedWorkflowRoute(id);
+  if(state.workflowViewOnly&&id)return route?.workflow||null;
   return route?.workflow||openableWorkflow(localStorage.getItem('agentflow.activeWorkflow')||'')||preferredWorkflow();
 }
 function rememberOpenWorkflow(){
@@ -2449,18 +2463,23 @@ async function selectProject(projectId){
   if(frame?.contentWindow)frame.contentWindow.postMessage({type:'agentflow-project-context',projectId},location.origin);
   closeScheduleJobModal();
   if(state.projectFilter!==projectId&&state.drawerOpen)closeIssueDrawer();
+  if(state.projectFilter!==projectId){
+    clearRunDetailCache();
+    if(state.currentView==='runs')showRunList();
+  }
   state.projectFilter=projectId;state.selectedIssue=null;
   updateApprovalBadge();
   if(followProjectDetail){
     const tab=state.projectAdminTab;
     resetProjectAdminDetail();
-    if(projectId&&(state.data?.projects||[]).some(p=>p.id===projectId)){state.projectAdminDetailId=projectId;state.projectAdminTab=tab}
+    if(projectId&&(state.data?.projects||[]).some(p=>p.id===projectId&&canManageProjectSettings(p))){state.projectAdminDetailId=projectId;state.projectAdminTab=tab}
     // Only realign the settings page's own projects route. A hash that is
     // already navigating elsewhere (e.g. a #/flow/<id> LOOP link to another
     // project) must survive the switch, or applyHashRoute never switches to
     // that view afterwards.
     if(activeViewName()==='projects'&&parseProjectAdminRoute(location.hash)?.id){const next=projectAdminHash(state.projectAdminDetailId||'',state.projectAdminTab);if(location.hash!==next)history.replaceState(history.state,'',next)}
   }
+  if(state.currentView==='runs')refreshRuns(true,true);
   if(state.currentView==='aiSchedules')refreshAISchedules();
   if(state.currentView==='runners')refreshRunners(true);
   rememberActiveProject(state.projectFilter);
@@ -2480,13 +2499,14 @@ async function selectProject(projectId){
 }
 async function applyFlowRoute(){
   const id=flowRouteId();
-  if(!id||state.workflow?.id===id)return;
+  const viewOnly=routePart(2)==='view';
+  if(!id||(state.workflow?.id===id&&!!state.workflowViewOnly===viewOnly))return;
   const route=linkedWorkflowRoute(id);
   const project=route?.project||'';
   const wf=route?.workflow||null;
   if(!wf){missingWorkflowLinkToast();rememberOpenWorkflow();return}
   if(state.workflowDirty&&!(await afConfirm({title:'未保存更改',message:'当前流程有未保存修改，切换将放弃这些修改。继续？',danger:true}))){rememberOpenWorkflow();return}
-  if(flowRouteId()!==id)return;
+  if(flowRouteId()!==id||(routePart(2)==='view')!==viewOnly)return;
   if(project){
     // Open the linked LOOP first so the project switch keeps it instead of
     // falling back to that project's default LOOP.
@@ -2497,10 +2517,12 @@ async function applyFlowRoute(){
       rememberOpenWorkflow();return;
     }
   }
+  state.workflowViewOnly=viewOnly;
   state.workflow=clone(wf);
   state.workflowSaved=clone(wf);
   state.workflowDirty=false;
-  state.selectedNode=null;
+  state.selectedNode=null;state.connectFrom=null;state.connectCursor=null;state.renamingNode=null;
+  flowHistory.clear();
   localStorage.setItem('agentflow.activeWorkflow',id);
   renderWorkflowMeta();renderCanvas();renderProperties();
   refreshGenericWorkflowRoles();reloadMissingWorkflowRoles();
@@ -2528,6 +2550,7 @@ function persistView(name,push=false){
     const id=new URL(location.href).searchParams.get('chatSession')||collaborationRouteId();
     if(id)next='#/collaboration/'+encodeURIComponent(id);
   }
+  if(routePart(0)===name&&personalViews.includes(name)&&location.hash.includes('?')&&!next.includes('?'))next+=location.hash.slice(location.hash.indexOf('?'));
   if(location.hash===next)return;
   // push=true 时压入新历史记录，让浏览器「后退」能在平台页面间回退；
   // 否则原地替换，避免 boot 时把首个视图压栈。
@@ -2541,13 +2564,14 @@ function switchView(name){
   if(name==='access')name='guide';
   if(['assets','dockerfiles','environments'].includes(name))name='sandboxes';
   if(name==='playbooks')name='sops';
-  if(name==='management')name='settings';
+  if(name==='management')name='assistant';
+  if(!canOpenView(name))name='collaboration';
   const assetViews=['rules','skills','sandboxes'];
   const targetView=assetViews.includes(name)?'assets':name;
   if(!titles[name]||!$(`#${targetView}View`)){name='collaboration'}
-  // 手敲 #/platform 或者从别的账号留下的 localStorage 恢复进来，都要挡住。
-  if(name==='platform'&&!isPlatformAdmin())name='collaboration';
   const previous=activeViewName();
+  if(previous==='aiSchedules'&&name!=='aiSchedules'&&$('#scheduleModal')?.classList.contains('open'))closeScheduleJobModal();
+  const newSchedule=name==='aiSchedules'&&routePart(0)==='aiSchedules'&&routePart(1)==='__new__';
   if(previous==='projects'&&name!=='projects'&&projectAdminDirty()){
     const detailHash=projectAdminHash(state.projectAdminDetailId,state.projectAdminTab);
     return confirmDiscardProjectDraft().then(discard=>{
@@ -2612,7 +2636,7 @@ function switchView(name){
   setSettingsSidebarExpanded(!narrowSettings?isPureManagement:staying?settingsSidebarExpanded():!!prevView&&!isSettingsManagementView(previous));
   $('#managementEntry')?.classList.toggle('active', isPureManagement);
   $('#railSettingsEntry')?.classList.toggle('active', isPureManagement);
-  const noSidebarViews = ['issues', 'approvals', 'observability'];
+  const noSidebarViews = ['issues', 'approvals', 'observability','projects',...personalViews];
   document.body.classList.toggle('no-sidebar', noSidebarViews.includes(name));
   document.body.classList.toggle('chat-next-active', name==='collaboration');
   if(name==='collaboration'||isPureManagement)mountNativeChat();
@@ -2662,7 +2686,7 @@ function switchView(name){
   }
   if(name==='issues'){refreshIssues();renderSync();const issueId=new URL(location.href).searchParams.get('issueId');if(issueId)openIssueDetail(issueId)}
 
-  if(name==='aiSchedules'){renderScheduleJobs();refreshAISchedules()}
+  if(name==='aiSchedules'){renderScheduleJobs();refreshAISchedules();if(newSchedule)openScheduleJobModal('assistant')}
   if(name==='bots')loadBots();
   if(name==='assistant')loadAssistantSettings();
   if(name==='evolution'&&typeof renderEvolutionView==='function')renderEvolutionView();

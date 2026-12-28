@@ -98,6 +98,9 @@ func prepareNativeOpenCodeCommand(ctx context.Context, sandbox *processSandbox, 
 // Resolve the executable in the same container, working directory and PATH as
 // the actual run. The version subprocess needs none of the bound credentials.
 func (s *dockerSandbox) openCodeVersion(ctx context.Context, command CommandSpec, cliPath string) string {
+	return s.executorCLIVersion(ctx, command, cliPath, AgentCLIOpenCode)
+}
+func (s *dockerSandbox) executorCLIVersion(ctx context.Context, command CommandSpec, cliPath, provider string) string {
 	ctx, cancel := context.WithTimeout(ctx, cliVersionTimeout)
 	defer cancel()
 	args := []string{"exec"}
@@ -120,7 +123,7 @@ func (s *dockerSandbox) openCodeVersion(ctx context.Context, command CommandSpec
 		WorkingDir: command.WorkingDir,
 	}
 	args = append(args, dockerProcessArgv(probe)...)
-	return cliVersionFromOutput(AgentCLIOpenCode, runCLIVersionProbe(exec.CommandContext(ctx, "docker", args...)))
+	return cliVersionFromOutput(provider, runCLIVersionProbe(exec.CommandContext(ctx, "docker", args...)))
 }
 
 const dockerOpenCodeVersion = `set -eu

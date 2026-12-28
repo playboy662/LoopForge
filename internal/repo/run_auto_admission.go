@@ -36,13 +36,16 @@ func validProjectAutoRun(run domain.Run) bool {
 // TryAdmitRunOnCandidate reserves a slot and inserts a new, bound run atomically.
 // A lost slot or a revoked grant leaves the caller free to try the next machine.
 func (r *RunsRepo) TryAdmitRunOnCandidate(run domain.Run, key string) (bool, error) {
+	if r.runners.ExecutionScoped() {
+		return false, ErrRunnerProjectDenied
+	}
 	runnerID, shared := strings.CutPrefix(key, runnerBucketPrefix)
 	run.ConcurrencyExempt = shared
 	if !validProjectAutoRun(run) || unboundProjectAutoRun(run) || key != runAdmissionBucketKey(run) {
 		return false, fmt.Errorf("invalid project auto-assignment target %q", key)
 	}
 	admitted := false
-	err := r.DB.Transaction(func(tx *gorm.DB) error {
+	err := fileTransaction(r.DB, r.issues.users, func(tx *gorm.DB) error {
 		if err := lockAdmissionGate(r.deps, tx, key); err != nil {
 			return err
 		}
@@ -88,6 +91,9 @@ func (r *RunsRepo) TryAdmitRunOnCandidate(run domain.Run, key string) (bool, err
 // EnqueueProjectAutoRun writes the frozen SOP to its elastic project queue.
 // Queued runs have no execution lease or reservation on any machine.
 func (r *RunsRepo) EnqueueProjectAutoRun(run domain.Run) error {
+	if r.runners.ExecutionScoped() {
+		return ErrRunnerProjectDenied
+	}
 	if !validProjectAutoRun(run) || !unboundProjectAutoRun(run) {
 		return fmt.Errorf("invalid unbound project auto-assignment run")
 	}
@@ -100,7 +106,7 @@ func (r *RunsRepo) EnqueueProjectAutoRun(run domain.Run) error {
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = now
 	}
-	return r.DB.Transaction(func(tx *gorm.DB) error {
+	return fileTransaction(r.DB, r.issues.users, func(tx *gorm.DB) error {
 		if err := r.persistRun(tx, run, runRow{}); err != nil {
 			return err
 		}
@@ -130,6 +136,9 @@ func (r *RunsRepo) PromoteQueuedRuns() ([]string, error) {
 // PromoteQueuedRunsWithAuto merges each machine's fixed queue with the
 // compatible elastic runs. No transaction locks more than one machine.
 func (r *RunsRepo) PromoteQueuedRunsWithAuto(eval *AutoAssignEvaluator) ([]string, error) {
+	if s := r.runners.scope; s != nil {
+		return r.promoteBucket(runnerAdmissionBucketKey(s.Runner), queuedAutoPlans{})
+	}
 	var raw []*string
 	if err := r.DB.Model(&runRow{}).Where("status = ?", "queued").Distinct("quota_bucket").Pluck("quota_bucket", &raw).Error; err != nil {
 		return nil, err
@@ -288,6 +297,7 @@ func (r *RunsRepo) promoteBucket(key string, plans queuedAutoPlans) ([]string, e
 		}
 		var queued []runRow
 		q := tx.Select("id", "quota_bucket", "revision").Where(buckets, args...).Where("status = ?", "queued")
+		q = r.runners.scopedRuns(q)
 		if next := plans.next; next != nil {
 			q = q.Where("(queue_entered_at IS NULL OR queue_entered_at < ? OR (queue_entered_at = ? AND created_at IS NULL) OR (queue_entered_at, created_at, id) < (?, ?, ?))",
 				next.QueueEntered, next.QueueEntered, next.QueueEntered, next.Created, next.ID)
@@ -322,6 +332,15 @@ func (r *RunsRepo) promoteQueuedRun(tx *gorm.DB, row runRow, key string, runner 
 	values := map[string]any{
 		"status": "running", "admission_state": "held", "quota_bucket": key, "revision": gorm.Expr("revision + 1"),
 		"updated_at": now, "cancel_requested": false, "pause_requested": false, "owner_instance_id": "", "lease_until": nil,
+	}
+	if r.runners.ExecutionScoped() {
+		cur, err := r.takeRunForUpdate(tx, row.ID)
+		if err != nil {
+			return false, err
+		}
+		if !r.runners.scopedRun(tx, runFromRow(cur), true) {
+			return false, nil
+		}
 	}
 	automatic := strings.HasPrefix(*row.QuotaBucket, projectAutoBucketPrefix)
 	if automatic {

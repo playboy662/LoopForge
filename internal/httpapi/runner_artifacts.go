@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -45,7 +48,12 @@ func (h *runnersHandlers) runnerTaskOutputFile(c *gin.Context) {
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": domain.ErrArtifactTooLarge.Error()})
 		return
 	}
-	blob, err := h.repo.SaveArtifactBlob(c.Request.Context(), task.RunID, domain.RunnerOutputBlobID(task.ID, path), c.Request.Body)
+	var source io.Reader = c.Request.Body
+	digest := sha256.New()
+	if task.Invocation.ReviewAttempt > 0 {
+		source = io.TeeReader(io.LimitReader(source, domain.MaxSOPArtifactBytes+1), digest)
+	}
+	blob, err := h.repo.SaveArtifactBlob(c.Request.Context(), task.RunID, domain.RunnerOutputBlobID(task.ID, path), source)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, domain.ErrArtifactTooLarge) {
@@ -53,6 +61,13 @@ func (h *runnersHandlers) runnerTaskOutputFile(c *gin.Context) {
 		}
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
+	}
+	// An idempotent PUT may return an existing blob without consuming the body.
+	if task.Invocation.ReviewAttempt > 0 {
+		if _, err := io.Copy(io.Discard, source); err != nil || fmt.Sprintf("%x", digest.Sum(nil)) != blob.SHA256 {
+			c.JSON(http.StatusConflict, gin.H{"error": "review upload differs from stored envelope"})
+			return
+		}
 	}
 	c.JSON(http.StatusOK, blob)
 }

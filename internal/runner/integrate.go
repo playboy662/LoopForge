@@ -45,6 +45,14 @@ func integrateTaskRepositories(ctx context.Context, workspace string, inv *domai
 	if inv == nil {
 		return results, nil
 	}
+	for _, r := range inv.Repositories {
+		if strings.TrimSpace(r.WorkBranch) == "" || strings.TrimSpace(r.IntegrateBranch) == "" {
+			continue
+		}
+		if err := probeRunnerDelivery(ctx, filepath.Join(workspace, safeRunnerRepoDir(r.Dir)), r, inv); err != nil {
+			return results, err
+		}
+	}
 	for _, repo := range inv.Repositories {
 		work, integrate := strings.TrimSpace(repo.WorkBranch), strings.TrimSpace(repo.IntegrateBranch)
 		if work == "" || integrate == "" {

@@ -17,10 +17,11 @@ import (
 const artifactBlobChunkBytes = 4 << 20
 
 type runArtifactBlobRow struct {
-	RunID  string `gorm:"primaryKey;size:64"`
-	ID     string `gorm:"primaryKey;size:64"`
-	Size   int64
-	Digest string `gorm:"size:64"`
+	ObjectID string `gorm:"size:32;not null;default:'';comment:文件对象编号，空表示数据库正文" json:"-"`
+	RunID    string `gorm:"primaryKey;size:64"`
+	ID       string `gorm:"primaryKey;size:64"`
+	Size     int64
+	Digest   string `gorm:"size:64"`
 }
 
 func (runArtifactBlobRow) TableName() string { return "run_artifact_blobs" }
@@ -36,7 +37,7 @@ func (runArtifactBlobChunk) TableName() string { return "run_artifact_blob_chunk
 
 func (r *RunsRepo) SaveArtifactBlob(ctx context.Context, runID, id string, source io.Reader) (domain.ArtifactBlob, error) {
 	var blob domain.ArtifactBlob
-	err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := fileTransaction(r.DB.WithContext(ctx), r.issues.users, func(tx *gorm.DB) error {
 		var err error
 		blob, err = saveArtifactBlob(tx, runID, id, source)
 		return err
@@ -61,6 +62,17 @@ func saveArtifactBlob(tx *gorm.DB, runID, id string, source io.Reader) (domain.A
 	row = runArtifactBlobRow{RunID: runID, ID: id}
 	if err := tx.Create(&row).Error; err != nil {
 		return domain.ArtifactBlob{}, err
+	}
+	o, err := batch(tx).save(tx, source, domain.MaxSOPArtifactBytes)
+	if errors.Is(err, errFileLimit) {
+		return domain.ArtifactBlob{}, domain.ErrArtifactTooLarge
+	}
+	if err != nil {
+		return domain.ArtifactBlob{}, err
+	}
+	if o.ID != "" {
+		row.Size, row.Digest, row.ObjectID = o.Size, o.Digest, o.ID
+		return row.blob(), tx.Model(&row).Updates(map[string]any{"size": o.Size, "digest": o.Digest, "object_id": o.ID}).Error
 	}
 	hash := sha256.New()
 	buf := bytes.NewBuffer(make([]byte, 0, artifactBlobChunkBytes))
@@ -103,9 +115,19 @@ func (r *RunsRepo) ArtifactBlob(ctx context.Context, runID, id string) (domain.A
 }
 
 func (r *RunsRepo) OpenArtifactBlob(ctx context.Context, runID, id string) (domain.ArtifactBlob, io.ReadCloser, error) {
-	blob, err := r.ArtifactBlob(ctx, runID, id)
-	if err != nil {
-		return blob, nil, err
+	db := r.DB.WithContext(ctx)
+	var row runArtifactBlobRow
+	if err := db.Where("run_id = ? AND id = ?", runID, id).Take(&row).Error; err != nil {
+		return domain.ArtifactBlob{}, nil, err
+	}
+	blob := row.blob()
+	if row.ObjectID != "" {
+		o, e := lookupObject(db, row.ObjectID, domain.MaxSOPArtifactBytes)
+		if e != nil || o.Size != row.Size || o.Digest != row.Digest {
+			return blob, nil, ErrFileStorage
+		}
+		body, e := o.open(db, r.issues.users)
+		return blob, body, e
 	}
 	rows, err := r.DB.WithContext(ctx).Model(&runArtifactBlobChunk{}).Select("data").
 		Where("run_id = ? AND blob_id = ?", runID, id).Order("sequence").Rows()

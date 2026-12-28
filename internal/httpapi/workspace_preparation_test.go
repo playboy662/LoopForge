@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"agentflow/internal/domain"
@@ -58,6 +59,19 @@ func TestWorkspacePreparationAPISeparatesReadersAndWriters(t *testing.T) {
 	if code, _ := call(viewer, "POST"); code != 403 {
 		t.Fatal("viewer could execute preparation", code)
 	}
+	phase := new(atomic.Value)
+	phase.Store("restore")
+	h.workspacePreparing.Store(run.ID, phase)
+	if code, body := call(peer, "GET"); code != 200 || !strings.Contains(body, `"phase":"restore"`) {
+		t.Fatal(code, body)
+	}
+	if code, _ := call(out, "GET"); code != 403 {
+		t.Fatal("unauthorized progress", code)
+	}
+	if code, body := call(peer, "POST"); code != 409 || !strings.Contains(body, "workspace_busy") {
+		t.Fatal(code, body)
+	}
+	h.workspacePreparing.Delete(run.ID)
 	code, body := call(peer, "POST")
 	if code != 200 || !strings.Contains(body, `"status":"ready"`) {
 		t.Fatal(code, body)

@@ -13,7 +13,7 @@ const LOOP_NAME = '走查缺陷修复 LOOP（五执行器）';
 const USER_DATA = [LOOP_NAME, '测试验证', '人工验收', '开发实现', '发起 MR', 'count_words 多个空格和换行计数错误', '只看测试报告'];
 
 const run = {
-  id: 'run-gate', projectId: 'p1', status: 'waiting', workflowId: 'sweep-fix', createdAt: '2026-11-29T02:00:00Z',
+  id: 'run-gate', updatedAt:new Date().toISOString(), projectId: 'p1', status: 'waiting', workflowId: 'sweep-fix', createdAt: '2026-11-29T02:00:00Z',
   executionContext: { responsibleUserId: 7, projectId: 'p1', issueId: 'gh-3' },
   workflowSnapshot: {
     id: 'sweep-fix', name: LOOP_NAME, version: 1, revision: 1,

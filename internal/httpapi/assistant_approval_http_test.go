@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -97,7 +98,7 @@ func TestClaudeCodeApprovalUsesOnlyConfiguredAuthScheme(t *testing.T) {
 			if !ok {
 				t.Fatal("Claude approval target did not resolve")
 			}
-			if _, status, err := postApprovalHTTP(t.Context(), target, map[string]any{"model": target.Model}); status != http.StatusUnauthorized || err == nil || attempts.Load() != 1 {
+			if _, status, _, err := postApprovalHTTP(t.Context(), target, map[string]any{"model": target.Model}); status != http.StatusUnauthorized || err == nil || attempts.Load() != 1 {
 				t.Fatalf("unexpected approval result: attempts=%d status=%d err=%v", attempts.Load(), status, err)
 			}
 		})
@@ -108,16 +109,16 @@ func TestRunAssistantApprovalHTTPProtocolsAndDowngrades(t *testing.T) {
 	t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	allowJSON := `{"outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"已核对"}`
 
-	t.Run("anthropic_messages_with_bearer_fallback_and_thinking_downgrade", func(t *testing.T) {
+	t.Run("anthropic_messages_with_thinking_downgrade", func(t *testing.T) {
 		attempts := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			attempts++
 			if r.URL.Path != "/v1/messages" || r.Header.Get("anthropic-version") != "2023-06-01" {
 				t.Fatalf("bad path/header: %s %v", r.URL.Path, r.Header)
 			}
-			// Reject x-api-key, accept Bearer.
-			if r.Header.Get("Authorization") != "Bearer sk-test" {
-				http.Error(w, "need bearer", http.StatusUnauthorized)
+			// Only send the selected authentication scheme.
+			if r.Header.Get("x-api-key") != "sk-test" {
+				http.Error(w, "need api key", http.StatusUnauthorized)
 				return
 			}
 			var body map[string]any
@@ -127,13 +128,13 @@ func TestRunAssistantApprovalHTTPProtocolsAndDowngrades(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"content":[{"type":"thinking","thinking":"..."},{"type":"text","text":` + mustJSON(allowJSON) + `}]}`))
+			_, _ = w.Write([]byte(`{"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"..."},{"type":"text","text":` + mustJSON(allowJSON) + `}]}`))
 		}))
 		defer srv.Close()
 
 		target := approvalHTTPTarget{Protocol: runtime.AgentCLIProtocolMessages, Endpoint: srv.URL + "/v1/messages", APIKey: "sk-test", Model: "hy4"}
 		res, err := runAssistantApprovalHTTP(context.Background(), target, "policy", "{}")
-		if err != nil || !res.allows() || attempts != 4 {
+		if err != nil || !res.allows() || attempts != 2 {
 			t.Fatalf("res=%+v err=%v attempts=%d", res, err, attempts)
 		}
 	})
@@ -147,9 +148,9 @@ func TestRunAssistantApprovalHTTPProtocolsAndDowngrades(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/v1/responses":
-				_, _ = w.Write([]byte(`{"output":[{"type":"reasoning","content":[{"type":"text","text":"..."}]},{"type":"message","content":[{"type":"output_text","text":` + mustJSON(allowJSON) + `}]}]}`))
+				_, _ = w.Write([]byte(`{"object":"response","status":"completed","output":[{"type":"reasoning","content":[{"type":"text","text":"..."}]},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + mustJSON(allowJSON) + `}]}]}`))
 			case "/v1/chat/completions":
-				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + mustJSON(allowJSON) + `}}]}`))
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":` + mustJSON(allowJSON) + `}}]}`))
 			default:
 				http.NotFound(w, r)
 			}
@@ -187,7 +188,7 @@ func TestRunAssistantApprovalHTTPProtocolsAndDowngrades(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"internal thought","thought":true},{"text":` + mustJSON(allowJSON) + `}]}}]}`))
+			_, _ = w.Write([]byte(`{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"internal thought","thought":true},{"text":` + mustJSON(allowJSON) + `}]}}]}`))
 		}))
 		defer srv.Close()
 
@@ -203,7 +204,7 @@ func TestRunAssistantApprovalHTTPProtocolsAndDowngrades(t *testing.T) {
 		}
 	})
 
-	t.Run("fatal_404_on_openai_vs_non_fatal_404_on_gemini", func(t *testing.T) {
+	t.Run("fatal_404_on_openai_and_gemini", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "model not found", http.StatusNotFound)
 		}))
@@ -212,7 +213,7 @@ func TestRunAssistantApprovalHTTPProtocolsAndDowngrades(t *testing.T) {
 		_, err := runAssistantApprovalHTTP(context.Background(), approvalHTTPTarget{
 			Protocol: runtime.AgentCLIProtocolChat, Endpoint: srv.URL + "/chat/completions", APIKey: "k", Model: "missing",
 		}, "policy", "{}")
-		var fatal errApprovalHTTPFatal
+		var fatal errApprovalStopped
 		if !errors.As(err, &fatal) {
 			t.Fatalf("chat 404 should be fatal, got %T %v", err, err)
 		}
@@ -220,8 +221,8 @@ func TestRunAssistantApprovalHTTPProtocolsAndDowngrades(t *testing.T) {
 		_, err = runAssistantApprovalHTTP(context.Background(), approvalHTTPTarget{
 			Protocol: runtime.AgentCLIProtocolGemini, Endpoint: srv.URL + "/v1beta/models/alias:generateContent", APIKey: "k", Model: "alias",
 		}, "policy", "{}")
-		if errors.As(err, &fatal) {
-			t.Fatalf("gemini 404 should allow CLI fallback, got fatal %v", err)
+		if !errors.As(err, &fatal) {
+			t.Fatalf("gemini 404 should stop, got %v", err)
 		}
 	})
 }
@@ -307,7 +308,7 @@ func TestResolveApprovalCustomAPITargetAndFallback(t *testing.T) {
 			t.Errorf("side-effect target missing from review request: %s", capturedBody)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + mustJSON(`{"outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"自定义 API 审查通过"}`) + `}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":` + mustJSON(`{"outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"自定义 API 审查通过"}`) + `}}]}`))
 	}))
 	defer srv.Close()
 
@@ -390,7 +391,7 @@ func TestProbeApprovalReviewModelsAllProtocolsAndStoredKey(t *testing.T) {
 	}
 
 	// 2. Anthropic messages with /v1 suffix avoids /v1/v1/models duplication.
-	res = probe(`{"protocol":"messages","baseUrl":"` + srv.URL + `/v1","apiKey":"sk-anth"}`)
+	res = probe(`{"protocol":"messages","baseUrl":"` + srv.URL + `/v1","apiKey":"x-api-key sk-anth"}`)
 	if res.Error != "" || len(res.Models) != 2 || res.Models[1].Name != "Claude Haiku 4.5" {
 		t.Fatalf("messages probe=%+v", res)
 	}
@@ -502,7 +503,7 @@ func TestApprovalHTTPEgressAndRedirectProtection(t *testing.T) {
 		}
 	})
 
-	t.Run("policy_rejection_skips_local_cli_fallback_while_ordinary_error_falls_back", func(t *testing.T) {
+	t.Run("policy_and_unknown_outcomes_stop_before_cli", func(t *testing.T) {
 		origCLI := approvalReviewCLIRunner
 		cliCalls := 0
 		approvalReviewCLIRunner = func(ctx context.Context, req assistantCLIRequest, user domain.User, onEvent func(assistantStreamEvent)) (string, string, error) {
@@ -611,7 +612,7 @@ func TestApprovalHTTPEgressAndRedirectProtection(t *testing.T) {
 			t.Fatalf("egress block in custom API must abort candidate fallback: res=%+v cliCalls=%d", res, cliCalls)
 		}
 
-		// 4. Ordinary transport/server failure (HTTP 500 on allowed IP) still falls back to CLI.
+		// 4. An unknown result must not cascade into the CLI.
 		t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32,::1/128")
 		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upstream temporary failure", http.StatusInternalServerError)
@@ -620,8 +621,8 @@ func TestApprovalHTTPEgressAndRedirectProtection(t *testing.T) {
 
 		fallbackUser := domain.User{ID: 1, CodexAPIKey: "sk-codex", CodexBaseURL: errSrv.URL + "/v1"}
 		got, err := runAssistantApprovalReviewWithEffort(context.Background(), input, fallbackUser, "codex:gpt-4.1-mini", "low")
-		if err != nil || !got.allows() || cliCalls != 1 {
-			t.Fatalf("ordinary 500 should fall back to CLI: got=%+v err=%v cliCalls=%d", got, err, cliCalls)
+		if err == nil || got.allows() || cliCalls != 0 {
+			t.Fatalf("500 should stop before CLI: got=%+v err=%v cliCalls=%d", got, err, cliCalls)
 		}
 	})
 
@@ -792,4 +793,279 @@ func mockMultiAddrDNSResolver(t *testing.T, addrs []netip.Addr) *net.Resolver {
 func mustJSON(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
+}
+
+func TestApprovalHTTPRetryBudget(t *testing.T) {
+	t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32")
+	const limited = `{"error":{"code":"rate_limit_exceeded","message":"rate limit"}}`
+	const ok = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"outcome\":\"deny\",\"risk_level\":\"high\",\"user_authorization\":\"low\",\"rationale\":\"unsafe\"}"}}]}`
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body, after string
+		calls       int
+		recover     bool
+	}{
+		{"recover", 429, limited, "", 2, true},
+		{"overload", 529, `{"error":{"type":"overloaded_error"}}`, "", 2, true},
+		{"exhaust", 429, limited, "", 3, false},
+		{"per minute", 429, `{"error":{"code":"rate_limit_exceeded","type":"tokens","message":"Rate limit reached on tokens per min. Please try again in 1s."}}`, "", 2, true},
+		{"conflicting detail", 429, `{"error":{"code":"rate_limit_exceeded","type":"tokens","message":"Rate limit reached on tokens per min. Please try again in 1s. Account suspended"}}`, "", 1, false},
+		{"unknown detail", 429, `{"error":{"code":"rate_limit_exceeded","message":"secret-marker"}}`, "", 1, false},
+		{"billing", 429, `{"error":{"code":"rate_limit_exceeded","message":"账户已欠费"}}`, "", 1, false},
+		{"expired", 429, `{"error":{"code":"rate_limit_exceeded","message":"API key expired"}}`, "", 1, false},
+		{"suspended", 503, `{"error":{"type":"overloaded_error","message":"account suspended"}}`, "", 1, false},
+		{"quota", 429, `{"error":{"code":"insufficient_quota","type":"rate_limit_error"}}`, "1", 1, false},
+		{"localized exhausted", 429, `{"error":{"code":"rate_limit_exceeded","message":"账户额度已耗尽，请充值"}}`, "", 1, false},
+		{"not authorized", 429, `{"error":{"code":"rate_limit_exceeded","message":"not authorized for this model"}}`, "", 1, false},
+		{"credits", 429, `{"error":{"code":"rate_limit_exceeded","message":"credits exhausted secret-marker"}}`, "", 1, false},
+		{"conflicting auth", 429, `{"error":{"code":"rate_limit_exceeded","type":"authentication_error"}}`, "", 1, false},
+		{"escaped quota", 429, `{"error":{"code":"rate_limit_exceeded","message":"\u989d\u5ea6\u4e0d\u8db3"}}`, "", 1, false},
+		{"permission", 429, `{"error":{"code":"rate_limit_exceeded","message":"permission denied"}}`, "", 1, false},
+		{"nested output", 429, `{"error":{"code":"rate_limit_exceeded","output_text":"partial"}}`, "", 1, false},
+		{"incomplete", 200, strings.Replace(ok, "{", `{"status":"incomplete",`, 1), "", 1, false},
+		{"conflicting wait", 429, limited, "0,900", 1, false},
+		{"ambiguous", 429, "unknown", "", 1, false},
+		{"auth", 401, "secret-marker", "", 1, false},
+		{"permission", 403, "secret-marker", "", 1, false},
+		{"invalid", 400, "invalid model", "", 1, false},
+		{"unknown", 502, "secret-marker", "", 1, false},
+		{"partial", 200, `{"choices":[`, "", 1, false},
+		{"output", 429, `{"choices":[],"error":{"code":"rate_limit_exceeded"}}`, "", 1, false},
+		{"outside budget", 429, limited, "600", 1, false},
+		{"bad delay", 429, limited, "invalid", 1, false},
+		{"shared budget", 429, limited, "", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if tc.name == "shared budget" && n == 1 {
+					http.Error(w, "reasoning_effort unsupported", 400)
+					return
+				}
+				if tc.recover && n == 2 {
+					io.WriteString(w, ok)
+					return
+				}
+				w.Header().Set("Retry-After", tc.after)
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			result, err := runAssistantApprovalHTTP(t.Context(), approvalHTTPTarget{Protocol: runtime.AgentCLIProtocolChat, Endpoint: srv.URL, APIKey: "synthetic", Model: "fixture"}, "policy", "{}")
+			if int(calls.Load()) != tc.calls || (err == nil) != tc.recover || tc.recover && result.Outcome != "deny" {
+				t.Fatalf("calls=%d result=%v err=%v", calls.Load(), result, err)
+			}
+			if err != nil && (strings.Contains(err.Error(), "secret-marker") || !strings.Contains(err.Error(), fmt.Sprintf("attempt %d/3", tc.calls))) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestApprovalHTTPRetryTiming(t *testing.T) {
+	for _, op := range []string{"dial", "read", "write"} {
+		_, retry := approvalFailure(0, nil, &net.OpError{Op: op, Err: syscall.ECONNREFUSED})
+		if retry != (op == "dial") {
+			t.Fatalf("op=%s retry=%v", op, retry)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	for header, want := range map[string]time.Duration{"": 400 * time.Millisecond, "2": 2 * time.Second, now.Add(time.Minute).Format(http.TimeFormat): time.Minute} {
+		if got, ok := approvalRetryDelay(header, 2, now); !ok || got != want {
+			t.Fatalf("delay %q: %v", header, got)
+		}
+	}
+	t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, `{"error":{"type":"rate_limit_error"}}`, 429)
+		time.AfterFunc(50*time.Millisecond, cancel)
+	}))
+	defer srv.Close()
+	_, err := runAssistantApprovalHTTP(ctx, approvalHTTPTarget{Protocol: runtime.AgentCLIProtocolChat, Endpoint: srv.URL}, "", "")
+	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
+		t.Fatalf("calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+func TestApprovalHTTPStopsCandidateReplay(t *testing.T) {
+	t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32")
+	orig := approvalReviewCLIRunner
+	defer func() { approvalReviewCLIRunner = orig }()
+	cliCalls := 0
+	approvalReviewCLIRunner = func(context.Context, assistantCLIRequest, domain.User, func(assistantStreamEvent)) (string, string, error) {
+		cliCalls++
+		return "", "", errors.New("insufficient credits secret-marker")
+	}
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, `{"error":{"code":"rate_limit_exceeded"}}`, 429)
+	}))
+	defer srv.Close()
+	h, u := workbenchFixture(t)
+	u.CodexAPIKey = "fixture"
+	u.ClaudeCodeAPIKey = "fixture"
+	for _, prefs := range []domain.AssistantPreferences{
+		{ApprovalReviewMode: domain.ApprovalReviewModeAPI, ApprovalReviewAPI: &domain.ApprovalReviewAPIConfig{Protocol: runtime.AgentCLIProtocolChat, Model: "fixture", BaseURL: srv.URL, APIKey: "fixture"}},
+		{ApprovalReviewModel: "claude-code:sonnet"},
+	} {
+		if _, err := h.repo.PutAssistantPreferences(u.ID, prefs); err != nil {
+			t.Fatal(err)
+		}
+		reviewer := h.approvalReviewer(assistantRequest{Model: "codex:default"}, u, nil)
+		res := reviewer(t.Context(), "rules_save", "save", map[string]any{"id": "fixture"})
+		if res.Outcome != "unavailable" || strings.Contains(res.Rationale, "secret-marker") || hits.Load() != 3 {
+			t.Fatalf("result=%v HTTP=%d", res, hits.Load())
+		}
+		if prefs.ApprovalReviewAPI != nil {
+			if cliCalls != 0 || !strings.Contains(res.Rationale, "attempt 3/3") {
+				t.Fatalf("cli=%d result=%v", cliCalls, res)
+			}
+		} else if cliCalls != 1 || !strings.Contains(res.Rationale, "QUOTA_EXCEEDED") {
+			t.Fatalf("cli=%d result=%v", cliCalls, res)
+		}
+	}
+}
+
+func TestRetrySafetyMixedApprovalCannotWrite(t *testing.T) {
+	t.Setenv(approvalEgressAllowCIDRsEnv, "127.0.0.1/32")
+	for _, prefix := range []string{"", `"error":{"code":"insufficient_quota"},`, `"success":false,`, `"ok":false,`, `"error_code":"insufficient_quota",`, `"code":403,`, `"status_code":429,`, `"business_error":"failed",`} {
+		mixed := prefix != ""
+		var hits, writes atomic.Int32
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hits.Add(1)
+			if n == 1 {
+				w.WriteHeader(429)
+				io.WriteString(w, `{"error":{"code":"rate_limit_exceeded"}}`)
+				return
+			}
+			if mixed {
+				io.WriteString(w, strings.Replace(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"outcome\":\"allow\",\"risk_level\":\"low\",\"user_authorization\":\"high\",\"rationale\":\"OK\"}"}}]}`, "{", "{"+prefix, 1))
+				return
+			}
+			io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"outcome\":\"allow\",\"risk_level\":\"low\",\"user_authorization\":\"high\",\"rationale\":\"OK\"}"}}]}`)
+		}))
+		h, u := workbenchFixture(t)
+		h.api = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writes.Add(1)
+			io.WriteString(w, `{"id":"r","projectId":"workbench"}`)
+		})
+		_, err := h.repo.PutAssistantPreferences(u.ID, domain.AssistantPreferences{ApprovalReviewMode: domain.ApprovalReviewModeAPI, ApprovalReviewAPI: &domain.ApprovalReviewAPIConfig{Protocol: runtime.AgentCLIProtocolChat, BaseURL: s.URL, Model: "test", APIKey: "fake"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := withAssistantExecMode(t.Context(), assistantExecModeForApproval(AssistantApprovalAssisted))
+		ctx = withAssistantApprovalReviewer(ctx, h.approvalReviewer(assistantRequest{Model: "default"}, u, nil))
+		_, err = h.callAssistantPlatform(ctx, u, "workbench", assistantMCPCall{Tool: "rules_save", Arguments: map[string]any{"body": map[string]any{"id": "r", "projectId": "workbench"}}})
+		s.Close()
+		t.Log("mixed", mixed, "review requests", hits.Load(), "writes", writes.Load(), err)
+		if hits.Load() != 2 || mixed && writes.Load() != 0 || !mixed && writes.Load() != 1 {
+			t.Error("unconfirmed action")
+		}
+	}
+}
+
+func TestRetrySafetyNoChatWriteReplay(t *testing.T) {
+	h, u := workbenchFixture(t)
+	n := 0
+	writes := 0
+	h.deps.api = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writes++
+		io.WriteString(w, `{"id":"sample","projectId":"workbench"}`)
+	})
+	h.generate = func(ctx context.Context, prompt string, user domain.User) (string, error) {
+		n++
+		agentToolSessions.mu.Lock()
+		var session *AgentToolSession
+		for _, s := range agentToolSessions.sessions {
+			if s.ChatSessionID == "retry-write" {
+				session = s
+			}
+		}
+		agentToolSessions.mu.Unlock()
+		if session == nil {
+			t.Fatal("no session")
+		}
+		gw := &agentToolGateway{deps: h.deps}
+		out, err := gw.callTool(ctx, session, []byte(`{"name":"agentflow__rules_save","arguments":{"body":{"id":"sample","projectId":"workbench","name":"fixture"}}}`))
+		t.Log(n, session.terminalToolsOnly(), err, out["isError"])
+		return "", nil
+	}
+	c, w := workbenchContext(u, "POST", "/api/assistant/chat", bytes.NewBufferString(`{"sessionId":"retry-write","projectId":"workbench","approvalMode":"auto","messages":[{"role":"user","content":"保存规则"}]}`))
+	h.chat(c)
+	t.Log("generate", n, "tool writes", writes, "status", w.Code)
+	if n != 1 || writes != 1 {
+		t.Error("not exactly once")
+	}
+}
+
+func TestRetrySafetyRouteBeforeSending(t *testing.T) {
+	user := domain.User{AgentCLICredentials: map[string]domain.AgentCLICredential{
+		runtime.AgentCLIAntigravity: {APIKey: "fake", Protocol: domain.AgentCLIProtocolGemini},
+	}}
+	if _, ok := resolveApprovalHTTPTarget(user, "agy:gemini-4-carbon-medium"); ok {
+		t.Fatal("CLI alias sent to HTTP")
+	}
+	for _, protocol := range []string{runtime.AgentCLIProtocolMessages, runtime.AgentCLIProtocolGemini} {
+		key, mode := approvalAPIAuth(protocol, "https://proxy.example", "Bearer fake")
+		if key != "fake" || mode != domain.ClaudeCodeAuthBearer {
+			t.Fatal("explicit bearer ignored")
+		}
+	}
+	for _, raw := range []string{
+		`{"outcome":"deny","outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"ok"}`,
+		`{"outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"ok"}{}`,
+	} {
+		if _, err := decodeAssistantApprovalReview(raw); err == nil {
+			t.Fatal("conflicting decision accepted")
+		}
+	}
+}
+
+func TestApprovalHTTPRequiresCompleteDecision(t *testing.T) {
+	const ok = `{"provider":"compat","prompt_filter_results":[{"prompt_index":0,"content_filter_results":{"hate":{"filtered":false,"severity":"safe"}}}],"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"decision"}}]}`
+	if text, err := extractApprovalHTTPText(runtime.AgentCLIProtocolChat, []byte(ok)); err != nil || text != "decision" {
+		t.Fatal(text, err)
+	}
+	for _, tc := range [][2]string{
+		{`"finish_reason":"stop",`, ""},
+		{`"finish_reason":"stop"`, `"finish_reason":"stop","finish_details":{"type":"content_filter"}`},
+		{`"filtered":false`, `"filtered":true`},
+		{`"role":"assistant"`, `"role":"assistant","access_denied":true`},
+		{`"role":"assistant"`, `"role":"assistant","err":"permission denied"`},
+		{`"role":"assistant"`, `"role":"user"`},
+		{`"content":"decision"`, `"content":[{"type":"text","text":"x"},{"type":"text","text":"y"}]`},
+	} {
+		if _, err := extractApprovalHTTPText(runtime.AgentCLIProtocolChat, []byte(strings.Replace(ok, tc[0], tc[1], 1))); err == nil {
+			t.Errorf("accepted %s", tc[1])
+		}
+	}
+}
+
+func TestApprovalHTTPOptionalMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		protocol, raw string
+		valid         bool
+	}{
+		{runtime.AgentCLIProtocolChat, `{"choices":[{"finish_reason":"stop","native_finish_reason":"stop","message":{"role":"assistant","reasoning":null,"reasoning_details":[],"content":"ok"}}]}`, true},
+		{runtime.AgentCLIProtocolChat, `{"choices":[{"finish_reason":"stop","native_finish_reason":"content_filter","message":{"role":"assistant","content":"ok"}}]}`, false},
+		{runtime.AgentCLIProtocolChat, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","reasoning_details":[{"error":"refused"}],"content":"ok"}}]}`, false},
+		{runtime.AgentCLIProtocolGemini, `{"candidates":[{"finishReason":"STOP","finishMessage":"done","logprobsResult":null,"content":{"role":"model","parts":[{"text":"ok"}]}}]}`, true},
+		{runtime.AgentCLIProtocolGemini, `{"candidates":[{"finishReason":"STOP","finishMessage":"filtered","content":{"role":"model","parts":[{"text":"ok"}]}}]}`, false},
+		{runtime.AgentCLIProtocolGemini, `{"candidates":[{"finishReason":"SAFETY","finishMessage":"done","content":{"role":"model","parts":[{"text":"ok"}]}}]}`, false},
+		{runtime.AgentCLIProtocolResponses, `{"object":"response","status":"completed","metadata":{"status":"draft","code":"123"},"output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}]}`, true},
+		{runtime.AgentCLIProtocolMessages, `{"type":"message","role":"assistant","stop_reason":"end_turn","stop_details":{"error":"denied"},"content":[{"type":"text","text":"ok"}]}`, false},
+	} {
+		text, err := extractApprovalHTTPText(tc.protocol, []byte(tc.raw))
+		if (err == nil) != tc.valid || tc.valid && text != "ok" {
+			t.Errorf("%s: %q %v", tc.raw, text, err)
+		}
+	}
 }

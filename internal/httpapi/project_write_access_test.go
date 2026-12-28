@@ -8,6 +8,7 @@ import (
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -479,8 +480,11 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 					t.Fatalf("non-member %s %s: got %d", route.method, base+route.suffix, w.Code)
 				}
 			}
-			if w := request(viewer, http.MethodPost, base+"/session"); w.Code != http.StatusOK {
-				t.Fatalf("viewer session %s: got %d %s", base, w.Code, w.Body.String())
+			if w := request(viewer, http.MethodPost, base+"/session"); w.Code != http.StatusForbidden {
+				t.Fatalf("viewer opened unrelated preview: %d", w.Code)
+			}
+			if w := request(owner, http.MethodPost, base+"/session"); w.Code != http.StatusOK {
+				t.Fatalf("owner session %s: got %d %s", base, w.Code, w.Body.String())
 			}
 			if w := request(viewer, http.MethodPut, base+"/sites/1/backend"); w.Code != http.StatusForbidden {
 				t.Fatalf("viewer site write %s: got %d", base, w.Code)
@@ -582,8 +586,12 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 		if w := request(other, "GET", path); w.Code != 403 {
 			t.Fatalf("non-member GET %s: want 403, got %d %s", path, w.Code, w.Body.String())
 		}
-		if w := request(viewer, "GET", path); w.Code != 200 {
-			t.Fatalf("viewer GET %s: want 200, got %d %s", path, w.Code, w.Body.String())
+		want := 200
+		if path == "/api/runs/r1" || path == "/api/tasks/t1" {
+			want = 403
+		}
+		if w := request(viewer, "GET", path); w.Code != want {
+			t.Fatalf("viewer GET %s: want %d, got %d %s", path, want, w.Code, w.Body.String())
 		}
 		if w := request(admin, "GET", path); w.Code != 200 {
 			t.Fatalf("admin GET %s: want 200, got %d %s", path, w.Code, w.Body.String())
@@ -671,4 +679,158 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 			t.Fatalf("%s /api/issues?projectId=p1: want 1, got %d %+v", name, w.Code, list)
 		}
 	}
+}
+
+// The issue author, project role and actual run actor can all be different.
+func TestRunRecordIsolation(t *testing.T) {
+	f := newApproverFixture(t)
+	const pid = "approver-project"
+	p, _ := f.store.Project(pid)
+	p.Members[0].Role = "maintainer"
+	p.Members[1].Role = "viewer"
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(f.store.PutProject(p))
+	must(f.store.PutProject(domain.Project{ID: "elsewhere", OwnerID: f.designated.ID}))
+	must(f.store.PutIssue(domain.Issue{ID: "linked", ProjectID: pid, Title: "example"}))
+	must(f.store.PutUser(domain.User{LoginName: "records-admin"}))
+	admin, _ := f.store.UserByLoginName("records-admin")
+	_, err := f.store.GrantPlatformAdmin(admin.LoginName)
+	must(err)
+	put := func(id, project, issue, parent, kind string, uid int64) {
+		must(f.store.PutRun(domain.Run{ID: id, Kind: kind, Status: "succeeded", ExecutionContext: domain.TelemetryContext{ProjectID: project, IssueID: issue, ParentRunID: parent, ResponsibleUserID: uid}, Artifacts: []domain.Artifact{{ID: "result-" + id, Name: "result", Content: "example", RunID: id}}}))
+	}
+	put("mine", pid, "linked", "", "", f.designated.ID)
+	put("peer", pid, "linked", "", "", f.bystander.ID)
+	put("child", pid, "linked", "peer", "", f.bystander.ID)
+	put("issue-only", "", "linked", "", "", f.bystander.ID)
+	put("orphan", pid, "", "", "", 0)
+	put("personal", "", "", "", "", f.bystander.ID)
+	put("unowned", "", "", "", "", 0)
+	put("private-ws", "", "", "", domain.RunKindWorkspace, f.bystander.ID)
+	put("other-project", "elsewhere", "", "", "", f.owner.ID)
+	must(f.store.PutTask(domain.Task{ID: "peer-task", IssueID: "linked", RunID: "peer", Status: "completed"}))
+	get := func(user domain.User, path string, want int) []byte {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		f.api.ServeHTTP(rec, authedRequest(t, httptest.NewRequest("GET", path, nil), user))
+		if rec.Code != want {
+			t.Fatalf("%s %s got %d want %d", user.LoginName, path, rec.Code, want)
+		}
+		return rec.Body.Bytes()
+	}
+	check := func(user domain.User, path string, want ...string) {
+		t.Helper()
+		var rows []domain.Run
+		must(json.Unmarshal(get(user, path, 200), &rows))
+		ids := map[string]bool{}
+		for _, row := range rows {
+			ids[row.ID] = true
+		}
+		if len(ids) != len(want) {
+			t.Fatalf("%s %s got %v want %v", user.LoginName, path, ids, want)
+		}
+		for _, id := range want {
+			if !ids[id] {
+				t.Fatalf("missing %s from %v", id, ids)
+			}
+		}
+	}
+	check(f.designated, "/api/runs", "mine", "other-project")
+	check(f.bystander, "/api/runs", "peer", "child", "issue-only", "personal", "private-ws")
+	check(f.bystander, "/api/runs?projectId="+pid, "peer", "child", "issue-only")
+	check(f.owner, "/api/runs", "mine", "peer", "child", "issue-only", "orphan")
+	check(admin, "/api/runs", "mine", "peer", "child", "issue-only", "orphan", "other-project")
+	check(f.designated, "/api/issues/linked/runs", "mine")
+	check(f.bystander, "/api/issues/linked/runs", "peer", "child", "issue-only")
+	for _, suffix := range []string{"", "/logs", "/logs.txt", "/telemetry", "/stream", "/artifacts/result-peer?download=1", "/preview/download", "/workspace/tree", "/eval/stream"} {
+		get(f.designated, "/api/runs/peer"+suffix, 403)
+	}
+	get(f.designated, "/api/tasks/peer-task", 403)
+	if bytes.Contains(get(f.designated, "/api/tasks", 200), []byte("peer-task")) {
+		t.Fatal("unrelated task visible")
+	}
+	get(f.bystander, "/api/tasks/peer-task", 200)
+	get(f.bystander, "/api/runs/peer/artifacts/result-peer?download=1", 200)
+	get(f.owner, "/api/runs/child", 200)
+	get(f.owner, "/api/runs/other-project", 403)
+	get(admin, "/api/runs/orphan", 200)
+	get(admin, "/api/runs/personal", 403)
+	get(admin, "/api/runs/private-ws/artifacts/result-private-ws", 403)
+	get(f.bystander, "/api/runs/issue-only", 200)
+	p, _ = f.store.Project(pid)
+	p.Members = p.Members[:1]
+	must(f.store.PutProject(p))
+	check(f.bystander, "/api/runs", "personal", "private-ws")
+	get(f.bystander, "/api/runs/peer/logs", 403)
+	get(f.bystander, "/api/runs/issue-only", 403)
+}
+
+func TestRunRecordDesignatedApprovalOnly(t *testing.T) {
+	f := newApproverFixture(t)
+	run := f.waitingRun(t, "decision")
+	run.ExecutionContext.ResponsibleUserID = f.owner.ID
+	run.Input = "private input"
+	run.Nodes["build"].Output = "private result"
+	run.WorkflowSnapshot.Nodes[1].TaskPrompt = "check release"
+	if err := f.store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, "GET", "/api/runs/decision", nil, 403)
+	rows := requestJSONAuthed[[]domain.Run](t, f.api, f.designated, "GET", "/api/approvals/pending", nil, 200)
+	if len(rows) != 1 || rows[0].Input != "" || rows[0].Nodes["build"] != nil || rows[0].Nodes["gate"] == nil || len(rows[0].Artifacts) != 0 || rows[0].WorkflowSnapshot.Nodes[1].TaskPrompt != "check release" {
+		t.Fatal("incorrect approval projection")
+	}
+	if got := requestJSONAuthed[[]domain.Run](t, f.api, f.bystander, "GET", "/api/approvals/pending", nil, 200); len(got) != 0 {
+		t.Fatal("approval visible to bystander")
+	}
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, "POST", "/api/runs/decision/approve", map[string]any{"nodeId": "gate"}, 200)
+	if got := requestJSONAuthed[[]domain.Run](t, f.api, f.designated, "GET", "/api/approvals/pending", nil, 200); len(got) != 0 {
+		t.Fatal("ended approval remained visible")
+	}
+}
+
+func TestRunRecordAssignedMaterials(t *testing.T) {
+	f := newApproverFixture(t)
+	r := f.waitingRun(t, "parallel")
+	r.Status = "running"
+	r.ExecutionContext.ResponsibleUserID = f.owner.ID
+	r.WorkflowSnapshot.Nodes[1].ReviewSource = "build"
+	r.WorkflowSnapshot.Nodes = append(r.WorkflowSnapshot.Nodes, domain.WorkflowNode{ID: "cleanup", Type: "script", ReviewCleanup: "build"})
+	r.Nodes["cleanup"] = &domain.NodeRun{NodeID: "cleanup", Status: "succeeded", Attempt: 1}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("review")))
+	r.Nodes["build"].Output = "private"
+	r.Nodes["build"].ReviewBatch = &domain.ReviewBatch{Kind: "cases", Digest: "receipt", Files: []domain.ReviewFile{{ID: "approved", SHA256: digest}}}
+	r.Artifacts = []domain.Artifact{
+		{ID: "approved", RunID: r.ID, NodeID: "build", Attempt: 1, Path: "delivery/confirmed/cases/test.md", Name: fmt.Sprintf("review-%x", sha256.Sum256([]byte("cases/test.md"))), Content: "review", SHA256: digest},
+		{ID: "other", RunID: r.ID, NodeID: "gate", Attempt: 1, Name: "other", Content: "private"},
+	}
+	if err := f.store.PutRun(r); err != nil {
+		t.Fatal(err)
+	}
+	rows := requestJSONAuthed[[]domain.Run](t, f.api, f.designated, "GET", "/api/approvals/pending", nil, 200)
+	if len(rows) != 1 || len(rows[0].Artifacts) != 1 || rows[0].Artifacts[0].Content != "" || rows[0].Nodes["build"] == nil || rows[0].Nodes["build"].Output != "" || rows[0].Nodes["build"].ReviewBatch == nil {
+		t.Fatalf("invalid projection: %+v", rows)
+	}
+	check := func(u domain.User, method, suffix string, want int) {
+		w := httptest.NewRecorder()
+		f.api.ServeHTTP(w, authedRequest(t, httptest.NewRequest(method, "/api/runs/parallel"+suffix, nil), u))
+		if w.Code != want || want == 200 && w.Body.String() != "review" {
+			t.Fatalf("%s %s: %d %s", method, suffix, w.Code, w.Body.String())
+		}
+	}
+	check(f.designated, "GET", "/artifacts/approved", 200)
+	check(f.designated, "GET", "/artifacts/other", 403)
+	check(f.bystander, "GET", "/artifacts/approved", 403)
+	check(f.designated, "DELETE", "", 403)
+	for _, suffix := range []string{"/cancel", "/pause", "/resume", "/pass"} {
+		check(f.designated, "POST", suffix, 403)
+	}
+	batch := rows[0].Nodes["build"].ReviewBatch
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, "POST", "/api/runs/parallel/approve", domain.HumanDecision{NodeID: "gate", Expected: &domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: batch.Files}}, 200)
+	check(f.designated, "GET", "/artifacts/approved", 403)
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"unicode/utf8"
 
 	"agentflow/internal/locale"
@@ -154,11 +153,6 @@ func (h *assistantHandlers) freshPhasePromptWithCompactLevel(req assistantReques
 	return prompt
 }
 
-// assistantResumeRejectedRe matches providers refusing a replayed native
-// journal: a 400/422, or the wording CodeBuddy, Claude and OpenAI-compatible
-// gateways use for a transcript whose structure they reject.
-var assistantResumeRejectedRe = regexp.MustCompile(`(?i)(must end with a user message|request parameters were rejected|invalid_request_error|invalid request|tool_use[^\n]*without[^\n]*tool_result|unexpected[^\n]*tool_use_id|missing[^\n]*tool_result|each tool_use[^\n]*must have[^\n]*tool_result|(?:status|status code|http)[ =:]*(?:400|422)\b|\b(?:400|422) bad request)`)
-
 // assistantContextLimitExceeded reports whether err failed because the
 // conversation exceeded the model's context window.
 func assistantContextLimitExceeded(ctx context.Context, err error) bool {
@@ -176,12 +170,7 @@ func assistantPhaseProgress(ev assistantStreamEvent) bool {
 	return false
 }
 
-// assistantResumeRecoverable reports whether resuming a native session failed
-// because the journal itself is unusable (missing, overflowed its context
-// window, or rejected by the provider) rather than for a reason a fresh
-// session would hit again or that the user must fix: cancellation,
-// credentials, an unavailable execution machine, a missing CLI, rate limits,
-// quota or network failures.
+// Rebuild only a missing journal or an explicitly oversized context.
 func assistantResumeRecoverable(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
@@ -196,16 +185,7 @@ func assistantResumeRecoverable(ctx context.Context, err error) bool {
 		errors.Is(err, runtime.ErrMaxTurns) || errors.As(err, &credential) {
 		return false
 	}
-	failure := classifyAssistantFailure(ctx, err)
-	if failure.Code == "CONTEXT_LIMIT_EXCEEDED" {
-		return true
-	}
-	if assistantResumeRejectedRe.MatchString(err.Error()) {
-		// A rejection wording outranks generic exit codes, but never an
-		// explicit provider cause such as authentication or rate limiting.
-		return assistantFailureGeneric(failure.Code)
-	}
-	return failure.Code == "MISSING_RESULT" || failure.Code == "CLI_EXIT_NONZERO"
+	return assistantContextLimitExceeded(ctx, err)
 }
 
 const assistantWorkspaceFallbackStatus = "工作区启动失败，已回到平台模式，继续本轮对话。"

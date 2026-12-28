@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -127,6 +128,14 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if dir := strings.TrimSpace(os.Getenv("LOOPFORGE_PLATFORM_LOG_DIR")); dir != "" && *credentialAction == "" {
+		archive, err := openPlatformArchive(dir, 16<<20, 8)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.SetOutput(io.MultiWriter(os.Stderr, archive))
+		log.Print("platform archive started")
 	}
 	role, err := resolveRole(*roleFlag)
 	if err != nil {

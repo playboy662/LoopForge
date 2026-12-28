@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, settle, chooseOption } from '../lib/load-app.mjs';
 
+function loadComposer() {
+  return loadApp({routes: [{path: '/api/notification-bot-options', body: []}]});
+}
+
 test('draft restore brings back the description, repositories, branch and target', async (t) => {
-  const app = await loadApp();
+  const app = await loadComposer();
   t.after(app.close);
   const $ = (s) => app.document.querySelector(s);
   const draft = { open: true, projectId: 'project-1', input: 'Restored text', target: 'local', repoIds: ['repo-1'], baseBranch: 'feature/keep', workflowId: 'flow-1' };
@@ -28,7 +32,7 @@ test('draft restore brings back the description, repositories, branch and target
 });
 
 test('repository controls stay in sync and Escape closes the popover before the composer', async (t) => {
-  const app = await loadApp();
+  const app = await loadComposer();
   t.after(app.close);
   const $ = (s) => app.document.querySelector(s);
   app.evaluate(`state.data.repositories.push({id:'repo-2',projectId:'project-1',name:'API',defaultBranch:'main'});openRequirementWizard();setReqRepositoryIds(['repo-1'])`);
@@ -66,7 +70,7 @@ test('repository controls stay in sync and Escape closes the popover before the 
 });
 
 test('pushing an existing issue to TAPD from the detail page updates it and reports failures', async (t) => {
-  const app = await loadApp();
+  const app = await loadComposer();
   t.after(app.close);
   const $ = (s) => app.document.querySelector(s);
   app.evaluate(`pushIssueToTAPDFromDetail('missing')`);
@@ -86,7 +90,7 @@ test('pushing an existing issue to TAPD from the detail page updates it and repo
 
 for (const mode of ['manual', 'matched']) {
   test('disabled module recommendation requires a choice - ' + mode, async t => {
-    const app = await loadApp();
+    const app = await loadComposer();
     t.after(app.close);
     const $ = s => app.document.querySelector(s);
     const module = {name:'demo', workflowId:'disabled', repositoryIds:['repo-1'], productRepositoryId:'repo-1'};

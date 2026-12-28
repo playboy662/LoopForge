@@ -888,7 +888,7 @@ func (h *runnersHandlers) runnerRegister(c *gin.Context) {
 		Labels:                 input.Labels,
 		MaxConcurrency:         input.MaxConcurrency,
 		Status:                 domain.RunnerStatusOnline,
-		Runtimes:               normalizeRunnerRuntimes(input.Runtimes, nil),
+		Runtimes:               input.Runtimes,
 		NativeSandboxAvailable: input.NativeSandboxAvailable,
 		OwnerUserID:            owner,
 		LastSeenAt:             &now,
@@ -898,7 +898,6 @@ func (h *runnersHandlers) runnerRegister(c *gin.Context) {
 	if renew {
 		runner.ID = existing.ID
 		runner.CreatedAt = existing.CreatedAt
-		runner.Runtimes = normalizeRunnerRuntimes(input.Runtimes, existing.Runtimes)
 	} else {
 		runner.ID = "runner-" + randomID()
 	}
@@ -934,30 +933,6 @@ func (h *runnersHandlers) runnerRegister(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, response)
-}
-
-func normalizeRunnerRuntimes(reported, existing []domain.RunnerRuntime) []domain.RunnerRuntime {
-	preferences := map[string]domain.RunnerRuntime{}
-	for _, rt := range existing {
-		preferences[strings.ToLower(strings.TrimSpace(rt.Provider))] = rt
-	}
-	out := append([]domain.RunnerRuntime(nil), reported...)
-	for i := range out {
-		previous := preferences[strings.ToLower(strings.TrimSpace(out[i].Provider))]
-		if previous.Status == domain.RuntimeStatusDisabled {
-			out[i].Status = domain.RuntimeStatusDisabled
-		}
-		if domain.IsAgentCLIKind(out[i].Provider) && !domain.SupportsRunnerLogin(out[i].Provider) {
-			out[i].AuthMode = domain.RuntimeAuthPersonal
-		} else if previous.AuthMode == domain.RuntimeAuthLocal || previous.AuthMode == domain.RuntimeAuthPersonal {
-			out[i].AuthMode = previous.AuthMode
-		} else if strings.EqualFold(out[i].Provider, "codebuddy") {
-			out[i].AuthMode = domain.RuntimeAuthPersonal
-		} else {
-			out[i].AuthMode = domain.RuntimeAuthLocal
-		}
-	}
-	return out
 }
 
 // ---------- heartbeat ----------
@@ -1086,6 +1061,10 @@ func (h *runnersHandlers) runnerTaskClaim(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !h.repo.AcceptsClaim(runner.ID, c.Request.Header.Values("X-LoopForge-Delivery-Project")) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
 	var input struct {
 		AvailableRuntimes           []string `json:"availableRuntimes"`
 		Capacity                    int      `json:"capacity"`
@@ -1111,19 +1090,47 @@ func (h *runnersHandlers) runnerTaskClaim(c *gin.Context) {
 		}
 		for {
 			task, claimed, err := h.repo.ClaimRunnerTask(runner.ID, input.AvailableRuntimes, time.Now().UTC(), runnerTaskLeaseTTL)
-			if err != nil || !claimed || task.Sandbox == nil {
+			if err != nil || !claimed {
 				return task, claimed, err
 			}
-			profile := task.Sandbox.Profile
-			switch {
-			case profile.Privileged && c.GetHeader(domain.RunnerPrivilegedSandboxHeader) != "1":
-				err = errors.New(domain.RunnerPrivilegedSandboxUpgradeMessage)
-			case profile.HasCPUMemoryLimits() && !input.SupportsDockerSandboxLimits:
-				err = errors.New(domain.RunnerDockerSandboxLimitsUpgradeMessage)
-			case task.RunID != "" && task.Action == "":
-				err = domain.ValidateFrozenSandbox(profile)
-				if err == nil {
-					task.ProjectCredentialEnv, err = h.runnerTaskProjectCredentialEnv(c.Request.Context(), task, runner)
+			if inv := task.Invocation; inv != nil {
+				if !runner.SupportsLoopPreflight() && inv.LoopProjectID != "" && (len(inv.Assets.MCPServers) > 0 || len(inv.MCPCallServers) > 0) && len(task.ProjectCredentialIDs) > 0 {
+					err = fmt.Errorf("项目凭据的 MCP 隔离需要执行机器升级至 %s", domain.RunnerVersionLoopPreflight)
+				}
+				for i, r := range inv.Repositories {
+					push := task.Action == domain.RunnerTaskActionPushWorkBranch && r.SyncWorkBranch || task.Action == domain.RunnerTaskActionIntegrate || task.Action == domain.RunnerTaskActionAlignBaseline
+					if !r.RequireHTTPDelivery && !push {
+						continue
+					}
+					ep, ok := gitwork.GitHTTPRemoteEndpoint(r.CloneURL)
+					if !ok {
+						continue
+					}
+					if !runner.SupportsLoopPreflight() {
+						err = fmt.Errorf("Git HTTP(S) 交付预检需要执行机器升级至 %s", domain.RunnerVersionLoopPreflight)
+						break
+					}
+					if _, lookupErr := h.repo.RequireGitHTTPCredential(c.Request.Context(), inv.GitHTTPUserID, ep.Scope()); lookupErr != nil {
+						// Only the executing host knows which repositories actually changed.
+						inv.Repositories[i].GitDeliveryError = lookupErr.Error()
+					}
+				}
+			}
+			if err == nil && task.Sandbox == nil {
+				return task, true, nil
+			}
+			if err == nil {
+				profile := task.Sandbox.Profile
+				switch {
+				case profile.Privileged && c.GetHeader(domain.RunnerPrivilegedSandboxHeader) != "1":
+					err = errors.New(domain.RunnerPrivilegedSandboxUpgradeMessage)
+				case profile.HasCPUMemoryLimits() && !input.SupportsDockerSandboxLimits:
+					err = errors.New(domain.RunnerDockerSandboxLimitsUpgradeMessage)
+				case task.RunID != "" && task.Action == "":
+					err = domain.ValidateFrozenSandbox(profile)
+					if err == nil {
+						task.ProjectCredentialEnv, err = h.runnerTaskProjectCredentialEnv(c.Request.Context(), task, runner)
+					}
 				}
 			}
 			if err != nil {

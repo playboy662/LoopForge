@@ -84,10 +84,17 @@ test('platform admin tabs separate all settings sections and support keyboard na
   assert.match(panel('publicUrl').textContent, /https:\/\/loopforge\.example\.com/);
   assert.equal(tab('publicUrl').getAttribute('aria-selected'), 'true');
   assert.equal(app.document.activeElement, tab('publicUrl'));
+  assert.ok(!app.router.calls.some(c => c.path === '/api/platform/file-storage'));
+  app.router.get('/api/platform/file-storage', {enabled:false, endpoint:'', bucket:'', credentialsConfigured:false});
+  arrow('ArrowRight');
+  await settle();
+  assert.deepEqual(shown(), ['storage']);
+  assert.equal(app.document.activeElement, tab('storage'));
+  assert.match(panel('storage').textContent, /新文件存入 MySQL/);
   arrow('ArrowRight');
   assert.deepEqual(shown(), ['accounts'], 'arrow keys wrap around');
   arrow('ArrowLeft');
-  assert.deepEqual(shown(), ['publicUrl'], 'arrow keys wrap back to the final tab');
+  assert.deepEqual(shown(), ['storage'], 'arrow keys wrap back to the final tab');
   arrow('ArrowRight');
   arrow('ArrowRight');
   assert.deepEqual(shown(), ['admins']);

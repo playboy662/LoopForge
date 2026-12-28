@@ -16,7 +16,7 @@ import { AgentBrowserLinks } from "../src/agent-browser-links.js";
 import { approvalWaitReason, loopRunStatusLabel } from "../src/runs.js";
 import { conversationSandboxOptions } from "../src/SandboxPicker.jsx";
 import { EXECUTORS } from "../src/engines.js";
-import { api, projectPickerOptions, restoreStream, UNJOINED_PROJECTS_SECTION } from "../src/api.js";
+import { api, projectPickerOptions, restoreStream } from "../src/api.js";
 import { activityFace } from "../src/activity.js";
 
 // Each name and message below is also a dictionary key, so only the chat's
@@ -396,13 +396,14 @@ test("the composer pickers translate the CLI, model and project copy", async () 
   const projects = [
     { id: "p1", name: "保存", ownerId: 7 },
     { id: "p2", name: "取消", ownerId: 7 },
+    { id: "unjoined", name: "外部项目", ownerId: 9 },
   ];
   const options = projectPickerOptions(projects, { id: 7 }, { projectId: "p1" }, "p1");
   const personal = options.find((option) => option.id === "");
   expect(personal.label).toBe("个人对话");
   expect(window.lfTranslate(personal.description)).not.toMatch(HAN);
   expect(window.lfTranslate(options.find((option) => option.id === "p2").description)).not.toMatch(HAN);
-  expect(window.lfTranslate(UNJOINED_PROJECTS_SECTION)).not.toMatch(HAN);
+  expect(options.some((option) => option.id === "unjoined")).toBe(false);
   await settle();
 });
 

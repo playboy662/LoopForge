@@ -15,7 +15,6 @@ import (
 
 const (
 	gateResultArtifactName = "__agentflow_gate_result"
-	gateMissingRetryMarker = "__agentflow_missing_gate_result__"
 )
 
 type verificationRun struct {

@@ -30,7 +30,7 @@ func previewDownloadFixture(t *testing.T, store *repo.Store) (http.Handler, doma
 	svc := preview.NewService(store, blobs, preview.Config{MaxFiles: 20, MaxCompressed: 1 << 20, MaxExpanded: 1 << 20})
 	eng.SetPreview(svc)
 	run := domain.Run{
-		ID: "run-preview-download", Status: "succeeded", WorkspaceCleanedAt: time.Now().UTC(),
+		ID: "run-preview-download", ExecutionContext: domain.TelemetryContext{ResponsibleUserID: 1}, Status: "succeeded", WorkspaceCleanedAt: time.Now().UTC(),
 		WorkflowID: "preview-download-sop", Nodes: map[string]*domain.NodeRun{},
 		WorkflowSnapshot: domain.WorkflowDefinition{
 			ID: "preview-download-sop", Name: "前端静态站点交付", Version: 1,

@@ -71,11 +71,11 @@ func TestApprovalNodeDesignatedUsersDecide(t *testing.T) {
 	f.waitingRun(t, "approver-run")
 	path := "/api/runs/approver-run"
 
-	detail := requestJSONAuthed[domain.Run](t, f.api, f.bystander, http.MethodGet, path, nil, http.StatusOK)
+	detail := requestJSONAuthed[domain.Run](t, f.api, f.owner, http.MethodGet, path, nil, http.StatusOK)
 	if got := detail.Nodes["gate"].Approvers; got == nil || !got.Allows(f.designated.ID, domain.Project{}, 0) || got.Allows(f.bystander.ID, domain.Project{}, 0) {
 		t.Fatalf("run detail approvers = %+v", got)
 	}
-	summaries := requestJSONAuthed[[]domain.Run](t, f.api, f.bystander, http.MethodGet, "/api/runs", nil, http.StatusOK)
+	summaries := requestJSONAuthed[[]domain.Run](t, f.api, f.owner, http.MethodGet, "/api/runs", nil, http.StatusOK)
 	found := false
 	for _, run := range summaries {
 		if run.ID == "approver-run" {
@@ -113,14 +113,24 @@ func TestApprovalNodeDesignatedUsersDecide(t *testing.T) {
 		t.Fatalf("denied decisions changed the run: %+v", stored.Nodes["gate"])
 	}
 
-	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, path+"/decline-retry", map[string]any{"nodeId": "gate"}, http.StatusOK)
-	if stored, _ := f.store.Run("approver-run"); stored.Nodes["gate"].Status != "failed" {
-		t.Fatalf("designated decline not recorded: %+v", stored.Nodes["gate"])
+	body := map[string]any{"nodeId": "gate", "expected": domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}}
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, path+"/decline-retry", body, http.StatusBadRequest)
+	if stored, _ := f.store.Run("approver-run"); stored.Nodes["gate"].Status != "waiting_approval" {
+		t.Fatalf("ordinary approval was declined: %+v", stored.Nodes["gate"])
 	}
 
 	decline := f.waitingRun(t, "approver-decline-run")
+	decline.Nodes["gate"].RecoveryState = domain.RunRecoveryRetryDecision
+	if err := f.store.PutRun(decline); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"retry", "decline-retry"} {
+		for _, stale := range []any{nil, domain.NodeDecisionExpectation{Status: "failed", Attempt: 1}, domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 2}, domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1, ReworkCount: 1}} {
+			requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, "/api/runs/"+decline.ID+"/"+action, map[string]any{"nodeId": "gate", "expected": stale}, http.StatusBadRequest)
+		}
+	}
 	requestJSONAuthed[map[string]any](t, f.api, f.owner, http.MethodPost, "/api/runs/approver-decline-run/decline-retry", map[string]any{"nodeId": "gate"}, http.StatusForbidden)
-	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, "/api/runs/approver-decline-run/decline-retry", map[string]any{"nodeId": "gate"}, http.StatusOK)
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, "/api/runs/approver-decline-run/decline-retry", body, http.StatusOK)
 	if stored, _ := f.store.Run(decline.ID); stored.Nodes["gate"].Status != "failed" {
 		t.Fatalf("decline-retry status = %+v", stored.Nodes["gate"])
 	}
@@ -226,10 +236,10 @@ func TestApprovalHistoryPersonalRounds(t *testing.T) {
 	if err := f.store.PutRun(run); err != nil {
 		t.Fatal(err)
 	}
-	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, "/api/runs/history-run/approve", map[string]any{"nodeId": "gate", "context": "审核完成"}, http.StatusOK)
+	requestJSONAuthed[map[string]any](t, f.api, f.designated, http.MethodPost, "/api/runs/history-run/approve", map[string]any{"nodeId": "gate", "context": "审核完成", "expected": domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 2, ReworkCount: run.Nodes["gate"].ReworkCount}}, http.StatusOK)
 	for range 2 {
 		got := history(f.designated)
-		if len(got) != 2 || got[0].Result != "gate.approved" || got[0].Note != "审核完成" || got[0].Attempt != 2 || got[1].Result != "gate.rejected" || got[1].Note != "补充材料" || got[1].Attempt != 1 {
+		if len(got) != 2 || got[0].NodeID != "gate" || got[1].NodeID != "gate" || got[0].Result != "gate.approved" || got[0].Note != "审核完成" || got[0].Attempt != 2 || got[1].Result != "gate.rejected" || got[1].Note != "补充材料" || got[1].Attempt != 1 {
 			t.Fatalf("history %+v", got)
 		}
 	}
@@ -483,4 +493,56 @@ func TestCatalogAssetReferencesAndRecovery(t *testing.T) {
 	post(f.designated, "mcp-servers/"+personal.ID, false, 200)
 	requestJSONAuthed[map[string]any](t, f.api, f.designated, "POST", "/api/mcp-servers/"+personal.ID+"/enabled", map[string]string{"enabled": "false"}, 400)
 	requestJSONAuthed[map[string]any](t, f.api, f.designated, "POST", "/api/mcp-servers/"+personal.ID+"/enabled", map[string]any{}, 400)
+}
+
+func TestRetryDecisionSafeReason(t *testing.T) {
+	for _, summary := range []bool{false, true} {
+		for _, activity := range []string{"历史回执缺少调用标识", "对话轮次用尽"} {
+			original := domain.Run{Nodes: map[string]*domain.NodeRun{"n": {Status: "waiting_approval", Attempt: 2, ReworkCount: 3, RecoveryState: domain.RunRecoveryRetryDecision, Activity: activity + " private", Error: "private"}}}
+			view := runForViewer(publicRun(original, summary), false).Nodes["n"]
+			if view.Attempt != 2 || view.ReworkCount != 3 || strings.Contains(view.Activity+view.Error, "private") || !strings.Contains(view.Activity, strings.ReplaceAll(activity, "轮次用尽", "轮次已用尽")) {
+				t.Fatal(view)
+			}
+		}
+	}
+}
+
+func TestPendingApprovalBadgeVisibility(t *testing.T) {
+	f := newApproverFixture(t)
+	pending := func(user domain.User) []domain.Run {
+		t.Helper()
+		out := requestJSONAuthed[[]domain.Run](t, f.api, user, http.MethodGet, "/api/approvals/pending", nil, http.StatusOK)
+		if out == nil {
+			t.Fatal("expected a JSON array, not null")
+		}
+		return out
+	}
+	if len(pending(f.designated)) != 0 {
+		t.Fatal("unexpected initial approval")
+	}
+	r := f.waitingRun(t, "parallel-badge")
+	r.Status = "running"
+	r.ExecutionContext.ResponsibleUserID = f.owner.ID
+	if err := f.store.PutRun(r); err != nil {
+		t.Fatal(err)
+	}
+	items := pending(f.designated)
+	if len(items) != 1 || items[0].ID != r.ID || items[0].Status != "running" || len(items[0].Nodes) != 1 || items[0].Nodes["gate"] == nil || items[0].Nodes["gate"].Status != "waiting_approval" {
+		t.Fatalf("parallel gate missing or overexposed: %+v", items)
+	}
+	if len(pending(f.bystander)) != 0 || len(pending(f.owner)) != 0 {
+		t.Fatal("extra approval visible to bystander or duplicated for owner")
+	}
+	for _, flags := range []map[string]any{
+		{"pause_requested": true},
+		{"pause_requested": false, "cancel_requested": true},
+		{"cancel_requested": false, "status": "failed"},
+	} {
+		if err := f.store.DB.Table("runs").Where("id = ?", r.ID).Updates(flags).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(pending(f.designated)) != 0 {
+			t.Fatalf("inactive gate still pending: %v", flags)
+		}
+	}
 }

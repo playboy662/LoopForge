@@ -35,6 +35,8 @@ func TestCodexUserProviderArgvInsertsProviderBeforePrompt(t *testing.T) {
 			"-c", `model_providers.agentflow_user.env_key="CODEX_API_KEY"`,
 			"-c", `model_providers.agentflow_user.wire_api="responses"`,
 			"-c", "model_providers.agentflow_user.requires_openai_auth=false",
+			"-c", "model_providers.agentflow_user.request_max_retries=0",
+			"-c", "model_providers.agentflow_user.stream_max_retries=0",
 		}
 	}
 	cases := []struct {

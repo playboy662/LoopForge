@@ -169,7 +169,11 @@ func TestSOPIdleReclaimReleasesSlotsAtOneHour(t *testing.T) {
 			if _, exists := s.WorkspaceCheckpoint(run.ID); exists {
 				t.Fatal("a fresh run acquired a checkpoint lease")
 			}
-			if got, _ := s.RunState(run.ID); got.AdmissionState != "held" || !got.WorkspaceCleanedAt.IsZero() {
+			wantAdmission := "held"
+			if tc.status == "failed" {
+				wantAdmission = "released"
+			}
+			if got, _ := s.RunState(run.ID); got.AdmissionState != wantAdmission || !got.WorkspaceCleanedAt.IsZero() {
 				t.Fatalf("a fresh run was reclaimed: admission=%q, cleaned=%v", got.AdmissionState, got.WorkspaceCleanedAt)
 			}
 			if promoted, err := s.PromoteQueuedRuns(); err != nil || len(promoted) != 0 {
@@ -183,6 +187,12 @@ func TestSOPIdleReclaimReleasesSlotsAtOneHour(t *testing.T) {
 			}
 			if _, err := os.Stat(root); !os.IsNotExist(err) {
 				t.Fatalf("workspace still present: %v", err)
+			}
+			if tc.status == "failed" {
+				if got, _ := s.RunState("queued"); got.Status != "running" {
+					t.Fatal("failure did not free the slot before cleanup")
+				}
+				return
 			}
 			if promoted, err := s.PromoteQueuedRuns(); err != nil || !slices.Equal(promoted, []string{"queued"}) {
 				t.Fatalf("released slot did not promote its waiter: %v, %v", promoted, err)
@@ -269,6 +279,10 @@ func TestSOPIdleReclaimReconcilesAlreadyCleanedSlots(t *testing.T) {
 	remote := domain.Run{ID: "runner-cleanup-failed", Status: "failed", WorkspaceCleanedAt: time.Now().UTC(),
 		ExecutionContext: domain.TelemetryContext{ExecutionMode: domain.ExecutionModeRunner, ExecutionRunnerID: "runner"}}
 	if err := s.PutRun(remote); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy rows can still carry a held marker after failure.
+	if err := s.DB.Table("runs").Where("id = ?", remote.ID).Update("admission_state", "held").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutRunnerTask(domain.RunnerTask{ID: "rt-cleanup-" + remote.ID, RunID: remote.ID, RunnerID: "runner", Provider: "terminal", Status: domain.RunnerTaskFailed}); err != nil {
@@ -362,8 +376,8 @@ func TestSOPIdleReclaimOnRunnerSavesBeforeSchedulingCleanup(t *testing.T) {
 				return
 			}
 			got, _ := s.RunState(run.ID)
-			if exists || got.AdmissionState != "held" || !got.WorkspaceCleanedAt.IsZero() {
-				t.Fatalf("failed cleanup freed the slot: admission=%q, cleaned=%v, task=%+v", got.AdmissionState, got.WorkspaceCleanedAt, task)
+			if exists || got.AdmissionState != "released" || !got.WorkspaceCleanedAt.IsZero() {
+				t.Fatalf("failed cleanup changed the released slot: admission=%q, cleaned=%v, task=%+v", got.AdmissionState, got.WorkspaceCleanedAt, task)
 			}
 			if contents, err := os.ReadFile(filepath.Join(root, "kept.txt")); err != nil || string(contents) != sopIdleFile {
 				t.Fatalf("failed cleanup lost files: %q, %v", contents, err)

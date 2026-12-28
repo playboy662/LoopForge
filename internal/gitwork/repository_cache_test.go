@@ -36,7 +36,7 @@ func cacheTestCommit(t *testing.T, dir, name string) string {
 
 func TestRepositoryCachePathRejectsUnsafeIDs(t *testing.T) {
 	root := t.TempDir()
-	if got := RepositoryCachePath(root, "service"); got != filepath.Join(root, "service.git") {
+	if got := RepositoryCachePath(root, "service"); got != filepath.Join(root, "depth-1", "service.git") {
 		t.Fatalf("cache path = %q", got)
 	}
 	for _, id := range []string{"", "../escape", "a/b", ".hidden", "a..b", "-flag"} {
@@ -69,7 +69,7 @@ func TestCloneFromRepositoryCacheKeepsAnIndependentCheckout(t *testing.T) {
 	if err := CloneFromRepositoryCache(ctx, root, "service", remote, "main", workspace, CloneOptions{SingleBranch: true}, procwatch.Options{}); err != nil {
 		t.Fatal(err)
 	}
-	cache := filepath.Join(root, "service.git")
+	cache := filepath.Join(root, "depth-1", "service.git")
 	if got := cacheTestGit(t, cache, "--git-dir=.", "config", "gc.auto"); got != "0" {
 		t.Fatalf("cache gc.auto = %q", got)
 	}
@@ -94,8 +94,21 @@ func TestCloneFromRepositoryCacheKeepsAnIndependentCheckout(t *testing.T) {
 	if count := cacheTestGit(t, branchWorkspace, "rev-list", "--count", "HEAD"); count != "1" {
 		t.Fatalf("shallow checkout has %s commits, want 1", count)
 	}
-	if count := cacheTestGit(t, cache, "--git-dir=.", "rev-list", "--count", "refs/heads/feature"); count != "2" {
-		t.Fatalf("host cache lost history: got %s commits, want 2", count)
+	if count := cacheTestGit(t, cache, "--git-dir=.", "rev-list", "--count", "refs/heads/feature"); count != "1" {
+		t.Fatalf("host cache depth: got %s commits, want 1", count)
+	}
+	if got := cacheTestGit(t, cache, "--git-dir=.", "rev-parse", "refs/heads/main"); got != first {
+		t.Fatal("unrelated branch was refreshed")
+	}
+	refreshed := t.TempDir()
+	if err := CloneFromRepositoryCache(ctx, root, "service", remote, "main", refreshed, CloneOptions{}, procwatch.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cacheTestGit(t, refreshed, "rev-parse", "HEAD"); got != next {
+		t.Fatal("stale checkout")
+	}
+	if count := cacheTestGit(t, cache, "--git-dir=.", "rev-list", "--count", "main"); count != "1" {
+		t.Fatal("cache refresh fetched history")
 	}
 	if got := cacheTestGit(t, cache, "--git-dir=.", "rev-parse", "refs/heads/main"); got != next {
 		t.Fatalf("cache main = %s, want the fetched %s", got, next)
@@ -124,10 +137,10 @@ func TestCloneFromRepositoryCacheReplacesABrokenCache(t *testing.T) {
 	cacheTestGit(t, origin, "init", "-q", "-b", "main")
 	head := cacheTestCommit(t, origin, "a.txt")
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "service.git"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "depth-1", "service.git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "service.git", "junk"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(RepositoryCachePath(root, "service"), "junk"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dir := RepositoryCachePath(root, "service")
@@ -169,7 +182,7 @@ func TestCloneFromRepositoryCacheReplacesABrokenCache(t *testing.T) {
 	}
 }
 
-func TestRepositoryCacheRefreshFollowsRemoteDefaultBranch(t *testing.T) {
+func TestRepositoryCacheRefreshStaysOnRequestedBranch(t *testing.T) {
 	ctx := context.Background()
 	root, origin := t.TempDir(), t.TempDir()
 	cacheTestGit(t, origin, "init", "-q", "-b", "previous")
@@ -185,8 +198,8 @@ func TestRepositoryCacheRefreshFollowsRemoteDefaultBranch(t *testing.T) {
 	cacheTestGit(t, origin, "checkout", "-q", "-b", "new-default")
 	workspace := t.TempDir()
 	clone(workspace)
-	if head := cacheTestGit(t, workspace, "symbolic-ref", "refs/remotes/origin/HEAD"); head != "refs/remotes/origin/new-default" {
-		t.Fatalf("origin/HEAD = %q, want the new default", head)
+	if head := cacheTestGit(t, workspace, "branch", "--show-current"); head != "previous" {
+		t.Fatalf("unexpected branch %q", head)
 	}
 }
 
@@ -222,7 +235,7 @@ func TestRepositoryCacheCheckoutUsesOneTimeout(t *testing.T) {
 		bin, marker := t.TempDir(), filepath.Join(t.TempDir(), "local-clone")
 		script := `#!/bin/sh
 case "$*" in
-  *"clone --progress --no-local --branch"*) touch "$LOOPFORGE_TEST_CACHE_CLONE"; exec sleep 8 ;;
+  *"clone --progress --no-local --single-branch --depth=1 --no-tags --branch"*) touch "$LOOPFORGE_TEST_CACHE_CLONE"; exec sleep 8 ;;
 esac
 exec "$LOOPFORGE_TEST_REAL_GIT" "$@"
 `
@@ -418,6 +431,7 @@ func TestCloneFromRepositoryCacheRollbackOnlyEmptiesPinnedDirectory(t *testing.T
 		t.Fatal(err)
 	}
 
+	cacheTestGit(t, origin, "branch", "missing")
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -457,5 +471,26 @@ exec "$LOOPFORGE_TEST_REAL_GIT" "$@"
 	}
 	if entries, err := os.ReadDir(workspace + ".moved"); err != nil || len(entries) != 0 {
 		t.Fatalf("pinned directory was not emptied: %v %v", entries, err)
+	}
+}
+
+func TestDepthOneCacheLeavesLegacyMirrorIntact(t *testing.T) {
+	root, src := t.TempDir(), t.TempDir()
+	cacheTestGit(t, src, "init", "-q", "-b", "main")
+	cacheTestCommit(t, src, "first")
+	cacheTestCommit(t, src, "next")
+	cacheTestGit(t, src, "branch", "unused")
+	cacheTestGit(t, src, "tag", "unused")
+	old := filepath.Join(root, "service.git")
+	cacheTestGit(t, root, "clone", "--bare", src, old)
+	if err := CloneFromRepositoryCache(t.Context(), root, "service", src, "main", t.TempDir(), CloneOptions{}, procwatch.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	cache := RepositoryCachePath(root, "service")
+	if got := cacheTestGit(t, cache, "--git-dir=.", "for-each-ref", "--format=%(refname)"); got != "refs/heads/main" {
+		t.Fatalf("unexpected refs: %s", got)
+	}
+	if cacheTestGit(t, cache, "--git-dir=.", "rev-list", "--count", "HEAD") != "1" || cacheTestGit(t, old, "--git-dir=.", "rev-list", "--count", "HEAD") != "2" {
+		t.Fatal("new cache not shallow or old mirror changed")
 	}
 }

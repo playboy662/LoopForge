@@ -81,3 +81,44 @@ func TestSyncRefreshesExternalDeliveriesWithRegisteringUserCredential(t *testing
 		t.Fatalf("row without a registering user was checked: %+v", orphan)
 	}
 }
+
+func TestGitLabBranchMRsVerifyHostAndBranches(t *testing.T) {
+	st, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.PutUser(domain.User{LoginName: "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := st.UserByLoginName("reviewer")
+	const host = "gitlab.example.org"
+	if err := st.SaveGitHTTPCredential(u.ID, "", domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Name: host, Host: host, Platform: domain.GitPlatformGitLab}, Token: "test-only"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("PRIVATE-TOKEN") != "test-only" || r.URL.EscapedPath() != "/projects/group%2Fapp/merge_requests" || r.URL.Query().Get("source_branch") != "feature/new" || r.URL.Query().Get("target_branch") != "main" {
+			t.Error("wrong query")
+			w.WriteHeader(400)
+			return
+		}
+		_, _ = w.Write([]byte(`[
+ {"iid":3,"web_url":"https://gitlab.example.org/group/app/-/merge_requests/3","state":"merged","source_branch":"feature/new","target_branch":"main","source_project_id":1,"target_project_id":1,"merged_at":"2026-11-01T10:00:00Z","sha":"tip"},
+ {"iid":4,"web_url":"https://gitlab.example.org/group/app/-/merge_requests/4","state":"merged","source_branch":"feature/new","target_branch":"main","source_project_id":2,"target_project_id":1,"merged_at":"2026-11-01T10:00:00Z","sha":"tip"},
+ {"iid":5,"web_url":"https://gitlab.example.org/group/app/-/merge_requests/5","state":"merged","source_branch":"feature/new","target_branch":"main","source_project_id":1,"target_project_id":1,"sha":"tip"}
+ ]`))
+	}))
+	defer srv.Close()
+	s := NewService()
+	s.ConfigureWithStore(domain.SyncConfig{}, st)
+	s.gitHostAPIBase = srv.URL
+	q := domain.BranchMRQuery{ProjectID: "p", ResponsibleUserID: u.ID, RemoteProject: "gitlab:" + host + "/group/app", SourceBranch: "feature/new", TargetBranch: "main"}
+	result, err := s.FindBranchMRsInto(q)
+	if err != nil || len(result) != 1 || result[0].IID != 3 || result[0].HeadSHA != "tip" {
+		t.Fatal(err, result)
+	}
+	q.ResponsibleUserID = 0
+	if _, err := s.FindBranchMRsInto(q); err == nil {
+		t.Fatal("missing owner")
+	}
+}

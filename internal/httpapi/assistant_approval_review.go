@@ -303,7 +303,8 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 	var stateMu sync.Mutex
 	customUnavailable := false
 	consecutiveDenies := 0
-	deniedCache := map[string]assistantApprovalReview{}
+	inFlight := map[string]bool{}
+	stoppedCache := map[string]assistantApprovalReview{}
 
 	emitDecision := func(result assistantApprovalReview) {
 		if notify == nil {
@@ -326,6 +327,9 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 		notify(assistantStreamEvent{Kind: "status", Text: lang.Text("帮我批准：", "AI approval: ") + state, Detail: label + " · " + result.Rationale})
 	}
 	return func(ctx context.Context, tool, description string, args map[string]any) assistantApprovalReview {
+		if ctx.Err() != nil {
+			return assistantApprovalReview{Outcome: "unavailable", Rationale: lang.Text("审查已取消", "Review cancelled")}
+		}
 		if fast, ok := h.evaluateApprovalFastPath(ctx, user, tool, args); ok {
 			// Fast-path allow never resets consecutiveDenies so a trivial
 			// comment cannot be used to defeat the denial circuit breaker.
@@ -335,7 +339,7 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 
 		fp := approvalActionFingerprint(tool, args)
 		stateMu.Lock()
-		if cached, ok := deniedCache[fp]; ok {
+		if cached, ok := stoppedCache[fp]; ok {
 			stateMu.Unlock()
 			emitDecision(cached)
 			return cached
@@ -352,6 +356,12 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 			emitDecision(tripped)
 			return tripped
 		}
+		if inFlight[fp] {
+			stateMu.Unlock()
+			return assistantApprovalReview{Outcome: "unavailable", Rationale: lang.Text("该操作正在审批", "Review in progress")}
+		}
+		inFlight[fp] = true
+		defer func() { stateMu.Lock(); delete(inFlight, fp); stateMu.Unlock() }()
 		active := candidates
 		if customUnavailable && len(candidates) > 1 && candidates[0].Custom {
 			active = candidates[1:]
@@ -395,6 +405,9 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 				result, err = runAssistantApprovalReviewWithEffort(ctx, action, user, candidate.Model, candidate.Effort)
 			}
 			result.Model = candidate.Model
+			if err == nil && ctx.Err() != nil {
+				err = ctx.Err()
+			}
 			if err == nil {
 				// A valid denial is final; never shop for a more permissive model.
 				break
@@ -410,13 +423,7 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 				}
 				break
 			}
-			// Avoid repeatedly waiting for a broken custom model in the same turn.
-			if candidate.Custom && len(candidates) > 1 {
-				stateMu.Lock()
-				customUnavailable = true
-				stateMu.Unlock()
-			}
-			var fatalErr errApprovalHTTPFatal
+			var fatalErr errApprovalStopped
 			switch {
 			case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
 				result = assistantApprovalReview{Outcome: "unavailable", Model: candidate.Model, Rationale: lang.Text("自动审批已取消，操作未执行", "Automatic approval was cancelled. The action was not performed.")}
@@ -426,10 +433,19 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 				result = assistantApprovalReview{
 					Outcome:   "unavailable",
 					Model:     candidate.Model,
-					Rationale: fmt.Sprintf(lang.Text("审查模型 %s 接口返回 HTTP %d，操作未执行", "Review model %s returned HTTP %d. The action was not performed."), candidate.Model, fatalErr.status),
+					Rationale: lang.Text("审查请求停止，操作未执行。", "Review stopped. Action not performed. ") + fatalErr.Error(),
 				}
 			default:
 				result = assistantApprovalReview{Outcome: "unavailable", Model: candidate.Model, Rationale: lang.Text("自动审批暂时不可用，操作未执行", "Automatic approval is temporarily unavailable. The action was not performed.")}
+			}
+			if errors.As(err, &fatalErr) || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
+			// Avoid repeatedly waiting for a broken custom model in the same turn.
+			if candidate.Custom && len(candidates) > 1 {
+				stateMu.Lock()
+				customUnavailable = true
+				stateMu.Unlock()
 			}
 		}
 		if result.Outcome == "" || errors.Is(ctx.Err(), context.Canceled) {
@@ -441,11 +457,13 @@ func (h *assistantHandlers) approvalReviewer(req assistantRequest, user domain.U
 		switch {
 		case result.allows():
 			consecutiveDenies = 0
+		case result.Outcome == "unavailable":
+			stoppedCache[fp] = result
 		case result.Outcome == "deny":
 			// Only real AI denials count toward the circuit breaker; transient
 			// unavailable outcomes must not trigger a misleading high-risk deny.
 			consecutiveDenies++
-			deniedCache[fp] = result
+			stoppedCache[fp] = result
 		}
 		stateMu.Unlock()
 		emitDecision(result)
@@ -468,6 +486,7 @@ func runAssistantApprovalCustomAPI(ctx context.Context, input assistantApprovalI
 	prompt := redactAgentToolResult(string(data), user)
 	if cfg.APIKey != "" {
 		prompt = strings.ReplaceAll(prompt, cfg.APIKey, "[REDACTED]")
+		prompt = strings.ReplaceAll(prompt, target.APIKey, "[REDACTED]")
 	}
 	return runAssistantApprovalHTTP(ctx, target, approvalPolicy(ctx), prompt)
 }
@@ -496,20 +515,10 @@ func runAssistantApprovalReviewWithEffort(ctx context.Context, input assistantAp
 		return assistantApprovalReview{}, fmt.Errorf("review input too large")
 	}
 	prompt := redactAgentToolResult(string(data), user)
-	// Fast path: for local executions against standard OpenAI/Anthropic APIs,
-	// send a single tool-free HTTP request with thinking disabled (~1s, ~200
-	// tokens) before falling back to cold-starting the full CLI subprocess.
+	// Choose the transport before dispatch. Never replay a submitted review.
 	if _, remote := ctx.Value(assistantHelperExecutionKey{}).(assistantHelperExecution); !remote {
 		if target, ok := resolveApprovalHTTPTarget(user, model); ok {
-			review, httpErr := runAssistantApprovalHTTP(ctx, target, approvalPolicy(ctx), prompt)
-			if httpErr == nil {
-				return review, nil
-			}
-			var fatal errApprovalHTTPFatal
-			var policyErr errApprovalPolicyBlocked
-			if errors.As(httpErr, &fatal) || errors.As(httpErr, &policyErr) {
-				return assistantApprovalReview{}, httpErr
-			}
+			return runAssistantApprovalHTTP(ctx, target, approvalPolicy(ctx), prompt)
 		}
 	}
 	root, err := os.MkdirTemp("", "agentflow-approval-review-")
@@ -526,19 +535,25 @@ func runAssistantApprovalReviewWithEffort(ctx context.Context, input assistantAp
 		ReviewOnly:   true,
 	}, user, nil)
 	if err != nil {
-		return assistantApprovalReview{}, err
+		failure := classifyAssistantFailureText(domain.AssistantFailure{}, err, err.Error())
+		if failure.Code == "" {
+			failure.Code = "UNKNOWN"
+		}
+		return assistantApprovalReview{}, errApprovalStopped{msg: "CLI review failed: " + failure.Code + " (1 dispatch)"}
 	}
-	return decodeAssistantApprovalReview(raw)
+	review, err := decodeAssistantApprovalReview(raw)
+	if err != nil {
+		return assistantApprovalReview{}, errApprovalStopped{msg: "invalid CLI review output (1 dispatch)"}
+	}
+	return review, nil
 }
 
 func decodeAssistantApprovalReview(raw string) (assistantApprovalReview, error) {
-	value, _ := extractJSONObject(raw)
-	data, err := json.Marshal(value)
-	if err != nil {
-		return assistantApprovalReview{}, err
+	if !uniqueApprovalJSON([]byte(raw)) {
+		return assistantApprovalReview{}, errors.New("invalid approval JSON")
 	}
 	var result assistantApprovalReview
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil {
 		return result, err

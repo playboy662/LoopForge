@@ -71,13 +71,8 @@ func (h issuesHandlers) issueRuns(c *gin.Context, issue domain.Issue) {
 		respond(c, err)
 		return
 	}
-	var issueRuns []domain.Run
-	for _, r := range allRuns {
-		if r.ExecutionContext.IssueID == issue.ID {
-			issueRuns = append(issueRuns, r)
-		}
-	}
-	c.JSON(200, runSummaries(issueRuns, locale.Request(c.Request)))
+	issueRuns := h.readableRuns(c.Request, allRuns)
+	c.JSON(200, summariesForViewer(issueRuns, h.isPlatformAdmin(c.Request), locale.Request(c.Request)))
 }
 
 // clarificationSubmission is the clarify panel's save payload: a draft

@@ -289,6 +289,17 @@ describe("TurnNavigator component", () => {
 });
 
 describe("MessageHistory integration", () => {
+  test("large messages start with a bounded tail and retain access to earlier turns", () => {
+    const messages = Array.from({ length: 300 }, (_, i) => ({
+      role: i % 2 ? "assistant" : "user", content: "长".repeat(3000),
+    }));
+    const { container } = render(<MessageHistory messages={messages} scroll={createRef()}
+      follow={{ current: true }} renderMessage={(_, i) => <article key={i} data-message-index={i} />} />);
+    expect(container.querySelectorAll("article")).toHaveLength(8);
+    expect(container.querySelector('[data-message-index="299"]')).toBeTruthy();
+    fireEvent.click(screen.getByText("显示更早的消息"));
+    expect(container.querySelectorAll("article")).toHaveLength(48);
+  });
   test("reveals and scrolls to an earlier turn beyond the initial 40-message tail", async () => {
     const messages = [];
     for (let i = 0; i < 30; i += 1) {

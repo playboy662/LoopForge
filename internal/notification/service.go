@@ -238,7 +238,7 @@ func (s *Service) Start(ctx context.Context) {
 // status changed, or a newer attempt/rework has started).
 func waitingNodeStale(run domain.Run, item domain.NotificationDelivery) bool {
 	node := run.Nodes[item.NodeID]
-	if item.EventType == domain.NotificationEventWaitingReminder && !run.AcceptsApproval() {
+	if (item.EventType == domain.NotificationEventWaitingReminder || item.Origin == domain.NotificationOriginApproval) && !run.AcceptsApproval() {
 		return true
 	}
 	return domain.TerminalRunStatus(run.Status) || node == nil || node.Status != "waiting_approval" || node.Attempt != item.Attempt || node.ReworkCount != item.ReworkCount
@@ -271,7 +271,11 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 		return finish("cancelled", "通知项目不匹配")
 	}
 	reminder := item.EventType == domain.NotificationEventWaitingReminder
-	if reminder && item.Origin != domain.NotificationOriginChat &&
+	automatic := item.Origin == domain.NotificationOriginApproval
+	if automatic && !bot.ApprovalNotices {
+		return finish("cancelled", "通道已关闭自动待确认提醒")
+	}
+	if (reminder || automatic) && item.Origin != domain.NotificationOriginChat &&
 		(bot.Target == nil || bot.Target.ID != item.TargetID || bot.Target.Type != item.TargetType) {
 		return finish("target_unavailable", "当前通知接收会话已变更")
 	}
@@ -325,6 +329,13 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 		content = strings.ReplaceAll(content, "{{url}}", link)
 	}
 	beforeSend := func() error {
+		if automatic {
+			// Session discovery can take time. Recheck the administrator's choice before delivery.
+			current, err := s.Store.NotificationBot(item.BotID)
+			if err != nil || !current.Enabled || !current.ApprovalNotices || current.ConfigVersion != bot.ConfigVersion || current.Target == nil || current.Target.ID != item.TargetID || current.Target.Type != item.TargetType {
+				return errNotificationExpired
+			}
+		}
 		if !actionableWaiting {
 			return nil
 		}
@@ -342,6 +353,9 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	if item.Origin == domain.NotificationOriginChat {
 		err = s.sendWeComOrigin(ctx, bot, *item, content, beforeSend)
+	} else if automatic {
+		// Automatic alerts must not attach questions or interactive approval cards.
+		err = s.send(ctx, bot, item.TargetID, content, beforeSend)
 	} else {
 		err = s.send(ctx, bot, item.TargetID, content, beforeSend, *item)
 	}

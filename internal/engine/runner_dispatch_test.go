@@ -99,9 +99,8 @@ func TestBindRunnerRepositoriesCarriesShallowCloneDecision(t *testing.T) {
 	for _, tt := range []struct {
 		name, branch                         string
 		readOnly, alignOnly, requireExisting bool
-		shallow                              bool
 	}{
-		{name: "new work branch", branch: "feature/work", shallow: true},
+		{name: "new work branch", branch: "feature/work"},
 		{name: "base", branch: "release"},
 		{name: "configured default", branch: "trunk"},
 		{name: "integration", branch: "integration"},
@@ -121,11 +120,11 @@ func TestBindRunnerRepositoriesCarriesShallowCloneDecision(t *testing.T) {
 			}
 			invocation := &domain.RunnerInvocation{}
 			bindRunnerRepositories(invocation, domain.Run{Repository: repository}, "", "")
-			if len(invocation.Repositories) != 1 || invocation.Repositories[0].ShallowClone != tt.shallow {
-				t.Fatalf("runner repository should use shallow = %t: %+v", tt.shallow, invocation.Repositories)
+			if len(invocation.Repositories) != 1 || !invocation.Repositories[0].ShallowClone {
+				t.Fatalf("runner repository should use depth one: %+v", invocation.Repositories)
 			}
-			if invocation.Repository == nil || invocation.Repository.ShallowClone != tt.shallow {
-				t.Fatalf("legacy binding should use shallow = %t: %+v", tt.shallow, invocation.Repository)
+			if invocation.Repository == nil || !invocation.Repository.ShallowClone {
+				t.Fatalf("legacy binding should use depth one: %+v", invocation.Repository)
 			}
 		})
 	}

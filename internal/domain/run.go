@@ -22,6 +22,8 @@ func (r Run) RetainsEnvironment() bool {
 }
 
 type Run struct {
+	DiscardReviewIDs   []string           `json:"-"`
+	DiscardTransfer    string             `json:"-"`
 	Kind               string             `json:"kind,omitempty"`
 	ID                 string             `json:"id"`
 	WorkflowID         string             `json:"workflowId"`
@@ -174,6 +176,15 @@ const RunOutputPreviewChars = 2500
 const RunFailureTailChars = 600
 
 type NodeRun struct {
+	ReviewRetryTask     string `json:"reviewRetryTask,omitempty"`
+	RejectedGateAttempt int    `json:"rejectedGateAttempt,omitempty"`
+
+	// Local execution has no independent receipt. Persist the boundary before invoking it.
+	LocalDispatch string `json:"localDispatch,omitempty"`
+
+	TestedCases     int             `json:"testedCases,omitempty"`
+	TotalCases      int             `json:"totalCases,omitempty"`
+	ReviewBatch     *ReviewBatch    `json:"reviewBatch,omitempty"`
 	KnowledgeReads  []KnowledgeRead `json:"knowledgeReads,omitempty"`
 	NodeID          string          `json:"nodeId"`
 	Status          string          `json:"status"`

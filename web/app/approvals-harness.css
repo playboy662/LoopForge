@@ -221,6 +221,9 @@
 
 /* Decision buttons: right-aligned, sized to their label; the solid primary sits last. */
 #approvalsView .ap-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0; }
+#approvalsView .delivery-review .ap-buttons { align-items: flex-start; }
+#approvalsView .delivery-review .ap-buttons > details { order: -1; flex: 1 1 230px; min-width: 0; padding-top: 3px; }
+#approvalsView .delivery-review .ap-buttons > details[open] > .button { margin-top: 8px; }
 #approvalsView .ap-buttons .button.primary { order: 1; }
 
 /* ---------- Responsive ---------- */
@@ -262,7 +265,33 @@
 #approvalsView.ap-show-history :is(#approvalStats,#approvalBatch,#approvalList,#approvalLiveState,#approvalReminderToggle) { display:none; }
 #approvalsView .ap-history-row { padding:16px; margin-bottom:12px; border:1px solid var(--hui-border); border-radius:10px; color:var(--hui-text); overflow-wrap:anywhere; }
 #approvalsView .ap-history-row > div { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+#approvalsView .ap-history-row section { margin-top:12px; border-top:1px solid var(--hui-border); padding-top:10px; }
+#approvalsView .ap-history-row section p { margin:0 0 10px; }
+#approvalsView .ap-history-row .approval-artifacts { display:flex; flex-wrap:wrap; gap:8px; color:var(--hui-muted); font-size:13px; }
+#approvalsView .ap-history-row .approval-artifacts button { white-space:normal; height:auto; overflow-wrap:anywhere; max-width:100%; }
+@media (max-width:600px) {
+  #approvalsView .ap-history-row > div { display:grid; grid-template-columns:auto minmax(0,1fr) auto; }
+  #approvalsView .ap-history-row > div time { grid-row:2; grid-column:1/-1; margin-left:0; }
+}
 #approvalsView .ap-history-row time { margin-left:auto; }
 #approvalsView .ap-history-row :is(time,small), #approvalsView .ap-history-hint { color:var(--hui-muted); font-size:13px; }
 #approvalsView .ap-history-row small { display:block; margin-top:8px; }
 #approvalsView .ap-history-row p { margin:10px 0 0; white-space:pre-wrap; }
+
+.delivery-review { display: grid; gap: 10px; min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.delivery-review :is(p,ul) { margin: 0; white-space: pre-wrap; }
+.delivery-review .approval-artifacts, .product-decision .approval-artifacts { display: flex; flex-wrap: wrap; gap: 8px; }
+.delivery-review .approval-artifacts button { white-space: normal; height: auto; overflow-wrap: anywhere; }
+.delivery-review summary, .product-decision summary { cursor: pointer; color: var(--hui-secondary); font-size: 13px; }
+.product-decision { flex: none; padding: 12px 20px; border-top: 1px solid var(--hui-border); }
+.product-decision .approval-artifacts { justify-content: flex-end; }
+.delivery-review .schema-scroll { overflow: auto; margin: 8px 0; }
+.delivery-review table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+.delivery-review :is(th,td) { padding: 8px; border-bottom: 1px solid var(--hui-border); min-width: 5em; }
+.delivery-review th { white-space: nowrap; background: var(--hui-soft); }
+.delivery-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.review-file{display:flex;align-items:center;gap:14px;margin-block:9px}
+.review-file label{flex:none;cursor:pointer}
+.review-file .button{white-space:normal;overflow-wrap:anywhere;height:auto;min-height:32px;text-align:left}
+.delivery-review .markdown-body{overflow:auto;max-width:100%;line-height:1.7}

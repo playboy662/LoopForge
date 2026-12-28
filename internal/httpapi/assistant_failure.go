@@ -190,7 +190,7 @@ func classifyAssistantFailureParts(f domain.AssistantFailure, err error, languag
 
 // assistantQuotaWording names an exhausted balance or quota in the
 // provider's own words.
-var assistantQuotaWording = []string{"insufficient_quota", "quota exceeded", "credit balance", "insufficient balance", "insufficient credits", "insufficient account balance", "insufficient_balance", "billing", "额度不足", "余额不足"}
+var assistantQuotaWording = []string{"insufficient_quota", "out of credits", "quota exceeded", "credit balance", "insufficient balance", "insufficient credits", "insufficient account balance", "insufficient_balance", "billing", "额度不足", "余额不足"}
 
 func assistantQuotaExceeded(f domain.AssistantFailure, lang locale.Language) domain.AssistantFailure {
 	f.Code, f.Phase = "QUOTA_EXCEEDED", "provider"

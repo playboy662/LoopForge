@@ -131,15 +131,14 @@ test("a new project drafted inside another project's chat is not shown as belong
     ).effect,
     /修改这个项目/,
   );
-  // A new project is bound to the generic backend LOOP unless one is chosen;
-  // the card says so, so the reply cannot claim "not bound".
+  // References can contain retired templates and do not identify the server default.
   const sopOf = (body, references = []) =>
     operationSummary({ tool: "projects_save", body }, { projects, references, projectId: "skillhub" })
       .fields.find(([label]) => label === "LOOP")?.[1];
-  assert.equal(sopOf({ id: "okr", name: "OKR系统" }), "通用后端交付 LOOP（默认）");
+  assert.equal(sopOf({ id: "okr", name: "OKR系统" }), "使用平台默认 LOOP");
   assert.equal(
     sopOf({ id: "okr", name: "OKR系统" }, [{ type: "sop", id: "generic-backend-delivery", name: "通用后端交付 LOOP（LoopForge）" }]),
-    "通用后端交付 LOOP（LoopForge）（默认）",
+    "使用平台默认 LOOP",
   );
   assert.equal(
     sopOf({ id: "okr", name: "OKR系统", workflowId: "generic-frontend-delivery" }, [{ type: "sop", id: "generic-frontend-delivery", name: "通用前端交付 LOOP" }]),
@@ -180,6 +179,28 @@ test("every write tool's card shows the chat's project only for project resource
     }
   }
 });
+test("delivery confirmations describe only the workflow chosen by the server", () => {
+  for (const [suffix, range] of [["", "产品、技术"], ["-product", "仅产品"], ["-architecture", "仅技术"],
+    ["-development", "仅开发"], ["-testing", "仅测试"], ["-delivery", "仅验收"]]) {
+    const workflowId = "generic-full-delivery" + suffix;
+    const references = [{ type: "sop", id: workflowId, name: "实际名称" }];
+    for (const tool of ["issues_save", "issues_dispatch"]) {
+      const body = { title: "完整交付", workflowId, clarification: "明确范围" };
+      const draft = { tool, body };
+      const summary = operationSummary(draft, { references });
+      const fields = Object.fromEntries(summary.fields);
+      assert.equal(fields.LOOP, "实际名称");
+      assert.ok(fields["范围"].startsWith(range));
+      if (tool === "issues_save") assert.match(summary.effect, /不启动/);
+      else assert.equal(fields["澄清结论"], body.clarification);
+      assert.deepEqual(reviewedOperation(draft).body, body);
+      assert.throws(() => reviewedOperation(draft, { expected: { tool, body: { ...body, workflowId: "another" } } }));
+    }
+    const none = operationSummary({ tool: "issues_save", body: { workflowId, sopMode: "none" } });
+    assert.equal(Object.fromEntries(none.fields)["范围"], undefined);
+  }
+});
+
 test("a requirement saved without a LOOP says so instead of naming the LOOP it drops", () => {
   const references = [{ type: "sop", id: "wf", name: "后端交付 LOOP" }];
   const sopOf = (body) =>

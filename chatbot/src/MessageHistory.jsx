@@ -37,7 +37,18 @@ export default function MessageHistory({
   const measureFrameRef = useRef(0);
   const highlightTimerRef = useRef(null);
   const highlightedNodeRef = useRef(null);
-  const tailStart = Math.max(0, messages.length - limit);
+  // Large Markdown turns cost more than short replies. Bound the initial
+  // render only, leaving older messages and navigator targets addressable.
+  const tailSize = useMemo(() => {
+    if (limit !== pageSize || messages.length <= pageSize) return limit;
+    let chars = 0;
+    for (let n = 1; n <= pageSize; n++) {
+      chars += messages.at(-n)?.content?.length || 0;
+      if (chars >= 12000) return Math.max(8, n);
+    }
+    return limit;
+  }, [messages, limit]);
+  const tailStart = Math.max(0, messages.length - tailSize);
   const first = Math.min(readingFrom ?? tailStart, tailStart);
 
   const turns = useMemo(
@@ -88,15 +99,10 @@ export default function MessageHistory({
     }
     const containerRect = scroller.getBoundingClientRect();
     const positions = new Map();
-    for (const turn of turns) {
-      const node = scroller.querySelector(
-        `[data-message-index="${turn.localIndex}"]`,
-      );
-      if (node) {
-        positions.set(turn.localIndex, {
-          top: node.getBoundingClientRect().top - containerRect.top,
-        });
-      }
+    for (const node of scroller.querySelectorAll("[data-message-index]")) {
+      positions.set(Number(node.dataset.messageIndex), {
+        top: node.getBoundingClientRect().top - containerRect.top,
+      });
     }
     const next = findActiveTurnIndex(turns, positions, {
       scrollTop: scroller.scrollTop,

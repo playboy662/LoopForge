@@ -23,7 +23,7 @@ func TestQueuedSOPDoesNotStartAndCancelDoesNotOccupy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("held-%d", i), Status: "failed", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}}); err != nil {
+		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("held-%d", i), Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func TestQueuedSOPAutomaticallyStartsAfterSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("occupied-%d", i), Status: "failed", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}}); err != nil {
+		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("occupied-%d", i), Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -2,8 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -508,6 +513,11 @@ func TestGenericTemplateRunsDirectlyByReference(t *testing.T) {
 	if len(requirements) != 1 || requirements[0] != (engine.SOPExecutorRequirement{Kind: "codex", Name: "Codex", Configured: true}) {
 		t.Fatalf("preflight must find the configured executor: %+v", requirements)
 	}
+	if err := s.SaveGitHTTPCredential(1, "", domain.GitHTTPCredentialSecret{
+		GitHTTPCredential: domain.GitHTTPCredential{Host: "example.test", Platform: domain.GitPlatformOther}, Token: "fixture-only",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	run := requestJSON[domain.Run](t, h, http.MethodPost, "/api/runs",
 		runInput, http.StatusCreated)
 	if run.WorkflowSnapshot.ID != repo.GenericBackendDeliveryWorkflowID || !run.WorkflowSnapshot.Generic {
@@ -863,4 +873,738 @@ func TestProductAndFrontendGenericTemplatesAreListed(t *testing.T) {
 			t.Fatalf("template %q = %+v", id, detail)
 		}
 	}
+}
+
+// Execute the installation rows in an isolated SQLite catalog, translating only
+// the MySQL insert, timestamp and string escaping conventions.
+func installDeliveryCatalog(t *testing.T, s *repo.Store) {
+	t.Helper()
+	raw, err := os.ReadFile("../../migrations/seed/001_public_catalog.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "INSERT IGNORE INTO generic_templates ") {
+			continue
+		}
+		query := strings.NewReplacer("INSERT IGNORE", "INSERT OR IGNORE", "UTC_TIMESTAMP()", "CURRENT_TIMESTAMP", "\\\\", "\\").Replace(line)
+		if err := s.DB.Exec(query).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	e := engine.New(s, nil)
+	e.ConfigureExecution("isolated", "isolated", time.Minute, false)
+	h := New(s, e, tracker.NewService(), "", "")
+	parent, _ := s.Project("platform")
+	const main = repo.GenericFullDeliveryWorkflowID
+	installDeliveryCatalog(t, s)
+	installDeliveryCatalog(t, s)
+	if len(s.GenericTemplates()) != 6 {
+		t.Fatal("fresh catalog must install only six templates")
+	}
+	root := requestEmptyJSON[domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows/"+main, 200)
+	for _, node := range root.Nodes {
+		if node.Type != "sop" {
+			continue
+		}
+		child := requestEmptyJSON[domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows/"+node.SOPWorkflowID, 200)
+		if !child.Generic || child.ProjectID != "" || child.Shared || child.ID != node.SOPWorkflowID {
+			t.Fatalf("stage %s", node.ID)
+		}
+		if child.ID == repo.DeliveryTestingTemplateID && engine.ValidateWorkflowRoutingWithStore(s, child) == nil {
+			t.Fatal("generic QA must not file defects")
+		}
+	}
+	p := requestJSON[domain.Project](t, h, http.MethodPost, "/api/projects", domain.Project{ID: "local-demo", Key: "DEMO", Name: "Demo", OwnerID: parent.OwnerID}, 200)
+	if p.WorkflowID != main {
+		t.Fatalf("default %s", p.WorkflowID)
+	}
+	qa, ok := s.Workflow(repo.DeliveryTestingID(p.ID))
+	if !ok || !repo.IsProjectTestingStage(qa) || qa.ProjectID != p.ID || qa.Shared || qa.Generic {
+		t.Fatal("QA must belong to target project")
+	}
+	if err := engine.ValidateWorkflowRoutingWithStore(s, qa); err != nil {
+		t.Fatal(err)
+	}
+	clone := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/"+main+"/clone", map[string]string{"id": "demo-copy", "name": "Copy", "projectId": p.ID}, 201)
+	if clone.Generic || clone.ProjectID != p.ID || clone.Nodes[5].SOPWorkflowID != qa.ID || clone.Shared {
+		t.Fatalf("copy does not reference private QA")
+	}
+	if _, err := s.PublishWorkflow(clone.ID); err != nil {
+		t.Fatal(err)
+	}
+	sandbox := repo.GenericDockerSandbox()
+	sandbox.ID, sandbox.ProjectID, sandbox.Shared = "private-docker", p.ID, false
+	if err := s.PutSandbox(sandbox); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRepository(domain.Repository{ID: "local-code", ProjectID: p.ID, Name: "Code", CloneURL: "https://example.test/demo.git", DefaultBranch: "main", PreferredSandboxID: sandbox.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutIssue(domain.Issue{ID: "demo-task", ProjectID: p.ID, Title: "Test", Source: "local", RepositoryID: "local-code"}); err != nil {
+		t.Fatal(err)
+	}
+	task, _ := s.Issue("demo-task")
+	if task.WorkflowID != main {
+		t.Fatalf("unexpected issue default %s", task.WorkflowID)
+	}
+	if _, err := s.UpdateUserCredentials(p.OwnerID, repo.UserCredentialUpdate{CodexAPIKey: "fixture-only", AssistantDefaults: &domain.AssistantDefaults{Executor: "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	ec := domain.TelemetryContext{ProjectID: p.ID, IssueID: task.ID, ResponsibleUserID: p.OwnerID}
+	repos := []domain.RepositoryContext{{RepositoryID: "local-code", CloneURL: "https://example.test/demo.git", BaseBranch: "main", WorkBranch: "test"}}
+	if _, err := e.PreflightSOPRun(t.Context(), main, repos, ec); err == nil || !strings.Contains(err.Error(), "令牌") {
+		t.Fatalf("Git check missing: %v", err)
+	}
+	if err := s.SaveGitHTTPCredential(p.OwnerID, "", domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Host: "example.test", Platform: domain.GitPlatformOther}, Token: "fixture-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutIssue(domain.Issue{ID: "private-stage", ProjectID: p.ID, Title: "no", WorkflowID: qa.ID}); err == nil {
+		t.Fatal("bound private stage directly")
+	}
+	for _, id := range []string{main, clone.ID} {
+		for _, bad := range []domain.TelemetryContext{{ProjectID: p.ID}, {ProjectID: parent.ID, IssueID: task.ID}} {
+			if _, err := e.PreflightSOPRun(t.Context(), id, repos, bad); err == nil {
+				t.Fatal("missing scope rejection")
+			}
+		}
+		if _, err := e.PreflightSOPRun(t.Context(), id, nil, ec); err == nil {
+			t.Fatal("missing repository rejection")
+		}
+		check, err := e.PreflightSOPRun(t.Context(), id, repos, ec)
+		if err != nil {
+			t.Fatalf("preflight %s: %v", id, err)
+		}
+		if len(check.Executors) != 1 || check.Executors[0].Kind != "codex" || !check.Executors[0].Configured {
+			t.Fatalf("stage executors: %+v", check.Executors)
+		}
+	}
+	plan := requestEmptyJSON[engine.SOPRunPreflight](t, h, http.MethodPost, "/api/issues/demo-task/dispatch-preflight", 200)
+	if plan.Blocker != "" || plan.WorkflowID != main || len(plan.Executors) != 1 {
+		t.Fatalf("dispatch plan: %+v", plan)
+	}
+	if len(s.Runs()) != 0 {
+		t.Fatal("preflight wrote a run")
+	}
+	sent := requestEmptyJSON[domain.Task](t, h, http.MethodPost, "/api/issues/demo-task/dispatch", 201)
+	if rr, ok := s.Run(sent.RunID); !ok || rr.WorkflowSnapshot.Nodes[5].SOPWorkflowID != qa.ID || rr.ExecutionContext.IssueID != task.ID {
+		t.Fatal("dispatch lost issue scope")
+	}
+	for _, kind := range []string{"issue", "requirement"} {
+		bug := domain.Issue{ID: "issue-" + kind, ProjectID: p.ID, Source: "local", Kind: kind, Title: "test", Status: "todo"}
+		if kind == "requirement" {
+			bug.SOPMode = domain.IssueSOPNone
+		}
+		if err := s.PutIssue(bug); err != nil {
+			t.Fatal(err)
+		}
+		if saved, _ := s.Issue(bug.ID); saved.WorkflowID != "" {
+			t.Fatal("unexpected implicit workflow")
+		}
+		for _, endpoint := range []string{"dispatch-preflight", "dispatch"} {
+			rejected := requestEmptyJSON[map[string]any](t, h, http.MethodPost, "/api/issues/"+bug.ID+"/"+endpoint, 400)
+			if !strings.Contains(rejected["error"].(string), "选择") {
+				t.Fatalf("missing selection reason: %v", rejected)
+			}
+		}
+		if s.IssueHasTask(bug.ID) {
+			t.Fatal("unselected defect or no-LOOP item was dispatched")
+		}
+	}
+	for _, id := range []string{main, clone.ID} {
+		run, err := e.StartWithRepositoriesContext(id, "isolated", repos, ec)
+		if err != nil {
+			t.Fatalf("admit %s: %v", id, err)
+		}
+		if run.WorkflowSnapshot.Nodes[5].SOPWorkflowID != qa.ID || run.ExecutionContext.ProjectID != p.ID || run.WorkflowSnapshot.SandboxProfileID != sandbox.ID {
+			t.Fatal("admission did not pin project QA and sandbox")
+		}
+	}
+	for _, id := range []string{qa.ID, repo.DeliveryTestingTemplateID, main + "-product"} {
+		if _, err := e.StartWithRepositoriesContext(id, "isolated", repos, ec); err == nil {
+			t.Fatal("stage started without required handoff or description")
+		}
+	}
+	original, _ := s.Workflow(main)
+	if original.Nodes[5].SOPWorkflowID != repo.DeliveryTestingTemplateID {
+		t.Fatal("generic definition rewritten")
+	}
+}
+
+func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
+	h, s := newGenericTemplateServer(t)
+	const main = repo.GenericFullDeliveryWorkflowID
+	old, _ := s.Project("alpha")
+	old.WorkflowID = repo.GenericProductDeliveryWorkflowID
+	if err := s.PutProject(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutGenericTemplate(repo.GenericTemplate{Workflow: domain.WorkflowDefinition{ID: "issue-fix-production", Name: "legacy"}}); err != nil {
+		t.Fatal(err)
+	}
+	installDeliveryCatalog(t, s)
+	old, _ = s.Project("alpha")
+	if old.WorkflowID != repo.GenericProductDeliveryWorkflowID {
+		t.Fatal("old project changed")
+	}
+	for _, id := range []string{repo.GenericProductDeliveryWorkflowID, repo.GenericFrontendDeliveryWorkflowID, repo.GenericBackendDeliveryWorkflowID, "issue-fix-production"} {
+		if w, ok := s.Workflow(id); !ok || !w.Generic {
+			t.Fatalf("cannot resolve %s", id)
+		}
+	}
+	requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/"+main+"/clone", map[string]string{"id": "other-copy", "name": "Copy", "projectId": "beta"}, 201)
+	repeated := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/other-copy/clone", map[string]string{"id": "again", "name": "Again", "projectId": "alpha"}, 201)
+	if repeated.Nodes[5].SOPWorkflowID != repo.DeliveryTestingID("alpha") {
+		t.Fatal("cross-project copy retained original QA dependency")
+	}
+	list := requestEmptyJSON[[]domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows", 200)
+	count := 0
+	for _, wf := range list {
+		if repo.IsProjectTestingStage(wf) {
+			t.Fatal("leaked private stage")
+		}
+		if wf.Generic {
+			count++
+			if wf.ID != main && !repo.IsDeliveryStage(wf.ID) {
+				t.Fatalf("leaked %s", wf.ID)
+			}
+		}
+	}
+	if count != 6 {
+		t.Fatal("missing or duplicated 00–05")
+	}
+	for _, source := range []string{"local", "gongfeng"} {
+		bug := domain.Issue{ID: "bug-" + source, Source: source, Kind: "issue", ProjectID: "alpha", Title: "Bug"}
+		if err := s.PutSyncedIssue(bug); err != nil {
+			t.Fatal(err)
+		}
+		saved, _ := s.Issue(bug.ID)
+		if saved.WorkflowID != "" {
+			t.Fatalf("defect inherited %s", saved.WorkflowID)
+		}
+		_, err := planIssueDispatch(&deps{repo: s}, dispatchRequest{}, saved, old.OwnerID)
+		if err == nil || !strings.Contains(err.Error(), "请先选择 LOOP") {
+			t.Fatalf("no selection prompt: %v", err)
+		}
+		saved.WorkflowID = "issue-fix-production"
+		if err := s.PutIssue(saved); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutSyncedIssue(bug); err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := s.Issue(bug.ID); v.WorkflowID != saved.WorkflowID {
+			t.Fatal("lost explicit choice on sync")
+		}
+	}
+}
+
+func TestFullDeliveryProjectPermissionsAndRollback(t *testing.T) {
+	t.Setenv("AGENTFLOW_SESSION_SECRET", "isolated-delivery-test")
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	t.Setenv("AGENTFLOW_SCHEDULER_ENABLED", "false")
+	h, s := newGenericTemplateServer(t)
+	installDeliveryCatalog(t, s)
+	const main = repo.GenericFullDeliveryWorkflowID
+	owner, _ := s.User(1)
+	viewer := domain.User{ID: 91, LoginName: "demo-reader"}
+	if err := s.PutUser(viewer); err != nil {
+		t.Fatal(err)
+	}
+	project := domain.Project{ID: "only-here", Name: "Here", OwnerID: owner.ID, Members: []domain.ProjectMember{{UserID: viewer.ID, Role: "viewer"}}}
+	if err := s.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]string{"projectId": project.ID, "id": "only-copy", "name": "Local"}
+	requestJSONAuthed[map[string]any](t, h, viewer, "POST", "/api/workflows/"+main+"/clone", payload, 403)
+	if workflowRowExists(t, s, repo.DeliveryTestingID(project.ID)) {
+		t.Fatal("unauthorized side effect")
+	}
+	requestJSONAuthed[domain.WorkflowDefinition](t, h, owner, "POST", "/api/workflows/"+main+"/clone", payload, 201)
+	other := domain.User{ID: 92, LoginName: "outsider"}
+	if err := s.PutUser(other); err != nil {
+		t.Fatal(err)
+	}
+	requestJSONAuthed[map[string]any](t, h, other, "GET", "/api/workflows/"+repo.DeliveryTestingID(project.ID), nil, 403)
+	incomplete := domain.Project{ID: "incomplete", Name: "Incomplete", WorkflowID: main}
+	if err := s.DB.Exec("DELETE FROM generic_templates WHERE id=?", main+"-product").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindDeliveryProject(incomplete, true, true); err == nil {
+		t.Fatal("accepted incomplete template")
+	}
+	if _, ok := s.Project(incomplete.ID); ok || workflowRowExists(t, s, repo.DeliveryTestingID(incomplete.ID)) {
+		t.Fatal("partial project save")
+	}
+}
+
+// Exercise the real structured reply parser, confirmation drafts and HTTP
+// dispatch. No model, network checkout or executor should run in this test.
+func TestAssistantDeliverySelectionAndDispatch(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	installDeliveryCatalog(t, s)
+	e := engine.New(s, nil)
+	e.ConfigureExecution("isolated", "isolated", time.Minute, false)
+	h := New(s, e, tracker.NewService(), "", "")
+	e.SelectSOPSandbox = nil // do not invoke the assistant CLI for sandbox selection
+	a := assistantHandlers{deps: &deps{repo: s, engine: e}}
+	base, _ := s.Project("platform")
+	p := requestJSON[domain.Project](t, h, "POST", "/api/projects", domain.Project{ID: "standalone", Key: "STG", Name: "Stage", OwnerID: base.OwnerID}, 200)
+	box := repo.GenericDockerSandbox()
+	box.ID, box.ProjectID, box.Shared = "stage-sandbox", p.ID, false
+	if err := s.PutSandbox(box); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateUserCredentials(p.OwnerID, repo.UserCredentialUpdate{CodexAPIKey: "fixture-only", AssistantDefaults: &domain.AssistantDefaults{Executor: "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRepository(domain.Repository{ID: "stage-code", ProjectID: p.ID, Name: "Code", CloneURL: "https://example.test/stage.git", DefaultBranch: "main", PreferredSandboxID: box.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveGitHTTPCredential(p.OwnerID, "", domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Host: "example.test", Platform: domain.GitPlatformOther}, Token: "fixture-only"}); err != nil {
+		t.Fatal(err)
+	}
+	draft := func(text string, d assistantDraft) (assistantDraft, error) {
+		t.Helper()
+		ses := &AgentToolSession{ProjectID: p.ID, ChatOwnerID: p.OwnerID, turnMessages: []assistantMessage{{Role: "user", Content: "列表需要支持按日期筛选并且可以清空条件"}, {Role: "user", Content: text}}}
+		reply, err := parseSubmitAssistantReplyArgs([]byte(proposalReply(t, d)), p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = a.vetProposalDrafts(ses, &reply); err != nil {
+			return assistantDraft{}, err
+		}
+		return reply.Drafts[0], nil
+	}
+	create := assistantDraft{Tool: "issues_save", Body: json.RawMessage(`{"projectId":"standalone","title":"筛选","description":"列表支持按日期筛选并清空条件","source":"local","kind":"requirement"}`)}
+	for _, text := range []string{"帮我梳理需求", "帮我梳理需求，别建单", "他让我出技术方案", "不要帮我实现这个功能", "能出产品方案吗？", "帮我出产品方案还是技术方案", "产品方案已完成，先不开发", "帮我看看原型", "请解释技术方案", "我需要了解产品方案", "帮我出技术方案和测试用例"} {
+		if _, err := draft(text, create); err == nil {
+			t.Fatalf("%s: write allowed", text)
+		}
+	}
+	if len(s.ProjectIssues(p.ID)) != 0 || len(s.Runs()) != 0 {
+		t.Fatal("discussion caused side effects")
+	}
+	saveOnly, err := draft("只保存需求，不派发", create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved domain.Issue
+	if err = json.Unmarshal(saveOnly.Body, &saved); err != nil || !saved.WithoutSOP() || saved.AutoDispatch {
+		t.Fatalf("save only: %s", saveOnly.Body)
+	}
+	if _, err := draft("帮我出技术方案", assistantDraft{Tool: "issues_save", Body: json.RawMessage(`{"projectId":"standalone","title":"x","description":"y","workflowId":"generic-full-delivery"}`)}); err == nil {
+		t.Fatal("upgraded to full")
+	}
+	for _, tc := range []struct{ text, id string }{
+		{"帮我出产品方案和原型", repo.DeliveryProductID},
+		{"帮我出技术方案", repo.DeliveryArchitectureID},
+		{"帮我实现这个功能", repo.GenericFullDeliveryWorkflowID},
+		{"只开发", repo.DeliveryDevelopmentID},
+		{"只测试", repo.DeliveryTestingTemplateID},
+		{"只验收", repo.DeliveryAcceptanceID},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			proposed := create
+			var payload map[string]any
+			if err := json.Unmarshal(proposed.Body, &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload["workflowId"] = tc.id
+			proposed.Body, _ = json.Marshal(payload)
+			bare := &AgentToolSession{ProjectID: p.ID, turnMessages: []assistantMessage{{Role: "user", Content: tc.text}}}
+			if err := a.vetProposalDrafts(bare, &assistantReply{Drafts: []assistantDraft{proposed}}); err == nil {
+				t.Fatal("created an issue without context")
+			}
+			card, err := draft(tc.text, proposed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var issue domain.Issue
+			if json.Unmarshal(card.Body, &issue) != nil || issue.WorkflowID != tc.id || card.Auto || card.Proposal != nil {
+				t.Fatalf("unexpected save card %s", card.Body)
+			}
+			issue.ProjectID = p.ID
+			if tc.id != repo.DeliveryProductID && tc.id != repo.DeliveryArchitectureID {
+				issue.RepositoryID = "stage-code"
+			}
+			if tc.id == repo.DeliveryTestingTemplateID {
+				issue.RepositoryBranches = map[string]string{"stage-code": "topic"}
+			}
+			issue = requestJSON[domain.Issue](t, h, "PUT", "/api/issues", issue, 200)
+			if issue.WorkflowID != tc.id || s.IssueHasTask(issue.ID) {
+				t.Fatal("save changed scope or started task")
+			}
+			d := assistantDraft{Tool: "issues_dispatch", Path: map[string]any{"id": issue.ID}, Body: json.RawMessage(`{}`)}
+			if _, err := draft("已完成保存", d); err == nil {
+				t.Fatal("a receipt cannot authorize implicit dispatch")
+			}
+			gateway := &agentToolGateway{deps: a.deps}
+			auto := &AgentToolSession{Mode: AgentToolAssistant, ExecMode: assistantExecMode{AutoWrite: true}, ProjectID: p.ID}
+			if _, err := gateway.dispatch(t.Context(), auto, agentToolDescriptor{Kind: "agentflow", UpstreamName: "issues_dispatch"}, map[string]any{"path": d.Path}); err == nil || !strings.Contains(err.Error(), "确认卡") {
+				t.Fatalf("implicit auto dispatch not intercepted: %v", err)
+			}
+			dispatch, err := draft(tc.text, d)
+			if err != nil || assistantProposalWorkflowForTest(dispatch) != tc.id {
+				t.Fatalf("dispatch %s: %v", dispatch.Body, err)
+			}
+			endpoint := "/api/issues/" + issue.ID + "/dispatch"
+			preview := func() engine.SOPRunPreflight {
+				return requestJSON[engine.SOPRunPreflight](t, h, "POST", endpoint+"-preflight", dispatch.Body, 200)
+			}
+			if tc.id == repo.DeliveryAcceptanceID || tc.id == repo.DeliveryTestingTemplateID || tc.id == repo.DeliveryDevelopmentID {
+				if check := preview(); check.Blocker == "" {
+					t.Fatal("missing input not blocked")
+				}
+				requestJSON[map[string]any](t, h, "POST", endpoint, dispatch.Body, 409)
+				if s.IssueHasTask(issue.ID) {
+					t.Fatal("task reserved despite missing handoff")
+				}
+				if tc.id == repo.DeliveryAcceptanceID {
+					return
+				}
+				files := []repo.IssueAttachment{}
+				for i, name := range []string{"design.md", "architecture.md", "schema.md", "cases.md", "build.md", "commits.md", "development.json"} {
+					data := []byte("reviewed fixture")
+					if name == "development.json" {
+						data = []byte(`{"ready":true,"versions":{"stage-code":"0123456789012345678901234567890123456789"}}`)
+					}
+					files = append(files, repo.IssueAttachment{ID: fmt.Sprintf("att-%d-%d", issue.Number, i), Name: name, Data: data, Kind: repo.IssueAttachmentKindFile, Size: int64(len(data))})
+				}
+				if _, err := s.AddIssueAttachments(issue.ID, files, 10, 1<<20); err != nil {
+					t.Fatal(err)
+				}
+				if check := preview(); check.Blocker == "" {
+					t.Fatal("unconfirmed attachments accepted")
+				}
+				prev := repo.DeliveryArchitectureID
+				if tc.id == repo.DeliveryTestingTemplateID {
+					prev = repo.DeliveryDevelopmentID
+				}
+				w, _ := s.Workflow(prev)
+				source := domain.Run{ID: "source-" + issue.ID, Status: "succeeded", WorkflowID: prev, WorkflowSnapshot: w, ExecutionContext: domain.TelemetryContext{IssueID: issue.ID, ProjectID: p.ID}, Nodes: map[string]*domain.NodeRun{}, CreatedAt: time.Now()}
+				for _, n := range w.Nodes {
+					source.Nodes[n.ID] = &domain.NodeRun{NodeID: n.ID, Attempt: 1, Status: "succeeded"}
+				}
+				add := func(node, name, path, body string) domain.ReviewFile {
+					a := domain.Artifact{ID: fmt.Sprintf("f-%s-%d", issue.ID, len(source.Artifacts)), RunID: source.ID, NodeID: node, Name: name, Path: path, Attempt: 1, Content: body, Size: int64(len(body)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(body)))}
+					source.Artifacts = append(source.Artifacts, a)
+					return domain.ReviewFile{ID: a.ID, SHA256: a.SHA256}
+				}
+				if prev == repo.DeliveryArchitectureID {
+					source.Nodes["lock"].ReviewBatch = &domain.ReviewBatch{Accepted: true, NoDatabaseChange: true, Kind: "technical", Files: []domain.ReviewFile{}}
+					f := add("review-pack", fmt.Sprintf("review-%x", sha256.Sum256([]byte("cases/main.md"))), "delivery/confirmed/cases/main.md", "取消后保留仓库")
+					source.Nodes["review-pack"].ReviewBatch = &domain.ReviewBatch{Accepted: true, Kind: "cases", Files: []domain.ReviewFile{f}}
+				} else {
+					add("delivery-input", fmt.Sprintf("review-%x", sha256.Sum256([]byte("cases/main.md"))), "delivery/confirmed/cases/main.md", "取消后保留仓库")
+					for _, f := range files {
+						if f.Name == "development.json" || f.Name == "build.md" || f.Name == "commits.md" {
+							add("handoff", f.Name, "delivery/"+f.Name, string(f.Data))
+						}
+					}
+				}
+				if err := s.PutRun(source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := preview()
+			if check.Blocker != "" || check.WorkflowID != tc.id {
+				t.Fatalf("preflight %s: %s", check.WorkflowID, check.Blocker)
+			}
+			task := requestJSON[domain.Task](t, h, "POST", endpoint, dispatch.Body, 201)
+			run, ok := s.RunState(task.RunID)
+			effective := tc.id
+			if effective == repo.DeliveryTestingTemplateID {
+				effective = repo.DeliveryTestingID(p.ID)
+			}
+			if !ok || task.WorkflowID != tc.id || run.WorkflowID != effective || run.WorkflowSnapshot.ID != effective {
+				t.Fatalf("unexpected task/run %s/%s", task.WorkflowID, run.WorkflowID)
+			}
+			if effective == repo.GenericFullDeliveryWorkflowID {
+				if run.WorkflowSnapshot.Nodes[5].SOPWorkflowID != repo.DeliveryTestingID(p.ID) {
+					t.Fatal("QA mismatch")
+				}
+			} else {
+				for _, n := range run.WorkflowSnapshot.Nodes {
+					if n.Type == "sop" {
+						t.Fatal("escaped standalone workflow")
+					}
+				}
+				if len(run.Artifacts) == 0 || run.WorkflowSnapshot.Nodes[0].ID != "receive" || run.WorkflowSnapshot.Nodes[len(run.WorkflowSnapshot.Nodes)-1].ID != "handoff" {
+					t.Fatal("handoff missing")
+				}
+				for _, a := range run.Artifacts {
+					if a.Name == "approved.json" || a.Name == "prd.md" {
+						t.Fatal("fabricated upstream product")
+					}
+				}
+				if _, err := draft("帮我实现这个功能", d); err == nil {
+					t.Fatal("existing stage upgraded silently")
+				}
+			}
+		})
+	}
+}
+
+func TestAssistantDeliveryPreservesSelections(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	installDeliveryCatalog(t, s)
+	h := assistantHandlers{deps: &deps{repo: s}}
+	p, _ := s.Project("platform")
+	p.WorkflowID = repo.DeliveryArchitectureID
+	p.SOPBindings, p.SOPPlaybooks = nil, nil
+	if err := s.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	check := func(issue domain.Issue, selected string) error {
+		issue.ProjectID, issue.Title, issue.Description, issue.WorkflowID = p.ID, "筛选", "日期筛选", repo.DeliveryProductID
+		body, _ := json.Marshal(issue)
+		reply := assistantReply{Drafts: []assistantDraft{{Tool: "issues_save", Body: body}}}
+		m := assistantMessage{Role: "user", Content: "帮我出产品方案和原型"}
+		if selected != "" {
+			m.References = []domain.AssistantReference{{Type: "sop", ID: selected}}
+		}
+		return h.vetProposalDrafts(&AgentToolSession{ProjectID: p.ID, turnMessages: []assistantMessage{{Role: "user", Content: "日期筛选"}, m}}, &reply)
+	}
+	if err := check(domain.Issue{}, ""); err == nil {
+		t.Fatal("ignored project default")
+	}
+	if err := check(domain.Issue{}, repo.DeliveryProductID); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(domain.Issue{}, repo.DeliveryArchitectureID); err == nil {
+		t.Fatal("ignored manual selection")
+	}
+	for _, issue := range []domain.Issue{{SOPMode: domain.IssueSOPNone}, {Kind: "issue"}, {SOPBindings: []domain.IssueSOPBinding{{WorkflowID: repo.DeliveryProductID}, {WorkflowID: repo.DeliveryArchitectureID}}}} {
+		if err := check(issue, repo.DeliveryProductID); err == nil {
+			t.Fatal("overrode opted-out, defect or combo selection")
+		}
+	}
+	p, _ = s.Project(p.ID)
+	p.BusinessModules = []domain.BusinessModule{{Name: "日期筛选", WorkflowID: repo.DeliveryArchitectureID, RepositoryIDs: []string{"fixture"}, ProductRepositoryID: "fixture", ProductDir: "docs"}}
+	if err := s.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(domain.Issue{}, repo.DeliveryProductID); err == nil || !strings.Contains(err.Error(), "业务模块") {
+		t.Fatalf("ignored module: %v", err)
+	}
+	if len(s.ProjectIssues(p.ID)) > 0 || len(s.Runs()) > 0 {
+		t.Fatal("draft changed project data")
+	}
+}
+
+func assistantProposalWorkflowForTest(d assistantDraft) string {
+	var v struct{ WorkflowID string }
+	_ = json.Unmarshal(d.Body, &v)
+	return v.WorkflowID
+}
+
+// Exercise the actual script and approval gates, replacing only the model
+// nodes with deterministic local fixture producers in an isolated database.
+func TestStandalonePlansStopAtHandoff(t *testing.T) {
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	installDeliveryCatalog(t, s)
+	p, _ := s.Project("platform")
+	for _, id := range []string{repo.DeliveryProductID, repo.DeliveryArchitectureID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID, repo.DeliveryAcceptanceID, repo.GenericFullDeliveryWorkflowID} {
+		row, ok := s.GenericTemplateByWorkflow(id)
+		if !ok {
+			t.Fatal("missing template")
+		}
+		row.Workflow.AutoSelectSandbox = false
+		row.Workflow.SandboxProfileID = repo.TestNativeSandboxID
+		for i, n := range row.Workflow.Nodes {
+			if n.Type != "agent" {
+				continue
+			}
+			n.Type, n.AgentID, n.NodePrompt, n.ScriptLanguage = "script", "", "", "python"
+			n.Script = "from pathlib import Path\n"
+			for _, out := range n.ArtifactOutputs {
+				body := "review fixture"
+				switch out.Name {
+				case "decision":
+					body = `{"ready":true,"reason":"reviewed"}`
+				case "results":
+					body = `{"executed":1,"defects":[],"port":0,"manualSteps":"verify filter"}`
+				}
+				n.Script += fmt.Sprintf("Path(%q).write_text(%q)\n", out.Path, body)
+			}
+			row.Workflow.Nodes[i] = n
+		}
+		if err := s.PutGenericTemplate(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A local-only fixture supplies a distinct, already published working
+	// branch. No workflow writes a remote repository.
+	dir := gitRepo(t)
+	for _, args := range [][]string{{"checkout", "-qb", "topic"}, {"commit", "--allow-empty", "-qm", "隔离测试受测版本"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("fixture: %v %s", err, out)
+		}
+	}
+	p.WorkflowID = repo.DeliveryTestingTemplateID
+	if err := s.BindDeliveryProject(p, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRepository(domain.Repository{ID: "fixture", ProjectID: p.ID, Name: "Test", DefaultBranch: "main", LocalPath: dir}); err != nil {
+		t.Fatal(err)
+	}
+	e := engine.New(s, runtime.NewManagerWithLimit(t.TempDir(), 1))
+	for _, issueID := range []string{"plans", "technical"} {
+		if err := s.PutIssue(domain.Issue{ID: issueID, ProjectID: p.ID, Title: "Filter", Description: "Filter by date", Source: "local", Kind: "requirement"}); err != nil {
+			t.Fatal(err)
+		}
+		ec := domain.TelemetryContext{ProjectID: p.ID, IssueID: issueID, ResponsibleUserID: p.OwnerID}
+		for _, id := range []string{repo.DeliveryProductID, repo.DeliveryArchitectureID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID, repo.DeliveryAcceptanceID} {
+			if issueID == "technical" && id != repo.DeliveryArchitectureID {
+				continue
+			}
+			var repos []domain.RepositoryContext
+			if id == repo.DeliveryDevelopmentID || id == repo.DeliveryTestingTemplateID || id == repo.DeliveryAcceptanceID {
+				repos = []domain.RepositoryContext{{RepositoryID: "fixture", Name: "Test", LocalPath: dir, BaseBranch: "main", DefaultBranch: "main", WorkBranch: "topic", RequireExistingWorkBranch: true}}
+			}
+			if _, err := e.PreflightSOPRun(t.Context(), id, repos, ec); err != nil {
+				t.Fatalf("%s: %v", id, err)
+			}
+			started, err := e.StartWithRepositoriesContext(id, "Filter by date", repos, ec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			approvals := 0
+			deadline := time.Now().Add(35 * time.Second)
+			for {
+				time.Sleep(30 * time.Millisecond)
+				run, ok := s.RunState(started.ID)
+				if !ok || time.Now().After(deadline) {
+					t.Fatalf("%s timeout %s", id, run.Status)
+				}
+				if run.Status == "failed" || run.Status == "cancelled" {
+					for _, node := range run.Nodes {
+						if node.Error != "" {
+							t.Log(node.NodeID, node.Error)
+						}
+					}
+					t.Fatalf("%s %s", id, run.Status)
+				}
+				if run.OwnerInstanceID != "" {
+					continue
+				}
+				if run.Status == "waiting" {
+					if id == repo.DeliveryAcceptanceID {
+						if run.Nodes["accept"].Status != "waiting_approval" || run.Nodes["mr"].Status == "succeeded" {
+							t.Fatal("owner approval bypassed")
+						}
+						if err := e.Cancel(run.ID); err != nil {
+							t.Fatal(err)
+						}
+						break
+					}
+					for _, n := range run.Nodes {
+						if n.Status == "waiting_approval" {
+							if n.Error != "" {
+								t.Fatal(n.Error)
+							}
+							if err := e.ApproveBy(p.OwnerID, run.ID, n.NodeID, "fixture review"); err != nil {
+								t.Fatal(n.NodeID, err)
+							}
+							approvals++
+							break
+						}
+					}
+				}
+				if run.Status == "succeeded" {
+					if id == repo.DeliveryAcceptanceID {
+						t.Fatal("did not stop for Owner")
+					}
+					expected := map[string]int{repo.DeliveryProductID: 1, repo.DeliveryArchitectureID: 2}[id]
+					if run.Nodes["handoff"].Status != "succeeded" || approvals != expected {
+						t.Fatalf("%s handoff/review mismatch %d", id, approvals)
+					}
+					approved := false
+					for _, a := range run.Artifacts {
+						if a.Path == "delivery/approved.json" {
+							approved = true
+						}
+					}
+					if (issueID == "plans") != approved {
+						t.Fatal("wrong or fabricated upstream review")
+					}
+					break
+				}
+			}
+		}
+	}
+	if len(s.Runs()) != 6 {
+		t.Fatal("unexpected follow-up")
+	}
+	// 00 must still execute the same five definitions, in order. Keep MR
+	// and completion out of this fixture by stopping at the Owner gate.
+	if err := s.PutIssue(domain.Issue{ID: "full", ProjectID: p.ID, Title: "Filter", Description: "Filter by date", Source: "local", Kind: "requirement"}); err != nil {
+		t.Fatal(err)
+	}
+	repositories := []domain.RepositoryContext{{RepositoryID: "fixture", Name: "Test", LocalPath: dir, BaseBranch: "main", DefaultBranch: "main", WorkBranch: "topic", RequireExistingWorkBranch: true}}
+	root, err := e.StartWithRepositoriesContext(repo.GenericFullDeliveryWorkflowID, "Filter by date", repositories, domain.TelemetryContext{ProjectID: p.ID, IssueID: "full", ResponsibleUserID: p.OwnerID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := 0
+	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(60 * time.Millisecond)
+		runs := s.Runs()
+		for _, r := range runs {
+			if r.ExecutionContext.IssueID != "full" {
+				continue
+			}
+			if r.Status == "failed" || r.Status == "cancelled" {
+				for _, n := range r.Nodes {
+					if n.Error != "" {
+						t.Log(n.NodeID, n.Error)
+					}
+				}
+				t.Fatalf("00 / %s: %s", r.WorkflowID, r.Status)
+			}
+			if r.OwnerInstanceID != "" || r.Status != "waiting" || r.ExecutionContext.ParentRunID != root.ID {
+				continue
+			}
+			for _, n := range r.Nodes {
+				if n.Status != "waiting_approval" {
+					continue
+				}
+				if r.WorkflowID == repo.DeliveryAcceptanceID {
+					if approvals != 3 || n.NodeID != "accept" || len(runs) != 12 {
+						t.Fatalf("wrong 00 approvals %d, %s, runs %d", approvals, n.NodeID, len(runs))
+					}
+					if err := e.Cancel(root.ID); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err := e.ApproveBy(p.OwnerID, r.ID, n.NodeID, "fixture review"); err != nil {
+					t.Fatal(err)
+				}
+				approvals++
+			}
+		}
+	}
+	t.Fatalf("00 timed out after %d approvals", approvals)
 }

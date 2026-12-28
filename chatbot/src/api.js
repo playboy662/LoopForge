@@ -17,6 +17,8 @@ export async function api(path, options = {}) {
   });
   const data =
     response.status === 204 ? null : await response.json().catch(() => null);
+  if (response.status === 401 && path !== "/api/auth/current")
+    window.dispatchEvent(new Event("chat-auth-expired"));
   if (!response.ok)
     throw Object.assign(
       new Error(

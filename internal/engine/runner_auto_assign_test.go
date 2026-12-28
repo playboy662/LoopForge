@@ -568,7 +568,7 @@ func TestAutoAssignSOPIdleReclaimPromotesAndRetryKeepsMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting := f.start(f.wf.ID, f.ec)
-	f.state(waiting.ID, "queued")
+	f.state(waiting.ID, "running")
 	root := filepath.Join(t.TempDir(), "target-checkout")
 	writeSOPIdleFile(t, root)
 	transfers := &runtime.CheckpointTransfers{}

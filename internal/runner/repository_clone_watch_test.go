@@ -67,7 +67,7 @@ func TestRunnerCloneKeepsItsTotalLimitConfigurable(t *testing.T) {
 	}
 }
 
-func TestRunnerCloneFallsBackWhenDepthIsUnsupported(t *testing.T) {
+func TestRunnerCloneRejectsUnsupportedDepth(t *testing.T) {
 	remote := bareRemoteWithBaseline(t)
 	installFakeRunnerClone(t, `    for flag in "$@"; do
       if [ "$flag" = "--depth=1" ]; then
@@ -78,11 +78,11 @@ func TestRunnerCloneFallsBackWhenDepthIsUnsupported(t *testing.T) {
     break`)
 	workspace := t.TempDir()
 	repository := &domain.RunnerRepository{CloneURL: remote, Ref: "master", WorkBranch: "feature/generated", ShallowClone: true}
-	if err := cloneRepository(t.Context(), workspace, repository); err != nil {
-		t.Fatal(err)
+	if err := cloneRepository(t.Context(), workspace, repository); err == nil || !strings.Contains(err.Error(), "does not support shallow") {
+		t.Fatalf("unexpected result: %v", err)
 	}
-	if shallow := runGitT(t, workspace, "rev-parse", "--is-shallow-repository"); shallow != "false" {
-		t.Fatalf("fallback checkout should have full history: %s", shallow)
+	if _, ok := gitwork.RevParse(t.Context(), workspace, "HEAD"); ok {
+		t.Fatal("retried with full history")
 	}
 }
 

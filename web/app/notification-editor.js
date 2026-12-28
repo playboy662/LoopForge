@@ -23,7 +23,7 @@ function notificationUsesAI(binding){return binding.contentMode==='ai'||!!bindin
 function notificationVariables(sourceType){return sourceType==='run'?['issue.title','project','workflow','node','status','url','input','result','error','ai.summary','ai.title','ai.body']:['task.name','project','status','url','result','error','ai.summary','ai.title','ai.body']}
 function loadNotificationBots(projectId){
  if(notificationBotRequests.has(projectId))return notificationBotRequests.get(projectId);
- const request=api(`/api/notification-bots?projectId=${encodeURIComponent(projectId)}`,{silent:true}).then(bots=>{nodeBotCache.set(projectId,{bots,error:''})}).catch(e=>{nodeBotCache.set(projectId,{bots:[],error:e.message})}).finally(()=>notificationBotRequests.delete(projectId));
+ const request=api(`/api/notification-bot-options?projectId=${encodeURIComponent(projectId)}`,{silent:true}).then(bots=>{nodeBotCache.set(projectId,{bots,error:''})}).catch(e=>{nodeBotCache.set(projectId,{bots:[],error:e.message})}).finally(()=>notificationBotRequests.delete(projectId));
  notificationBotRequests.set(projectId,request);return request;
 }
 function normalizeWorkflowNotifications(wf){
@@ -48,7 +48,7 @@ function mountSOPNotificationEditor(host,bindings,options,onChange){
  const reload=()=>{if(host.isConnected&&host._notificationEditorRevision===revision)mountSOPNotificationEditor(host,bindings,options,onChange)};
  if(!nodeBotCache.has(options.projectId))loadNotificationBots(options.projectId).then(reload);
  host.querySelector('[data-notification-refresh]').onclick=()=>{nodeBotCache.delete(options.projectId);loadNotificationBots(options.projectId).then(reload)};
- host.querySelector('[data-notification-manage]').onclick=()=>switchView('bots');
+ const manage=host.querySelector('[data-notification-manage]');manage.hidden=!canCreateBot();manage.onclick=()=>switchView('bots');
  if(bindings[0])bindNotificationMentions(host,bindings[0],onChange);
  host.querySelector('[data-sop-notification-bot]').onchange=e=>{const old=bindings[0];bindings.splice(0,bindings.length,...(e.target.value?[{botId:e.target.value,scope:'run',events:['succeeded'],contentMode:'ai',template:old?.template||'',aiInstruction:old?.aiInstruction||''}]:[]));onChange();mountSOPNotificationEditor(host,bindings,options,onChange)};
  let timer=null,previewVersion=0;
@@ -86,7 +86,7 @@ function mountNotificationEditor(host,bindings,options,onChange=()=>{}){
  if(!nodeBotCache.has(options.projectId))loadNotificationBots(options.projectId).then(()=>{if(host.isConnected&&host._notificationEditorRevision===editorRevision)mountNotificationEditor(host,bindings,options,onChange)});
  const render=()=>{onChange();mountNotificationEditor(host,bindings,options,onChange)};
  host.querySelector('[data-notification-refresh]').onclick=()=>{nodeBotCache.delete(options.projectId);loadNotificationBots(options.projectId).then(()=>{if(host.isConnected&&host._notificationEditorRevision===editorRevision)mountNotificationEditor(host,bindings,options,onChange)})};
- host.querySelector('[data-notification-manage]').onclick=()=>switchView('bots');
+ const manage=host.querySelector('[data-notification-manage]');manage.hidden=!canCreateBot();manage.onclick=()=>switchView('bots');
  host.querySelector('[data-notification-add]').onclick=()=>{if(bindings.length>=3)return;bindings.push({botId:'',events:options.kind==='sop'?['succeeded']:options.sourceType==='run'?['failed','waiting']:['succeeded','failed'],template:'',scope:options.kind==='sop'?'run':'node',contentMode:'template'});render()};
  host.querySelectorAll('[data-notification-index]').forEach(row=>{
   const index=Number(row.dataset.notificationIndex),binding=bindings[index];let timer=null,previewVersion=0;

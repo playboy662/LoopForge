@@ -145,3 +145,24 @@ func TestLookPathSkippingIgnoresTheShimDirectory(t *testing.T) {
 		t.Fatal("the shim directory alone must not satisfy the lookup")
 	}
 }
+
+func TestGitLabMRHost(t *testing.T) {
+	for _, c := range []struct{ remote, setting, target, want string }{
+		{remote: "http://gitlab.test:8090/g/r.git"},
+		{remote: "http://gitlab.test:8090/g/r.git", setting: "https://gitlab.test:8443", want: "gitlab.test:8443"},
+		{remote: "https://gitlab.test:8443/g/r.git", want: "gitlab.test:8443"},
+		{remote: "https://gitlab.test/g/r.git", setting: "gitlab.test", target: "other.test/g/r"},
+		{remote: "https://gitlab.test/g/r.git", target: "http://gitlab.test/g/r.git"},
+		{target: "gitlab.test/g/r", want: "gitlab.test"},
+	} {
+		got, err := gitLabMRHost([]string{"mr", "create", "--repo", c.target}, func(key string) string {
+			if key == "GITLAB_HOST" {
+				return c.setting
+			}
+			return ""
+		}, func() string { return c.remote })
+		if got != c.want || (err == nil) != (c.want != "") {
+			t.Fatalf("target %+v: %s %v", c, got, err)
+		}
+	}
+}

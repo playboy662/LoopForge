@@ -122,9 +122,11 @@ test('native chat bridge validates messages and updates session, project, and re
   await settle(3);
   assert.equal(app.evaluate(`state.currentView`), 'settings');
   assert.equal(app.document.querySelector('#pageTitle').textContent, '个人配置');
+  app.router.get('/api/runs/run-1', { ...sampleBootstrap().runs[0], status: 'succeeded', nodes: {} });
   send({ type: 'agentflow-chat-open-view', view: 'runs', runId: 'run-1' });
   await settle(3);
   assert.match(app.window.location.hash, /runs\/run-1/);
+  assert.equal(app.evaluate('state.activeRun?.id'), 'run-1');
   assert.equal(app.evaluate(`state.currentView`), 'runs');
 });
 
@@ -212,11 +214,11 @@ test('generic workflow hydration, project switching, flow routes, and shell keyb
   modal.dispatchEvent(new app.window.MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 50 }));
   assert.equal(modal.open, false);
 
-  const resize = app.document.querySelector('.sidebar-resize');
-  resize.dispatchEvent(new app.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-  assert.ok(Number(app.window.localStorage.getItem('agentflow.sidebarWidth')) >= 220);
-  resize.dispatchEvent(new app.window.MouseEvent('dblclick', { bubbles: true }));
-  assert.equal(app.window.localStorage.getItem('agentflow.sidebarWidth'), null);
+  app.window.localStorage.setItem('agentflow.sidebarWidth', '398');
+  app.window.dispatchEvent(new app.window.StorageEvent('storage', { key: 'agentflow.sidebarWidth' }));
+  assert.equal(app.document.querySelector('#settingsSidebar .sidebar-resize'), null);
+  assert.equal(app.document.documentElement.style.getPropertyValue('--sidebar-w'), '');
+  assert.equal(app.window.localStorage.getItem('agentflow.sidebarWidth'), '398');
 });
 
 test('a LOOP link from another project switches to that project instead of opening a different LOOP', async (t) => {
@@ -446,6 +448,7 @@ test('boot exchanges an authentication callback, cleans the URL, and loads the s
   const app = await loadApp({ dispatchReady: false });
   t.after(app.close);
   app.window.history.replaceState({}, '', '/?code=oauth-code&projectId=project-1#/issues');
+  app.router.get('/api/approvals/pending', []);
   app.router.get('/api/auth/exchange?code=oauth-code', {
     user: { id: 9, loginName: 'oauth-user', isGuest: false, isPlatformAdmin: false },
     authRequired: true,

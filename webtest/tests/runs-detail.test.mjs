@@ -284,7 +284,7 @@ test('reopening a completed child workspace checks the owner and keeps a healthy
   const run = {
     ...app.evaluate('structuredClone(state.data.runs[0])'),
     status: 'succeeded',
-    executionContext: { projectId: 'p-1', parentRunId: 'parent', workspaceRunId: 'parent' },
+    executionContext: { projectId: app.evaluate('state.projectFilter'), parentRunId: 'parent', workspaceRunId: 'parent' },
   };
   const workspacePath = '/api/runs/run-1/workspace';
   const restorePath = workspacePath + '/restore';
@@ -1163,4 +1163,39 @@ test('run detail knowledge citations handle stripped artifacts, attempt isolatio
   assert.match(enCard.textContent, /1 doc/);
   assert.match(enCard.textContent, /部署规范\.md/, 'document title in data-i18n-data must stay intact');
   assert.match(enCard.textContent, /Used in answer/);
+});
+
+test('an omitted run is reauthorized and a late response cannot reopen it', async t => {
+  const app = await loadApp();
+  t.after(app.close);
+  const run = app.evaluate('structuredClone(state.data.runs[0])');
+  run.status = 'succeeded';
+  run.executionContext = { projectId: app.evaluate('state.projectFilter') };
+  let answer = run, reads = 0;
+  app.router.get('/api/runs', []);
+  app.router.get('/api/runs/' + run.id, () => { reads++; return answer; });
+  const open = () => app.evaluate(`showRunDetail(${JSON.stringify(run.id)})`);
+  open();
+  await settle(8);
+  const before = reads;
+  await app.evaluate('refreshRuns(true)');
+  assert.ok(reads > before);
+  assert.equal(app.evaluate('state.activeRun?.id'), run.id);
+  for (const status of [403, 404]) {
+    answer = { status, body: { error: 'unavailable' } };
+    await app.evaluate('refreshRuns(true)');
+    assert.equal(app.evaluate('state.activeRun'), null);
+    assert.equal(app.document.querySelector('#runDetail').textContent, '');
+    answer = run;
+    open();
+    await settle(8);
+  }
+  let release;
+  answer = new Promise(resolve => { release = resolve; });
+  const pending = app.evaluate('refreshRuns(true)');
+  await settle(8);
+  app.evaluate("clearRunDetailCache();state.projectFilter='elsewhere'");
+  release(run);
+  await pending;
+  assert.equal(app.evaluate('state.activeRun'), null);
 });

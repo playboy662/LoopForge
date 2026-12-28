@@ -27,6 +27,14 @@ func WithProjectCredentialEnv(ctx context.Context, env map[string]string) contex
 
 func sandboxCommandEnvironment(ctx context.Context, command CommandSpec, profile map[string]string) (CommandSpec, error) {
 	env, _ := ctx.Value(projectCredentialEnvKey{}).(map[string]string)
+	var gitNames []string
+	if command.Provider == "codex" && !command.NetworkIsolated {
+		var err error
+		gitNames, err = deliveryGitShellNames(ctx, command.environment)
+		if err != nil {
+			return CommandSpec{}, err
+		}
+	}
 	if command.Provider == AgentCLIDeepSeek {
 		var keys []string
 		if !command.NetworkIsolated {
@@ -38,7 +46,7 @@ func sandboxCommandEnvironment(ctx context.Context, command CommandSpec, profile
 		})
 	}
 	if len(env) == 0 {
-		return withCodexToolEnvironment(command, nil), nil
+		return withCodexToolEnvironment(command, nil, gitNames...), nil
 	}
 	occupied := make(map[string]struct{}, len(profile)+len(command.environment))
 	for name := range profile {
@@ -60,7 +68,7 @@ func sandboxCommandEnvironment(ctx context.Context, command CommandSpec, profile
 	if command.environment["OTEL_LOG_TOOL_DETAILS"] != "" {
 		command.environment = mergeEnvironmentMaps(command.environment, map[string]string{"OTEL_LOG_TOOL_DETAILS": "0"})
 	}
-	return withCodexToolEnvironment(command, env), nil
+	return withCodexToolEnvironment(command, env, gitNames...), nil
 }
 
 // projectCredentialRedactor filters command output before it is streamed or

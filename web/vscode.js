@@ -83,10 +83,19 @@
   const environment=document.createElement('section');environment.className='vscode-environment';environment.setAttribute('aria-live','polite');environment.hidden=true;locationBar.after(environment);
   let environmentState=null,preparingEnvironment=false,environmentPoll=0,environmentEpoch=0,environmentRetry=0;
   function paintEnvironment(info){
-    environmentState=info;environment.hidden=info.status!=='failed';environment.replaceChildren();
+    environmentState=info;
+    const pending=info.status==='preparing'||info.status==='busy';
+    environment.hidden=!pending&&info.status!=='failed';
+    environment.classList.toggle('is-pending',pending);environment.replaceChildren();
     paintToolbar();
     if(environment.hidden)return;
     const copy=document.createElement('div'),heading=document.createElement('b'),detail=document.createElement('span');
+    if(pending){
+      const phases={lease:t('等待工作区空闲','Waiting for workspace'),restore:t('恢复工作区文件','Restoring files'),environment:t('检查终端环境','Checking terminal environment'),checkpoint:t('保存工作区状态','Saving workspace state')};
+      heading.textContent=phases[info.phase]||phases[info.status==='busy'?'lease':'environment'];
+      detail.textContent=t('准备完成后即可使用终端，可先浏览文件。','Browse files while the terminal is being prepared.');
+      copy.append(heading,detail);environment.append(copy);return;
+    }
     heading.textContent=t('工作区准备失败','Workspace preparation failed');detail.textContent=info.error||t('可以继续查看已有文件，或重试准备终端。','Browse the existing files or retry terminal setup.');
     copy.append(heading,detail);environment.append(copy);
     const retry=workspaceButton(t('重试','Retry'),prepareEnvironment);
@@ -101,7 +110,12 @@
   async function prepareEnvironment(){
     if(preparingEnvironment||!editing)return;
     clearTimeout(environmentRetry);environmentRetry=0;preparingEnvironment=true;environmentEpoch++;paintEnvironment({status:'preparing'});
-    environmentPoll=setInterval(()=>refreshEnvironment().catch(()=>{}),1500);
+    let checking=false;
+    environmentPoll=setInterval(async()=>{
+      if(checking||document.hidden)return;
+      checking=true;
+      try{await refreshEnvironment()}catch{}finally{checking=false}
+    },1500);
     try {
       const result = await action('preparation', {}, 10 * 60 * 1000);
       environmentEpoch++;
@@ -110,7 +124,7 @@
       environmentEpoch++;
       if (err.code === 'workspace_busy') {
         paintEnvironment({status:'busy'});
-        environmentRetry = setTimeout(prepareEnvironment, Math.min(5000, Math.max(1000, Number(err.retryAfterMs) || 2000)));
+        environmentRetry = setTimeout(checkEnvironment, Math.min(5000, Math.max(1000, Number(err.retryAfterMs) || 2000)));
       } else {
         paintEnvironment({status:'failed',error:err.message});
       }
@@ -118,6 +132,19 @@
       preparingEnvironment = false;
       clearInterval(environmentPoll);
       if (environmentState) paintEnvironment(environmentState);
+    }
+  }
+  async function checkEnvironment(){
+    if(!editing||preparingEnvironment)return;
+    const epoch=++environmentEpoch;
+    paintEnvironment({status:'preparing'});
+    try{
+      const state=await refreshEnvironment();
+      if(epoch!==environmentEpoch||!editing)return;
+      if(state.status==='preparing')environmentRetry=setTimeout(checkEnvironment,2000);
+      else if(state.status!=='ready')return prepareEnvironment();
+    }catch(err){
+      if(epoch===environmentEpoch)paintEnvironment({status:'failed',error:err.message});
     }
   }
   let currentInfo=null,editing=false;
@@ -435,9 +462,7 @@
       paintToolbar();
       void action('use').catch(()=>{});
       if (editing) {
-        refreshEnvironment().then(state => {
-          if (state.status !== 'ready') return prepareEnvironment();
-        }).catch(err => paintEnvironment({ status: 'failed', error: err.message }));
+        void checkEnvironment();
       }
       // No edit lease to renew; writable whenever the server says so.
       workspaceChanges = Array.isArray(info.changes) ? info.changes : [];

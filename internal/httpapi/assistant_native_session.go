@@ -183,7 +183,7 @@ func assistantIncrementalPrompt(req assistantRequest, checkpoint assistantNative
 // selected, offered a project-settings delete that did not exist, and could
 // not say what to do about a repository it cannot create.
 func assistantProjectScopeNote(projectID string) string {
-	common := "新项目不指定 workflowId 时，平台默认绑定 generic-backend-delivery（通用后端交付 LOOP）：草稿和总结里如实写明，不要说「暂不绑定」。"
+	common := "新项目不指定 workflowId 时，已安装的 generic-full-delivery（00 完整交付）为默认流程。核对保存结果，草稿和总结里如实写明，不要说「暂不绑定」。"
 	if strings.TrimSpace(projectID) == "" {
 		return "\n本对话没有绑定项目（个人对话）；写入项目内资源前先和用户确认目标项目。需要项目时，请用户点对话右上角的项目名称选择项目（个人对话会直接绑定，不用重开）。" + common
 	}

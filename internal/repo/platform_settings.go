@@ -16,6 +16,7 @@ const platformSettingsID = "default"
 // administrator maintains on the management page. They are stored as one row
 // and read on use, so a change applies without a restart.
 type PlatformSettingsRepo struct {
+	users *UsersRepo
 	*deps
 }
 

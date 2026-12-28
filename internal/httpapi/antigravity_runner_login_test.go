@@ -56,13 +56,13 @@ func TestAntigravityRunnerLoginRequiresMachineOwner(t *testing.T) {
 
 func TestAntigravityRuntimeRegistrationKeepsAccountPreference(t *testing.T) {
 	reported := []domain.RunnerRuntime{{Provider: "agy", AuthMode: domain.RuntimeAuthPersonal}, {Provider: "cursor", AuthMode: domain.RuntimeAuthLocal}}
-	fresh := normalizeRunnerRuntimes(reported, nil)
+	fresh := domain.NormalizeRunnerRuntimes(reported, nil)
 	if fresh[0].AuthMode != domain.RuntimeAuthLocal || fresh[1].AuthMode != domain.RuntimeAuthPersonal {
 		t.Fatalf("initial authentication modes: %+v", fresh)
 	}
 	for _, mode := range []string{domain.RuntimeAuthLocal, domain.RuntimeAuthPersonal} {
 		existing := []domain.RunnerRuntime{{Provider: "agy", AuthMode: mode}}
-		if normalized := normalizeRunnerRuntimes(reported, existing); normalized[0].AuthMode != mode {
+		if normalized := domain.NormalizeRunnerRuntimes(reported, existing); normalized[0].AuthMode != mode {
 			t.Fatalf("saved mode %s was overwritten", mode)
 		}
 	}

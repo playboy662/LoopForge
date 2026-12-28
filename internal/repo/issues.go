@@ -289,6 +289,9 @@ func (r *IssuesRepo) prepareIssueForSave(v domain.Issue, fromSync, existingOnly 
 			v.Status = old.Status
 			v.CloseSource = old.CloseSource
 			v.AutomationState = old.AutomationState
+			if v.WorkflowID == "" && v.SOPBindings == nil {
+				v.WorkflowID, v.PlaybookID, v.SOPBindings = old.WorkflowID, old.PlaybookID, old.SOPBindings
+			}
 			// Trackers know nothing of the platform's requirement breakdown.
 			v.ParentID, v.DependsOn, v.AutoDispatch = old.ParentID, old.DependsOn, old.AutoDispatch
 		}
@@ -439,7 +442,6 @@ func (r *IssuesRepo) ResponsibleUser(issue domain.Issue) (domain.User, error) {
 	return user, nil
 }
 
-// projectWorkflowID returns the project's configured default LOOP.
 // DefaultIssueWorkflow returns the LOOP a new issue of the project would be
 // bound to when it is saved without one (see bindDefaultWorkflow).
 func (r *IssuesRepo) DefaultIssueWorkflow(projectID, source, kind string) string {
@@ -463,7 +465,8 @@ func (r *IssuesRepo) projectIssueWorkflowID(projectID string) string {
 	if id == "" {
 		return ""
 	}
-	if _, ok := payloadOne[domain.WorkflowDefinition](r.DB, "workflows", id); ok {
+	if wf, ok := payloadOne[domain.WorkflowDefinition](r.DB, "workflows", id); ok &&
+		(wf.ProjectID == projectID || wf.ProjectID == "" || wf.Shared) && !wf.Disabled && wf.Status == "published" {
 		return id
 	}
 	return ""

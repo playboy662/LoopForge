@@ -561,6 +561,32 @@ type RunnerRuntime struct {
 	AuthMode string `json:"authMode,omitempty"`
 }
 
+// NormalizeRunnerRuntimes combines daemon inventory with server-side choices.
+// The daemon cannot change the authentication mode or re-enable a disabled CLI.
+func NormalizeRunnerRuntimes(reported, existing []RunnerRuntime) []RunnerRuntime {
+	preferences := map[string]RunnerRuntime{}
+	for _, rt := range existing {
+		preferences[strings.ToLower(strings.TrimSpace(rt.Provider))] = rt
+	}
+	out := append([]RunnerRuntime(nil), reported...)
+	for i := range out {
+		previous := preferences[strings.ToLower(strings.TrimSpace(out[i].Provider))]
+		if previous.Status == RuntimeStatusDisabled {
+			out[i].Status = RuntimeStatusDisabled
+		}
+		if IsAgentCLIKind(out[i].Provider) && !SupportsRunnerLogin(out[i].Provider) {
+			out[i].AuthMode = RuntimeAuthPersonal
+		} else if previous.AuthMode == RuntimeAuthLocal || previous.AuthMode == RuntimeAuthPersonal {
+			out[i].AuthMode = previous.AuthMode
+		} else if strings.EqualFold(out[i].Provider, "codebuddy") {
+			out[i].AuthMode = RuntimeAuthPersonal
+		} else {
+			out[i].AuthMode = RuntimeAuthLocal
+		}
+	}
+	return out
+}
+
 type RunnerTask struct {
 	ID           string     `json:"id"`
 	RunnerID     string     `json:"runnerId,omitempty"` // empty = any compatible runner
@@ -757,11 +783,39 @@ func publicRunnerRepository(repository RunnerRepository) RunnerRepository {
 	return repository
 }
 
+// CodexMCPPolicy is frozen by the engine. No secret values travel with it.
+type CodexMCPPolicy struct {
+	ProjectID           string              `json:"projectId"`
+	BrowserVerification bool                `json:"browserVerification,omitempty"`
+	Tools               map[string][]string `json:"tools,omitempty"`
+}
+
+// The runner and its Docker helper must both implement scoped stdio
+// credentials, Codex approval policy and delivery preflight.
+const RunnerVersionLoopPreflight = "0.13.9"
+
+// The verification contract is not understood by older runners.
+const RunnerVersionDeliveryEvidence = "0.13.12"
+
+func (r Runner) SupportsDeliveryEvidence() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionDeliveryEvidence)
+}
+
+func (r Runner) SupportsLoopPreflight() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionLoopPreflight)
+}
+
 // RunnerInvocation is the self-contained package a runner daemon needs to
 // reconstruct one Agent node invocation in its own task workspace. Provider
 // credentials are included only when the runtime selects personal credentials
 // and are scrubbed from durable storage when the task finishes.
 type RunnerInvocation struct {
+	DeliveryVerification *DeliveryVerification `json:"deliveryVerification,omitempty"`
+	ReviewAttempt        int                   `json:"reviewAttempt,omitempty"`
+	ReviewRework         int                   `json:"reviewRework,omitempty"`
+	LoopProjectID        string                `json:"loopProjectId,omitempty"`
+
+	CodexMCPPolicy  *CodexMCPPolicy         `json:"codexMcpPolicy,omitempty"`
 	ArchivedFiles   []WorkspaceArtifactFile `json:"archivedFiles,omitempty"`
 	RunID           string                  `json:"runId,omitempty"`
 	NodeID          string                  `json:"nodeId,omitempty"`
@@ -769,6 +823,7 @@ type RunnerInvocation struct {
 	Language        string                  `json:"language,omitempty"`
 	ResumeSessionID string                  `json:"resumeSessionId,omitempty"`
 	GateResultPath  string                  `json:"gateResultPath,omitempty"`
+	ReviewDraftKind string                  `json:"reviewDraftKind,omitempty"`
 	DisableBrowser  bool                    `json:"disableBrowser,omitempty"`
 	Executor        ExecutorDefinition      `json:"executor"`
 	Agent           AgentDefinition         `json:"agent"`
@@ -848,6 +903,10 @@ type RunnerInvocation struct {
 // GitToken is only set for private remotes and is cleared from the stored
 // payload once the task completes.
 type RunnerRepository struct {
+	RequireHTTPDelivery bool `json:"requireHttpDelivery,omitempty"`
+	// Populated at claim only. Contains a sanitized diagnostic, never a secret.
+	GitDeliveryError string `json:"gitDeliveryError,omitempty"`
+
 	RepositoryID string `json:"repositoryId,omitempty"`
 	Name         string `json:"name,omitempty"`
 	CloneURL     string `json:"cloneUrl,omitempty"`
@@ -862,7 +921,7 @@ type RunnerRepository struct {
 	// same-named remote head already exists.
 	CreateNewWorkBranch bool `json:"createNewWorkBranch,omitempty"`
 	// ShallowClone carries the platform's decision for a fresh checkout.
-	// Older invocations without this field use full history.
+	// Current runners also enforce depth one for older invocations.
 	ShallowClone bool `json:"shallowClone,omitempty"`
 	// PreserveCheckout starts a generated LOOP branch at the existing local
 	// HEAD when the checkout was supplied by a conversation.
@@ -905,18 +964,22 @@ func (inv *RunnerInvocation) GitSSHRemotes() []string {
 
 // RunnerInputFile is one file written into the task workspace before a run.
 type RunnerInputFile struct {
-	Path       string `json:"path"`
-	Content    string `json:"content,omitempty"`
-	ArtifactID string `json:"artifactId,omitempty"`
-	SHA256     string `json:"sha256,omitempty"`
-	Restore    bool   `json:"restore,omitempty"`
+	Path           string `json:"path"`
+	Content        string `json:"content,omitempty"`
+	ArtifactID     string `json:"artifactId,omitempty"`
+	SHA256         string `json:"sha256,omitempty"`
+	Restore        bool   `json:"restore,omitempty"`
+	VerifyExisting bool   `json:"verifyExisting,omitempty"`
 }
 
 // RunnerTaskOutputs is what a runner reports about the task workspace after
 // an invocation or script.
 type RunnerTaskOutputs struct {
-	RecoveryState string `json:"recoveryState,omitempty"`
-	DockerExit    string `json:"dockerExit,omitempty"`
+	VerifiedDeliverySHA string `json:"verifiedDeliverySha,omitempty"`
+	// ReviewUpload is the local envelope identity, even if the PUT response was lost.
+	ReviewUpload  *ArtifactBlob `json:"reviewUpload,omitempty"`
+	RecoveryState string        `json:"recoveryState,omitempty"`
+	DockerExit    string        `json:"dockerExit,omitempty"`
 	// Files maps a workspace-relative OutputFiles path to its content. Missing
 	// files and non-regular files are absent; oversized ones are in TooLarge.
 	Files      map[string]string       `json:"files,omitempty"`

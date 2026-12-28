@@ -10,6 +10,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
+	"agentflow/internal/repo"
 )
 
 const maxSOPNesting = 6
@@ -79,7 +80,12 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 		// child kept going (or finished); keep following that child, including
 		// its outcome, instead of starting the LOOP over. Reset paths that want a
 		// fresh child clear ChildRunID.
-		if prev, ok := e.repo.RunState(nr.ChildRunID); ok {
+		prev, ok := e.repo.RunState(nr.ChildRunID)
+		if managedDelivery(wf) && (!ok || prev.WorkflowID != childID || prev.ExecutionContext.ParentRunID != parent.ID || prev.ExecutionContext.ParentNodeID != node.ID || prev.ExecutionContext.ProjectID != parentProject || workspaceRunID(prev) != workspaceRunID(parent)) {
+			fail(errors.New("已关联的交付子流程缺失或归属变化，禁止重复创建"))
+			return
+		}
+		if ok {
 			if prev.WorkflowID == childID {
 				child = prev
 			} else if isLiveStatus(prev.Status) {
@@ -127,6 +133,28 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 			Attributes: map[string]any{"childRunId": child.ID, "sopWorkflowId": childID},
 		})
 	} else {
+		if child.Status == "waiting" && child.AdmissionState == repo.AwaitingParentAdmission {
+			if child.ExecutionContext.ParentRunID != parent.ID || child.ExecutionContext.ParentNodeID != node.ID || child.PauseRequested || child.CancelRequested {
+				fail(repo.ErrRunDecisionStale)
+				return
+			}
+			leased, err := e.acquireLease(child)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if leased.Revision != child.Revision {
+				fail(repo.ErrRunDecisionStale)
+				return
+			}
+			leased.Status = "running"
+			if err := e.repo.PutRunAtRevision(leased, child.Revision); err != nil {
+				fail(err)
+				return
+			}
+			e.publish(child.ID)
+			e.resume(child.ID)
+		}
 		if nr := parent.Nodes[node.ID]; nr != nil && isResumePausedChildActivity(nr.Activity) && child.Status == "waiting" && child.PauseRequested {
 			if err := e.ResumePausedContext(ctx, child.ID, nr.Feedback); err != nil {
 				fail(fmt.Errorf(lang.Text("继续子 LOOP %s：%w", "Resume child LOOP %s: %w"), child.ID, err))
@@ -318,6 +346,17 @@ func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int
 	latest := map[string]domain.Artifact{}
 	var order []string
 	for _, art := range child.Artifacts {
+		if managedDelivery(child.WorkflowSnapshot) {
+			if art.NodeID == deliveryInputNode || child.ArtifactIsStale(art) {
+				continue
+			}
+			if strings.HasPrefix(art.Path, "delivery/confirmed/") {
+				n := child.Nodes[art.NodeID]
+				if n == nil || n.ReviewBatch == nil || !n.ReviewBatch.Accepted || sha256Hex([]byte(art.Content)) != art.SHA256 {
+					return nil, fmt.Errorf("子流程未确认原件或版本已改变")
+				}
+			}
+		}
 		if ref := child.WorkflowSnapshot.GroupSOPHandoff; ref != nil && art.NodeID == groupSOPHandoffNode && (art.ID == ref.SummaryArtifactID || art.ID == ref.TranscriptArtifactID) {
 			continue // inherited context is not a child deliverable
 		}

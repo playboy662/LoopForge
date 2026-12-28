@@ -35,7 +35,6 @@ func (h *assistantHandlers) preferences(c *gin.Context) {
 		domain.AssistantPreferences
 		WorkspaceDriver *string   `json:"workspaceDriver"`
 		Skills          *[]string `json:"skills"`
-		MemoryEnabled   *bool     `json:"memoryEnabled"`
 		Memory          *string   `json:"memory"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
@@ -43,11 +42,8 @@ func (h *assistantHandlers) preferences(c *gin.Context) {
 		return
 	}
 	body := request.AssistantPreferences
-	if utf8.RuneCountInString(body.Instructions) > domain.AssistantPreferencesInstructionsMax {
-		c.JSON(400, gin.H{"error": fmt.Sprintf(lang.Text("自定义规则最多 %d 字", "Custom instructions cannot exceed %d characters."), domain.AssistantPreferencesInstructionsMax)})
-		return
-	}
 	existing := h.repo.AssistantPreferences(user.ID)
+	body.ProactiveRoles, body.ProactiveSOPs, body.MemoryEnabled = true, true, true
 	body.WorkspaceDriver = existing.WorkspaceDriver
 	if request.WorkspaceDriver != nil {
 		body.WorkspaceDriver = strings.TrimSpace(*request.WorkspaceDriver)
@@ -57,10 +53,7 @@ func (h *assistantHandlers) preferences(c *gin.Context) {
 		}
 	}
 	// Clients that predate a field leave it out; keep what was saved.
-	body.Skills, body.MemoryEnabled, body.Memory = existing.Skills, existing.MemoryEnabled, existing.Memory
-	if request.MemoryEnabled != nil {
-		body.MemoryEnabled = *request.MemoryEnabled
-	}
+	body.Skills, body.Memory = existing.Skills, existing.Memory
 	if request.Memory != nil {
 		body.Memory = strings.TrimSpace(*request.Memory)
 		if utf8.RuneCountInString(body.Memory) > domain.AssistantPreferencesMemoryMax {
@@ -81,7 +74,8 @@ func (h *assistantHandlers) preferences(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	keep := repo.AssistantPreferencesKeep{Skills: request.Skills == nil, MemoryEnabled: request.MemoryEnabled == nil, Memory: request.Memory == nil}
+	// Ignore retired fields from old clients. Never update their stored values.
+	keep := repo.AssistantPreferencesKeep{Instructions: true, ProactiveRoles: true, ProactiveSOPs: true, MemoryEnabled: true, Skills: request.Skills == nil, Memory: request.Memory == nil}
 	saved, err := h.repo.SaveAssistantPreferences(user.ID, normalized, keep)
 	if err != nil {
 		c.JSON(500, gin.H{"error": lang.Text("保存设置失败，请重试", "Could not save settings. Try again.")})

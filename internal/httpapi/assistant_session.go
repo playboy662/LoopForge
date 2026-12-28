@@ -153,7 +153,7 @@ func (h *assistantHandlers) listSessions(c *gin.Context) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	for i := range out {
-		out[i] = sanitizeAssistantSessionForViewer(out[i], current.ID)
+		out[i] = h.sanitizeAssistantSessionForViewer(c, out[i], current.ID)
 	}
 	c.JSON(200, decorateRunSessions(h.repo, out))
 }
@@ -401,7 +401,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 			}
 		}
 		item.Executor = h.forkExecutor(c, item, current.ID)
-		item = sanitizeAssistantSessionForViewer(item, current.ID)
+		item = h.sanitizeAssistantSessionForViewer(c, item, current.ID)
 		if readOnly {
 			project, _ := h.repo.Project(item.ProjectID)
 			c.JSON(200, readOnlyConversation{AssistantSession: item, ReadOnly: true, ProjectName: project.Name, MessagesPartial: partial, MessagesOffset: offset})
@@ -627,7 +627,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 			c.JSON(500, gin.H{"error": "保存对话失败"})
 			return
 		}
-		c.JSON(200, sanitizeAssistantSessionForViewer(stored, current.ID))
+		c.JSON(200, h.sanitizeAssistantSessionForViewer(c, stored, current.ID))
 	case "DELETE":
 		if shared {
 			_, project := h.repo.ProjectAssistantSession(id)
@@ -939,15 +939,33 @@ func (h *assistantHandlers) sessionKnowledge(c *gin.Context) {
 		return
 	}
 	saved, _ := h.repo.AssistantSession(owner, id)
-	c.JSON(200, saved)
+	c.JSON(200, h.sanitizeAssistantSessionForViewer(c, saved, user.ID))
 }
 
 // sanitizeAssistantSessionForViewer strips the creator's personal knowledge
 // connector bindings when returning a session to another viewer (for example,
 // another project member reading or updating a shared project conversation).
-func sanitizeAssistantSessionForViewer(s domain.AssistantSession, viewerID int64) domain.AssistantSession {
+func (h *assistantHandlers) sanitizeAssistantSessionForViewer(c *gin.Context, s domain.AssistantSession, viewerID int64) domain.AssistantSession {
 	if s.UserID != viewerID {
 		s.KnowledgeRefs = nil
+	}
+	// Avoid a role lookup for message-free lists and successful conversations.
+	copied := false
+	for i, message := range s.Messages {
+		if message.Failure == nil {
+			continue
+		}
+		if !copied {
+			if h.isPlatformAdmin(c.Request) {
+				break
+			}
+			s.Messages = append([]domain.AssistantMessage(nil), s.Messages...)
+			copied = true
+		}
+		s.Messages[i].Failure = assistantFailureSummary(message.Failure)
+		if message.Unfinished != "" {
+			s.Messages[i].Unfinished = s.Messages[i].Failure.Message
+		}
 	}
 	return s
 }
@@ -981,4 +999,71 @@ func validateUserKnowledgeRefsWithDeps(d *deps, uid int64, refs []domain.Knowled
 		}
 	}
 	return nil
+}
+
+// runAlerts stores a reader preference only. It never acknowledges a gate
+// or performs a run action, and the requesting account comes from auth.
+func (h *assistantHandlers) runAlerts(c *gin.Context) {
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user.ID <= 0 {
+		c.AbortWithStatus(401)
+		return
+	}
+	id := c.Param("id")
+	owner, _, _, err := h.conversationReadScope(c, id, user.ID)
+	if err != nil {
+		c.AbortWithStatus(403)
+		return
+	}
+	session, ok := h.repo.AssistantSessionMetadata(id)
+	if !ok || session.UserID != owner || session.ID != id {
+		c.AbortWithStatus(404)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	if c.Request.Method == "GET" {
+		keys, err := h.repo.DismissedRunAlerts(user.ID, id)
+		if err != nil {
+			c.AbortWithStatus(500)
+			return
+		}
+		c.JSON(200, gin.H{"userId": user.ID, "keys": keys})
+		return
+	}
+	var body struct {
+		UserID int64  `json:"userId"`
+		RunID  string `json:"runId"`
+		NodeID string `json:"nodeId"`
+		Key    string `json:"key"`
+	}
+	if !decode(c, &body) {
+		return
+	}
+	if user.ID != body.UserID || len(body.Key) > 320 || len(body.RunID) > 64 || len(body.NodeID) > 192 {
+		c.AbortWithStatus(400)
+		return
+	}
+	run, ok := h.repo.RunView(body.RunID)
+	if !ok {
+		c.AbortWithStatus(404)
+		return
+	}
+	project := run.ExecutionContext.ProjectID
+	if (session.ProjectID != "" && session.ProjectID != project) || (project == "" && run.ExecutionContext.ResponsibleUserID != user.ID) {
+		c.AbortWithStatus(403)
+		return
+	}
+	if !h.requireProjectReader(c, project) {
+		return
+	}
+	n := run.Nodes[body.NodeID]
+	if n == nil || (n.Status != "failed" && n.Status != "waiting_approval") || body.Key != fmt.Sprintf("%s:%s:%d:%d:%s", run.ID, body.NodeID, n.Attempt, n.ReworkCount, n.Status) {
+		c.AbortWithStatus(409)
+		return
+	}
+	if err := h.repo.DismissRunAlert(user.ID, id, body.Key); err != nil {
+		c.AbortWithStatus(500)
+		return
+	}
+	c.Status(204)
 }

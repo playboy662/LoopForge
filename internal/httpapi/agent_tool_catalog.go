@@ -1,16 +1,18 @@
 package httpapi
 
 import (
-	"agentflow/internal/knowledge"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"agentflow/internal/application"
 	"agentflow/internal/domain"
+	"agentflow/internal/knowledge"
 	"agentflow/internal/mcpclient"
 	"agentflow/internal/mcpserver"
 )
@@ -270,6 +272,59 @@ func tapdInnerToolAllowed(mode AgentToolMode, name string) bool {
 	return !clarifyMCPWriteName(name)
 }
 
+func (s *AgentToolSession) useMainBotAssets() bool {
+	return s.Mode == AgentToolAssistant && s.ChatSessionID != "" && !s.sopDesigner() &&
+		assistantSessionOriginFrom(s.ctx).Source != domain.AssistantSourceScheduled && scheduledAssetsFrom(s.ctx).Version.ID == ""
+}
+
+// 同名服务不能抢占其他服务的调用名。保留原有的唯一前缀，冲突时按安装 ID 区分。
+func (s *AgentToolSession) upstreamPrefix(server domain.MCPServerDefinition) string {
+	prefix := func(v domain.MCPServerDefinition) string {
+		if kind := classifyClarifyMCP(v); kind != "other" {
+			return kind
+		}
+		return sanitizeAgentToolNamespace(v.ID, v.Name)
+	}
+	name := prefix(server)
+	if s.useMainBotAssets() {
+		for _, other := range s.MCPServers {
+			if other.ID != server.ID && prefix(other) == name {
+				sum := sha256.Sum256([]byte(server.ID))
+				return fmt.Sprintf("%s_%x", name, sum[:6])
+			}
+		}
+	}
+	return name
+}
+
+// 只接受本轮发言人有权使用的原安装，禁止退回到同名别名或借用会话创建者。
+func (h *agentToolGateway) currentAssistantMCP(s *AgentToolSession, id string) (domain.MCPServerDefinition, bool) {
+	var empty domain.MCPServerDefinition
+	if h.deps == nil || h.repo == nil || s.UserID <= 0 || s.UserID != s.User.ID || s.ProjectID == "" {
+		return empty, false
+	}
+	actor, ok := h.repo.User(s.UserID)
+	if !ok || actor.Disabled() || actor.LoginName != s.User.LoginName {
+		return empty, false
+	}
+	project, ok := h.repo.Project(s.ProjectID)
+	if !ok || !workbenchProjectAllowsUser(project, s.UserID, h.repo.IsPlatformAdmin(s.User.LoginName)) {
+		return empty, false
+	}
+	server, ok := h.repo.MCPServer(id)
+	if !ok || server.Disabled || !assistantMCPInProject(server, s.ProjectID) ||
+		server.Scope == "personal" && server.OwnerUserID != s.UserID ||
+		server.Scope != "personal" && server.OwnerUserID != 0 {
+		return empty, false
+	}
+	for _, v := range s.MCPServers {
+		if v.ID == id && v.URL == server.URL && (v.UpdatedAt.IsZero() || v.UpdatedAt.Equal(server.UpdatedAt)) {
+			return server, true
+		}
+	}
+	return empty, false
+}
+
 func (h *agentToolGateway) buildCatalog(ctx context.Context, session *AgentToolSession) []agentToolDescriptor {
 	if session != nil && session.RuntimeMode == domain.AssistantModeWorkspace {
 		out := append(workspaceIntegrationCatalog(session), h.knowledgeReferenceCatalog(ctx, session)...)
@@ -282,17 +337,15 @@ func (h *agentToolGateway) buildCatalog(ctx context.Context, session *AgentToolS
 			}
 		}
 		for _, server := range session.MCPServers {
-			if !session.SelectedMCPIDs[server.ID] {
+			// 工作区默认发现项目和共享服务。个人安装仍沿用本人的选择。
+			if !session.SelectedMCPIDs[server.ID] && (!session.useMainBotAssets() || server.Scope == "personal") {
 				continue
 			}
 			kind := classifyClarifyMCP(server)
 			if kind == "agentflow" {
 				continue
 			}
-			prefix := kind
-			if kind == "other" {
-				prefix = sanitizeAgentToolNamespace(server.ID, server.Name)
-			}
+			prefix := session.upstreamPrefix(server)
 			tools, err := h.listUpstreamTools(ctx, session, server)
 			if err != nil {
 				continue
@@ -317,6 +370,19 @@ func (h *agentToolGateway) buildCatalog(ctx context.Context, session *AgentToolS
 	if len(session.catalog) > 0 {
 		out := append([]agentToolDescriptor{}, session.catalog...)
 		session.mu.Unlock()
+		if session.useMainBotAssets() {
+			active := map[string]bool{}
+			for _, server := range session.MCPServers {
+				_, active[server.ID] = h.currentAssistantMCP(session, server.ID)
+			}
+			kept := out[:0]
+			for _, tool := range out {
+				if _, external := active[tool.ServerID]; !external || active[tool.ServerID] {
+					kept = append(kept, tool)
+				}
+			}
+			out = kept
+		}
 		return out
 	}
 	clarifyRepos := len(session.clarifyRepos) > 0
@@ -329,10 +395,7 @@ func (h *agentToolGateway) buildCatalog(ctx context.Context, session *AgentToolS
 	seen := map[string]bool{}
 	for _, server := range session.MCPServers {
 		kind := classifyClarifyMCP(server)
-		prefix := kind
-		if kind == "other" {
-			prefix = sanitizeAgentToolNamespace(server.ID, server.Name)
-		}
+		prefix := session.upstreamPrefix(server)
 		tools, err := h.listUpstreamTools(ctx, session, server)
 		if err != nil {
 			logAgentToolEvent("catalog-hide", "mode="+string(session.Mode), "kind="+kind, "err="+truncateRunes(err.Error(), 120))
@@ -440,7 +503,14 @@ func (h *agentToolGateway) buildCatalog(ctx context.Context, session *AgentToolS
 
 func (h *agentToolGateway) listUpstreamTools(ctx context.Context, session *AgentToolSession, server domain.MCPServerDefinition) ([]mcpclient.Tool, error) {
 	key := strings.TrimSpace(server.ID) + "|" + strings.TrimSpace(server.URL)
-	if tools, ok := agentToolUpstreamCache.get(key); ok {
+	// 主助手目录可能随个人凭据而变化，不共享进程级缓存。
+	if session.useMainBotAssets() {
+		current, ok := h.currentAssistantMCP(session, server.ID)
+		if !ok {
+			return nil, errAgentToolForbidden
+		}
+		server = current
+	} else if tools, ok := agentToolUpstreamCache.get(key); ok {
 		return tools, nil
 	}
 	caller := session.User
@@ -454,9 +524,27 @@ func (h *agentToolGateway) listUpstreamTools(ctx context.Context, session *Agent
 	client := mcpclient.New(bound.URL, bound.Headers).WithTimeout(20 * time.Second)
 	tools, err := client.ListToolsContext(ctx)
 	if err != nil {
+		if session.useMainBotAssets() {
+			return nil, errors.New("MCP 工具目录暂时不可用")
+		}
 		return nil, err
 	}
-	agentToolUpstreamCache.put(key, tools)
+	if session.useMainBotAssets() {
+		// 上游也可能把请求头回显到描述或 JSON schema。拒绝含凭据的描述符，
+		// 不改写工具名、参数或执行目标。
+		secrets := assistantMCPSecrets(bound)
+		safe := tools[:0]
+		for _, tool := range tools {
+			tool.Description = maskProjectSecrets(tool.Description, secrets)
+			raw, err := json.Marshal(tool)
+			if err == nil && maskProjectSecrets(string(raw), secrets) == string(raw) {
+				safe = append(safe, tool)
+			}
+		}
+		tools = safe
+	} else {
+		agentToolUpstreamCache.put(key, tools)
+	}
 	return tools, nil
 }
 

@@ -17,11 +17,12 @@ import { usePanelPresence } from "./usePanelPresence";
 import { EXECUTORS, personalEngineConfigured } from "./engines.js";
 import { openCredentialSettings } from "./credentials";
 import { uiText } from "./display-copy.js";
+import { isDeliveryWorkflow } from "./operations.js";
 import "./quick-access-wizard.css";
 
-const DEFAULT_SOP_ID = "generic-backend-delivery";
-const DEFAULT_SOP_NAME_ZH = "通用后端交付 LOOP";
-const defaultSopName = () => uiText(DEFAULT_SOP_NAME_ZH, "Backend delivery LOOP");
+const LEGACY_BACKEND_ID = "generic-backend-delivery";
+const selectableWorkflow = (w) => w.id && !w.disabled && (!w.status || w.status === "published");
+const workflowStages = (w) => (w?.nodes || []).filter((n) => n.type === "agent" || n.type === "sop");
 const credentialsRequired = () => uiText(
   "请先添加一个 GitLab 访问令牌或执行器。",
   "Add a GitLab access token or configure an executor to continue.",
@@ -667,7 +668,7 @@ async function provisionFallbackProjectSOP(projectId, workflowId, owner, templat
       revision: 0,
       sopLane: "backend",
       sandboxProfileId: sandboxId,
-      tags: [uiText("快速接入", "quick-setup"), `generic-source:${DEFAULT_SOP_ID}`],
+      tags: [uiText("快速接入", "quick-setup"), `generic-source:${LEGACY_BACKEND_ID}`],
       description:
         uiText("从需求定型、方案设计、代码实现、独立评审、测试验证到发起 MR 的标准交付流程。", "A standard delivery workflow for clarification, design, implementation, review, testing, and pull request creation."),
       nodes,
@@ -720,8 +721,7 @@ export default function QuickAccessWizard({
   const [repoBranch, setRepoBranch] = useState("main");
   const [bindRepoNow, setBindRepoNow] = useState(true);
   const [makeDefaultRepo, setMakeDefaultRepo] = useState(true);
-  const [selectedWorkflowId, setSelectedWorkflowId] =
-    useState(DEFAULT_SOP_ID);
+  const [pickedWorkflowId, setPickedWorkflowId] = useState("");
   const [previewTab, setPreviewTab] = useState("stages");
   const [completedSummary, setCompletedSummary] = useState(null);
   const [direction, setDirection] = useState("forward");
@@ -752,22 +752,6 @@ export default function QuickAccessWizard({
       })),
     [editableProjects],
   );
-
-  const genericWorkflows = useMemo(() => {
-    const rows = (workflows || []).filter((workflow) => workflow.generic);
-    return rows.length
-      ? rows
-      : [
-          {
-            id: DEFAULT_SOP_ID,
-            name: defaultSopName(),
-            description:
-              uiText("从需求定型、方案设计、代码实现、独立评审、测试验证到发起 MR 的标准交付链路。", "A standard delivery workflow for clarification, design, implementation, review, testing, and pull request creation."),
-            generic: true,
-            nodes: fallbackTemplate.nodes,
-          },
-        ];
-  }, [workflows, fallbackTemplate.nodes]);
 
   const currentProject = useMemo(
     () =>
@@ -808,26 +792,15 @@ export default function QuickAccessWizard({
   const availableWorkflows = useMemo(() => {
     const projectIdTarget =
       projectMode === "existing" ? currentProject?.id : "";
-    const ownedOrShared = (workflows || []).filter(
-      (workflow) =>
-        !workflow.generic &&
-        ((projectIdTarget && workflow.projectId === projectIdTarget) ||
-          workflow.shared),
-    );
-    const seen = new Set(ownedOrShared.map((item) => item.id));
-    const merged = [...ownedOrShared];
-    for (const generic of genericWorkflows) {
-      if (!seen.has(generic.id)) merged.push(generic);
-    }
-    return merged;
-  }, [workflows, genericWorkflows, projectMode, currentProject]);
+    return workflows.filter((w) => selectableWorkflow(w) && (
+      w.generic || w.shared || (projectIdTarget && w.projectId === projectIdTarget)
+    ));
+  }, [workflows, projectMode, currentProject]);
 
   const sopSelectOptions = useMemo(
     () =>
       availableWorkflows.map((workflow) => {
-        const stageCount = (workflow.nodes || fallbackTemplate.nodes).filter(
-          (n) => n.type === "agent",
-        ).length;
+        const stageCount = workflowStages(workflow).length;
         const scopeLabel = workflow.generic
           ? uiText("平台默认模板", "Platform template")
           : projectMode === "existing" &&
@@ -844,16 +817,34 @@ export default function QuickAccessWizard({
           ),
         };
       }),
-    [availableWorkflows, currentProject, projectMode, fallbackTemplate.nodes],
+    [availableWorkflows, currentProject, projectMode],
   );
 
-  const activeWorkflow = useMemo(
-    () =>
-      availableWorkflows.find(
-        (workflow) => workflow.id === selectedWorkflowId,
-      ) || availableWorkflows[0],
-    [availableWorkflows, selectedWorkflowId],
-  );
+  const existing = projectMode === "existing" ? currentProject : null;
+  const templates = availableWorkflows.filter((w) => w.generic);
+  const defaultTemplate = templates.find((w) => w.id === "generic-full-delivery") ||
+    templates.find((w) => w.id === LEGACY_BACKEND_ID) ||
+    templates.find((w) => !isDeliveryWorkflow(w.id));
+  const owned = existing && availableWorkflows.find((w) => w.projectId === existing.id);
+  const selectedWorkflowId = pickedWorkflowId || existing?.workflowId || owned?.id || defaultTemplate?.id || "";
+  // A retired template can remain bound, but must not reappear as a choice.
+  const [retained, setRetained] = useState(null);
+  const unlisted = existing?.workflowId && !workflows.some((w) => w.id === existing.workflowId)
+    ? existing.workflowId : "";
+  useEffect(() => {
+    setRetained(null);
+    if (!open || !unlisted || loading) return;
+    let active = true;
+    api(`/api/workflows/${encodeURIComponent(unlisted)}`).then((w) => {
+      if (active && w?.generic && w.id === unlisted && selectableWorkflow(w)) setRetained(w);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [open, unlisted, loading]);
+  const activeWorkflow = availableWorkflows.find((w) => w.id === selectedWorkflowId) ||
+    (unlisted && retained?.id === unlisted && !pickedWorkflowId ? retained : null);
+  const workflowPlaceholder = selectedWorkflowId
+    ? uiText(`${selectedWorkflowId}（不在可选列表，请改选）`, `${selectedWorkflowId} (not listed, choose another LOOP)`)
+    : uiText("请选择可用 LOOP", "Choose an available LOOP");
 
   const parsedRepo = parseGitLabRepo(repoUrl, gitLabHosts);
 
@@ -904,15 +895,6 @@ export default function QuickAccessWizard({
         if (preferred) {
           setProjectMode("existing");
           setSelectedProjectId(preferred.id);
-          const ownedSop = nextWorkflows.find(
-            (w) =>
-              !w.generic &&
-              w.projectId === preferred.id &&
-              (w.id === preferred.workflowId || w.status === "published"),
-          );
-          if (ownedSop) setSelectedWorkflowId(ownedSop.id);
-          else if (preferred.workflowId)
-            setSelectedWorkflowId(preferred.workflowId);
         } else {
           setProjectMode("create");
           const login = loginName || "team";
@@ -980,13 +962,8 @@ export default function QuickAccessWizard({
   }, [open, userId, isGuest]);
 
   useEffect(() => {
-    if (!open || !selectedWorkflowId) return undefined;
-    // Only platform templates have template roles; a project LOOP would 404.
-    const known = (workflows || []).find((w) => w.id === selectedWorkflowId);
-    if (known && !known.generic) {
-      setTemplateAgents([]);
-      return undefined;
-    }
+    setTemplateAgents([]);
+    if (!open || !activeWorkflow?.generic) return undefined;
     let active = true;
     api(`/api/workflows/${encodeURIComponent(selectedWorkflowId)}/agents`)
       .then((rows) => {
@@ -999,7 +976,7 @@ export default function QuickAccessWizard({
     return () => {
       active = false;
     };
-  }, [open, selectedWorkflowId, workflows]);
+  }, [open, selectedWorkflowId, activeWorkflow]);
 
   useEffect(() => {
     if (!open) return;
@@ -1025,24 +1002,8 @@ export default function QuickAccessWizard({
   }, [parsedRepo, projectMode, newProjectName, idTouched, keyTouched]);
 
   useEffect(() => {
-    if (!open || projectMode !== "existing" || !currentProject) return;
-    const ownedSop = (workflows || []).find(
-      (w) =>
-        !w.generic &&
-        w.projectId === currentProject.id &&
-        (w.id === currentProject.workflowId || w.status === "published"),
-    );
-    if (ownedSop) setSelectedWorkflowId(ownedSop.id);
-    else if (currentProject.workflowId)
-      setSelectedWorkflowId(currentProject.workflowId);
-    else setSelectedWorkflowId(DEFAULT_SOP_ID);
+    setPickedWorkflowId("");
   }, [open, projectMode, currentProject?.id]);
-
-  // A new project starts from the platform template; the LOOP picked for the
-  // previously selected project belongs to that project and is not offered.
-  useEffect(() => {
-    if (open && projectMode === "create") setSelectedWorkflowId(DEFAULT_SOP_ID);
-  }, [open, projectMode]);
 
   const roles = useMemo(() => {
     if (activeWorkflow && !activeWorkflow.generic) {
@@ -1054,10 +1015,10 @@ export default function QuickAccessWizard({
           boundIds.has(a.id) ||
           a.projectId === (activeWorkflow.projectId || currentProject?.id),
       );
-      if (matched.length) return matched;
+      return matched;
     }
-    return templateAgents.length ? templateAgents : fallbackTemplate.roles;
-  }, [activeWorkflow, projectAgents, currentProject?.id, templateAgents, fallbackTemplate.roles]);
+    return !templateAgents.length && !unlisted && activeWorkflow?.id === LEGACY_BACKEND_ID ? fallbackTemplate.roles : templateAgents;
+  }, [activeWorkflow, projectAgents, currentProject?.id, templateAgents, fallbackTemplate.roles, unlisted]);
 
   if (!presence.mounted) return null;
 
@@ -1080,9 +1041,7 @@ export default function QuickAccessWizard({
   );
   const readyCLIs = EXECUTORS.filter(cli => personalEngineConfigured(storedUser, cli.id));
   const cliReady = readyCLIs.length > 0 || Boolean(sponsoredModel);
-  const nodes =
-    activeWorkflow?.nodes?.filter((node) => node.type === "agent") ||
-    fallbackTemplate.nodes;
+  const nodes = workflowStages(activeWorkflow);
 
   function goToStep(next) {
     setDirection(next < step ? "back" : "forward");
@@ -1148,7 +1107,8 @@ export default function QuickAccessWizard({
       let targetProject = currentProject;
       // Save the LOOP the page shows; a stale id hidden by the current
       // filter must never be bound to the project.
-      const sopId = activeWorkflow?.id || DEFAULT_SOP_ID;
+      if (!activeWorkflow) throw new Error(workflowPlaceholder);
+      const sopId = activeWorkflow.id;
       if (projectMode === "create") {
         const id = slugifyProjectId(newProjectId || newProjectName);
         const key = deriveProjectKey(newProjectKey || id);
@@ -1203,64 +1163,27 @@ export default function QuickAccessWizard({
 
       let provisionedWorkflow = activeWorkflow;
       if (targetProject?.id) {
-        const selectedConcrete = (workflows || []).find(
-          (item) => item.id === sopId && !item.generic,
-        );
-        const existingProjectSop =
-          selectedConcrete ||
-          (workflows || []).find(
-            (item) =>
-              !item.generic &&
-              item.projectId === targetProject.id &&
-              ((item.tags || []).includes(`generic-source:${sopId}`) ||
-                item.id === `${sopId}-${targetProject.id}` ||
-                item.name === (activeWorkflow?.name || DEFAULT_SOP_NAME_ZH)),
-          );
-        if (existingProjectSop) {
-          provisionedWorkflow = existingProjectSop;
-        } else {
-          const hasStoredGeneric = (workflows || []).some(
-            (item) => item.id === sopId && item.generic,
-          );
+        // Only the old backend starter provisioned project-local roles. Other
+        // templates run by reference; never clone over an existing binding.
+        if (projectMode === "create" && activeWorkflow.generic && sopId === LEGACY_BACKEND_ID) {
           const cloneId = `${sopId}-${targetProject.id}`.slice(0, 60);
-          const ownerName =
-            user?.chineseName || user?.loginName || uiText("平台", "Platform");
-          if (hasStoredGeneric) {
-            try {
-              const cloned = await write(
-                `/api/workflows/${encodeURIComponent(sopId)}/clone`,
-                {
-                  id: cloneId,
-                  name: (activeWorkflow?.name || defaultSopName()).replace(/^通用/, ""),
-                  owner: ownerName,
-                  projectId: targetProject.id,
-                },
-              );
-              provisionedWorkflow = await write(
-                `/api/workflows/${encodeURIComponent(cloned.id)}/publish`,
-                {},
-              ).catch(() => cloned);
-            } catch {
-              provisionedWorkflow = await provisionFallbackProjectSOP(
-                targetProject.id,
-                cloneId,
-                ownerName,
-                fallbackTemplate,
-              );
-            }
-          } else {
-            provisionedWorkflow = await provisionFallbackProjectSOP(
-              targetProject.id,
-              cloneId,
-              ownerName,
-              fallbackTemplate,
+          const owner = user?.chineseName || user?.loginName || uiText("平台", "Platform");
+          try {
+            const cloned = await write(
+              `/api/workflows/${encodeURIComponent(sopId)}/clone`,
+              { id: cloneId, name: activeWorkflow.name.replace(/^通用/, ""), owner, projectId: targetProject.id },
             );
+            provisionedWorkflow = await write(
+              `/api/workflows/${encodeURIComponent(cloned.id)}/publish`, {},
+            ).catch(() => cloned);
+          } catch {
+            provisionedWorkflow = await provisionFallbackProjectSOP(targetProject.id, cloneId, owner, fallbackTemplate);
           }
         }
 
         if (
           Number(targetProject.ownerId) === Number(user?.id) &&
-          (boundRepo?.id || provisionedWorkflow?.id)
+          (boundRepo?.id || provisionedWorkflow?.id !== targetProject.workflowId)
         ) {
           const nextDefaultRepoId =
             bindRepoNow && parsedRepo && boundRepo?.id &&
@@ -1421,7 +1344,7 @@ export default function QuickAccessWizard({
                     </h3>
                     <p className="qa-lede qa-success-item" style={{ "--i": 1 }}>
                       {uiText("已关联默认角色与「", "Linked the default roles and ")}
-                      <span data-i18n-skip="">{completedSummary?.workflow?.name || defaultSopName()}</span>
+                      <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id}</span>
                       {uiText("」，现在可以直接在工作台对话或派发需求。", ". You can now chat or dispatch an issue from the workbench.")}
                     </p>
                   </div>
@@ -1446,7 +1369,7 @@ export default function QuickAccessWizard({
                           <span className="qa-avatar is-flow">
                             <HarnessIcon name="workflow" size={13} />
                           </span>
-                          <span data-i18n-skip="">{completedSummary?.workflow?.name || defaultSopName()}</span>
+                          <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id}</span>
                           <small>{uiText("已绑定", "Linked")}</small>
                         </li>
                       </ul>
@@ -1903,9 +1826,10 @@ export default function QuickAccessWizard({
                       <div className="qa-field">
                         <span className="qa-label">{uiText("默认交付 LOOP", "Default delivery LOOP")}</span>
                         <HarnessSelect
-                          value={activeWorkflow?.id || DEFAULT_SOP_ID}
+                          value={selectedWorkflowId}
+                          placeholder={activeWorkflow?.name || workflowPlaceholder}
                           options={sopSelectOptions}
-                          onChange={setSelectedWorkflowId}
+                          onChange={setPickedWorkflowId}
                           ariaLabel={uiText("默认交付 LOOP", "Default delivery LOOP")}
                         />
                       </div>
@@ -2052,7 +1976,7 @@ export default function QuickAccessWizard({
                             <dd>
                               <span className="qa-dot is-ok" />
                               <span>
-                                <span data-i18n-skip="">{activeWorkflow?.name || defaultSopName()}</span>
+                                <span data-i18n-skip="">{activeWorkflow?.name || workflowPlaceholder}</span>
                                 {uiText(
                                   `（${roles.length} 个默认角色）`,
                                   ` (${roles.length} default ${roles.length === 1 ? "role" : "roles"})`,

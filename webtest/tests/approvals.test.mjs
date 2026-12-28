@@ -12,7 +12,7 @@ test('product acceptance rejection requires a typed reason', async (t) => {
     afPrompt=async options=>{globalThis.promptOptions=options;return '  ';};
   `);
   const invoke = `rejectRun('acceptance-run','acceptance',
-    {hasAttribute:()=>false,dataset:{target:'development',targetName:'开发'}},
+    {closest:()=>null,hasAttribute:()=>false,dataset:{target:'development',targetName:'开发'}},
     body=>{globalThis.rejection=body})`;
   await app.evaluate(invoke);
   assert.equal(app.evaluate('rejection'), null);
@@ -167,7 +167,7 @@ test('approval list sends context and removes the approved run after refreshing'
   const app = await loadApp();
   t.after(app.close);
   const run = {
-    id: 'approval-run', projectId: 'project-1', status: 'waiting', workflowId: 'flow-approval', createdAt: '2026-10-20T10:00:00Z',
+    id: 'approval-run', updatedAt:'2026-10-20T10:00:00Z', projectId: 'project-1', status: 'waiting', workflowId: 'flow-approval', createdAt: '2026-10-20T10:00:00Z',
     executionContext: { responsibleUserId: 7, projectId: 'project-1' },
     workflowSnapshot: {
       id: 'flow-approval', name: '交付 LOOP', version: 1, revision: 1,
@@ -182,7 +182,7 @@ test('approval list sends context and removes the approved run after refreshing'
   };
   app.router.get('/api/runs/approval-run', run);
   app.router.post('/api/runs/approval-run/approve', { ok: true });
-  app.router.get('/api/runs', [{ ...run, status: 'running' }]);
+  app.router.get('/api/runs', [{ ...run, status: 'running', nodes:{review:{status:'succeeded'}} }]);
   app.router.get('/api/tasks', []);
   app.router.get('/api/issues', []);
   app.router.post('/api/runs/approval-run/retry', { ...run, status: 'running' });
@@ -305,7 +305,8 @@ test('history refreshes independently and never offers a second decision', async
   await app.evaluate("selectApprovalView('history')");
   const host=app.document.querySelector('#approvalHistory');
   assert.match(host.textContent,/已通过.*第 2 轮.*已退回.*第 1 轮/s);
-  assert.equal(host.querySelector('button,input,img'),null);
+  assert.deepEqual([...host.querySelectorAll('button')].map(b=>b.textContent),['查看','查看']);
+  assert.equal(host.querySelector('[data-approve],[data-reject],input,img'),null);
   app.router.get('/api/approvals/history',[]);
   await app.evaluate('renderApprovals(false)');
   assert.match(host.textContent,/暂无审批历史/);

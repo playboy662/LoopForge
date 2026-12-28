@@ -256,3 +256,33 @@ func TestRunnerTaskLeaseEventsExpiryCancellationAndDeregister(t *testing.T) {
 		t.Fatalf("missing deregister err=%v", err)
 	}
 }
+
+func TestRetrySafetyRunningTaskLeaseExpiry(t *testing.T) {
+	s, e := OpenTest()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	past := now.Add(-time.Minute)
+	for _, id := range []string{"node", "admin"} {
+		a := domain.RunnerTask{ID: id, Provider: "codex", Status: domain.RunnerTaskRunning, Attempt: 1, MaxAttempts: 2, StartedAt: &past, LeaseUntil: &past, RunnerID: "test"}
+		if id == "node" {
+			a.RunID = "run"
+			a.NodeID = "node"
+		}
+		if e := s.PutRunnerTask(a); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e := s.ExpireRunnerTasks(now); e != nil {
+		t.Fatal(e)
+	}
+	for _, id := range []string{"node", "admin"} {
+		a, ok := s.RunnerTask(id)
+		t.Log(id, ok, a.Status)
+		if !ok || a.Status != domain.RunnerTaskFailed {
+			t.Error("unknown result can be claimed again")
+		}
+	}
+}

@@ -35,6 +35,10 @@ func (e *Engine) persistControlDecision(runID string, r domain.Run, guardRevisio
 	if err != nil {
 		return err
 	}
+	return e.afterControlDecision(runID, r)
+}
+
+func (e *Engine) afterControlDecision(runID string, r domain.Run) error {
 	e.publish(runID)
 	if current, ok := e.repo.RunState(runID); ok && current.Status == "queued" {
 		e.PromoteQueuedRunsAsync()
@@ -177,6 +181,9 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	if err := checkNodeExpectation(r, expected); err != nil {
 		return err
 	}
+	if err := e.checkDeliveryReviewer(r, nodeID, actorID, expected); err != nil {
+		return err
+	}
 	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
 		return err
 	}
@@ -188,6 +195,24 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 		return fmt.Errorf("%s", lang.Text("节点执行失败，请先恢复执行", "This step failed; recover the run before approving."))
 	}
 	wf := workflowForRun(e.repo, r)
+	gate := reviewNode(wf, nodeID)
+	if gate.ReviewSource != "" {
+		if len(expected) != 1 || expected[0].NodeID != nodeID || actorID <= 0 {
+			return fmt.Errorf("请在审核页明确选择本轮交付文件")
+		}
+		clean := false
+		for _, step := range wf.Nodes {
+			if step.ReviewCleanup == gate.ReviewSource && r.Nodes[step.ID] != nil && r.Nodes[step.ID].Status == "succeeded" {
+				clean = true
+			}
+		}
+		if !clean {
+			return fmt.Errorf("送审文件尚未完成核验清理")
+		}
+		if err := decideReview(&r, gate.ReviewSource, expected[0].Review); err != nil {
+			return err
+		}
+	}
 	var routeDecision *domain.RouteDecision
 	if n.GateResult != nil {
 		if n.RouteDecision != nil {
@@ -218,7 +243,9 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	if note != "" {
 		decision += "\n" + note + "\n"
 	}
-	appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
+	if !managedDelivery(wf) {
+		appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
+	}
 	approvedMsg := lang.Text("人工门禁已通过", "Human approval passed")
 	e.event(&r, nodeID, "gate.approved", approvedMsg)
 	recordGateActor(&r, wf, nodeID, actorID, humanContext)
@@ -251,6 +278,12 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 	r, ok := e.repo.RunState(runID)
 	if !ok {
 		return fmt.Errorf("run not found")
+	}
+	if managedDelivery(r.WorkflowSnapshot) {
+		n := reviewNode(r.WorkflowSnapshot, nodeID)
+		if n.Type == "script" || n.Type == "approval" {
+			return fmt.Errorf("交接、核验及人审步骤不可跳过")
+		}
 	}
 	lang := locale.Language(r.ExecutionContext.Language)
 	if e.executes() && e.workspaceBlocked(r) {
@@ -325,8 +358,11 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 	r.CancelRequested = false
 	r.PauseRequested = false
 	r.Status = "running"
+	if handled, err := e.recoverParentLocked(context.Background(), r, nil); handled {
+		return err
+	}
 	markRunRelationsRunning(e.repo, r)
-	return e.persistControlDecision(runID, r, len(expected) > 0)
+	return e.persistControlDecision(runID, r, true)
 }
 
 func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...NodeExpectation) error {
@@ -351,6 +387,9 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 		}
 	}
 	if err := checkNodeExpectation(r, expected); err != nil {
+		return err
+	}
+	if err := e.checkDeliveryReviewer(r, req.NodeID, actorID, expected); err != nil {
 		return err
 	}
 	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
@@ -399,6 +438,9 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 	if !workflowUpstreamSucceeded(wf, r, target) {
 		return fmt.Errorf("reject target %s has unfinished upstream nodes", target)
 	}
+	if err := discardReviewDrafts(&r, reset); err != nil {
+		return err
+	}
 	markLegacyRoutingReplays(&r, reset)
 	overlayLatestNodeBindings(e.repo, &r, reset)
 	var stale []string
@@ -423,6 +465,9 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 			nr.FinishedAt = time.Time{}
 			if id == target {
 				nr.ReworkCount++
+				if managedDelivery(wf) && wf.ID == repo.DeliveryAcceptanceID && req.NodeID == "accept" && target == "receive" {
+					nr.RejectedGateAttempt = r.Nodes["accept"].Attempt
+				}
 				nr.Feedback = recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
 			} else {
 				nr.Feedback = ""
@@ -535,12 +580,94 @@ func (e *Engine) resumeParentAfterChildRecoveryContext(ctx context.Context, chil
 	e.resumeParentAfterChildRecoveryContext(ctx, parentID)
 }
 
+// CheckRetryTarget runs before any restore, and again after lease acquisition.
+func CheckRetryTarget(r domain.Run, nodeID string, expected []NodeExpectation) error {
+	if r.AdmissionState == repo.AwaitingParentAdmission {
+		return repo.ErrRunDecisionStale
+	}
+	if len(expected) > 0 && (len(expected) != 1 || nodeID == "" || expected[0].NodeID != nodeID) {
+		return repo.ErrRunDecisionStale
+	}
+	if err := checkNodeExpectation(r, expected); err != nil {
+		return err
+	}
+	if nodeID == "" {
+		nodeID = resumeNodeID(r)
+	}
+	if len(expected) > 0 && expected[0].RetryDecision && !r.Nodes[nodeID].AwaitingRetryDecision() {
+		return repo.ErrRunDecisionStale
+	}
+	if r.Nodes[nodeID].AwaitingRetryDecision() {
+		if len(expected) != 1 || expected[0].NodeID != nodeID || !r.AcceptsApproval() {
+			return repo.ErrRunDecisionStale
+		}
+		if !r.WorkspaceCleanedAt.IsZero() {
+			return repo.ErrWorkspaceInUse
+		}
+	}
+	return nil
+}
+
+func (e *Engine) commitRetryDecision(r domain.Run, nodeID string, expected []NodeExpectation) error {
+	return e.repo.PutRetryDecision(r, "rt-cleanup-"+safeRunnerPath(workspaceRunID(r)), func(store *repo.Store, current domain.Run) error {
+		if len(expected) != 1 || expected[0].NodeID != nodeID || !current.AcceptsApproval() || !current.Nodes[nodeID].AwaitingRetryDecision() || checkNodeExpectation(current, expected) != nil {
+			return repo.ErrRunDecisionStale
+		}
+		if r.Status == "running" && (current.Status != "waiting" || !current.WorkspaceCleanedAt.IsZero()) {
+			return repo.ErrRunDecisionStale
+		}
+		if verify := expected[0].VerifyRetry; verify != nil && !verify(store, current) {
+			return fmt.Errorf("操作授权或通知已变化，请刷新后重新确认")
+		}
+		return nil
+	})
+}
+
 func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanContext, keepChildRunID string, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
+	return e.retryLocked(ctx, runID, nodeID, reason, humanContext, keepChildRunID, nil, expected...)
+}
+
+// Prepare failed ancestors using the same retry checks as a direct replay.
+// Committing a child first would let it run before its parent has a slot.
+func (e *Engine) recoverParentLocked(ctx context.Context, child domain.Run, pending []domain.Run) (bool, error) {
+	ec := child.ExecutionContext
+	if ec.ParentRunID == "" {
+		return false, nil
+	}
+	parent, ok := e.repo.RunState(ec.ParentRunID)
+	if !ok || parent.Status != "failed" {
+		return false, nil
+	}
+	n := parent.Nodes[ec.ParentNodeID]
+	if n == nil || n.ChildRunID != child.ID || n.Status != "failed" || parent.ID == child.ID || !parent.WorkspaceCleanedAt.IsZero() || parent.AdmissionState == "unstarted" {
+		return true, repo.ErrRunDecisionStale
+	}
+	for _, c := range pending {
+		if c.ID == parent.ID {
+			return true, repo.ErrRunDecisionStale
+		}
+	}
+	for _, node := range parent.WorkflowSnapshot.Nodes {
+		if node.ID == ec.ParentNodeID && strings.TrimSpace(node.SOPWorkflowID) == child.WorkflowID {
+			return true, e.retryLocked(ctx, parent.ID, node.ID, "子 LOOP "+child.ID+" 已申请恢复，父流程重新接上", "", child.ID, append(pending, child))
+		}
+	}
+	return true, repo.ErrRunDecisionStale
+}
+
+func (e *Engine) retryLocked(ctx context.Context, runID, nodeID, reason, humanContext, keepChildRunID string, pendingChildren []domain.Run, expected ...NodeExpectation) error {
 	r, ok := e.repo.RunState(runID)
 	if !ok {
 		return fmt.Errorf("run not found")
+	}
+	if err := CheckRetryTarget(r, nodeID, expected); err != nil {
+		return err
+	}
+	if len(expected) > 0 && r.Nodes[nodeID].AwaitingRetryDecision() {
+		expected = append([]NodeExpectation(nil), expected...)
+		expected[0].RetryDecision = true
 	}
 	if e.executes() && e.workspaceBlocked(r) {
 		return fmt.Errorf("run %s 的工作区绑定在 %s:%s，请在绑定实例上重试（或清理该 run 的 workspace 绑定后重试）", runID, r.WorkspaceHost, r.WorkspaceRoot)
@@ -552,7 +679,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			return err
 		}
 	}
-	if err := checkNodeExpectation(r, expected); err != nil {
+	if err := CheckRetryTarget(r, nodeID, expected); err != nil {
 		return err
 	}
 	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
@@ -583,6 +710,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			return fmt.Errorf("retry node is not in the current LOOP")
 		}
 	}
+	decision := r.Nodes[nodeID].AwaitingRetryDecision()
 	nodeStatus := r.Nodes[nodeID].Status
 	waitingRetry := r.Status == "waiting" && nodeStatus == "waiting_approval"
 	replaySucceeded := r.Status == "succeeded"
@@ -637,6 +765,13 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			e.sandboxes.DiscardRunContainer(context.Background(), runID)
 		}
 	}
+	if managedDelivery(r.WorkflowSnapshot) {
+		affected := descendants(r.WorkflowSnapshot, nodeID)
+		affected[nodeID] = true
+		if err := discardReviewDrafts(&r, affected); err != nil {
+			return err
+		}
+	}
 	for i := range r.WorkflowSnapshot.Nodes {
 		n := &r.WorkflowSnapshot.Nodes[i]
 		if n.ID == nodeID && n.MaxAttempts <= r.Nodes[nodeID].Attempt {
@@ -645,7 +780,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 	}
 	if strings.TrimSpace(reason) == "" {
 		if waitingRetry {
-			reason = "对话轮次用尽后人工确认重试"
+			reason = "人工确认重试当前节点"
 		} else if replaySucceeded || explicitNode {
 			// The chatbot's retry card names the failed node without a
 			// reason; falling back to "从中断处继续" there would label the
@@ -655,7 +790,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			reason = "从中断处继续"
 		}
 	}
-	if e.executes() && !deferRestore && wholeWorkflow {
+	if !decision && e.executes() && !deferRestore && wholeWorkflow {
 		// Replaying the whole LOOP against the previous attempt's container
 		// inherits whatever that attempt broke or filled up, and the container
 		// would otherwise survive until the run finally succeeds. Dropping the
@@ -692,7 +827,9 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			nr.FinishedAt = time.Time{}
 			if id == nodeID {
 				nr.Feedback = note
+				nr.RejectedGateAttempt = 0
 			} else {
+				nr.ReviewRetryTask = ""
 				nr.Feedback = ""
 			}
 		}
@@ -709,6 +846,33 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 	r.CancelRequested = false
 	r.PauseRequested = false
 	r.Status = "running"
+	if !decision {
+		if handled, err := e.recoverParentLocked(ctx, r, pendingChildren); handled {
+			return err
+		}
+		if len(pendingChildren) > 0 {
+			if err := e.repo.PutRecoveredRun(r, pendingChildren); err != nil {
+				return err
+			}
+			for _, c := range pendingChildren {
+				e.publish(c.ID)
+			}
+		}
+	}
+	if decision {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := e.commitRetryDecision(r, nodeID, expected); err != nil {
+			return err
+		}
+		if e.executes() && wholeWorkflow {
+			if err := e.releaseRunEnvironment(runID, false); err != nil {
+				log.Printf("discard run sandbox %s: %v", runID, err)
+			}
+			e.sandboxes.DiscardRunContainer(context.Background(), runID)
+		}
+	}
 	if issueID := r.ExecutionContext.IssueID; issueID != "" {
 		if issue, found := e.repo.Issue(issueID); found && issue.Status != "done" && issue.Status != "closed" {
 			issue.Status = "in_progress"
@@ -724,7 +888,10 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 		}
 	}
 	e.cancelLiveChildRuns(stale)
-	return e.persistControlDecision(runID, r, len(expected) > 0)
+	if decision || len(pendingChildren) > 0 {
+		return e.afterControlDecision(runID, r)
+	}
+	return e.persistControlDecision(runID, r, true)
 }
 
 func allSinksSkippedJoin(r domain.Run) bool {
@@ -971,6 +1138,9 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	previousVersion, previousRevision := r.WorkflowSnapshot.Version, r.WorkflowSnapshot.Revision
 	if previousVersion == latest.Version && previousRevision == latest.Revision {
 		return nil
+	}
+	if err := e.resolveDelivery(&latest, r.RepositoryContexts(), r.ExecutionContext); err != nil {
+		return err
 	}
 	// A route decision refers to edges in the frozen snapshot. Replacing that
 	// graph while preserving completed nodes could activate the wrong branch.
@@ -1250,25 +1420,19 @@ func (e *Engine) DeclineRetry(runID, nodeID string, expected ...NodeExpectation)
 		return err
 	}
 	n := r.Nodes[nodeID]
-	if n == nil || n.Status != "waiting_approval" {
-		return fmt.Errorf("node is not waiting for approval")
+	if len(expected) != 1 || expected[0].NodeID != nodeID || !r.AcceptsApproval() || !n.AwaitingRetryDecision() {
+		return fmt.Errorf("当前步骤不再等待本轮重试决定，请刷新")
 	}
 	n.Status = "failed"
 	if strings.TrimSpace(n.Error) == "" {
-		n.Error = "对话轮次用尽，人工选择不重试"
+		n.Error = "人工选择不重试"
 	}
 	n.Activity = "人工选择不重试"
 	n.FinishedAt = time.Now().UTC()
 	e.event(&r, nodeID, "agent.turns.declined", "人工选择不重试本节点")
 	appendControlTelemetry(&r, nodeID, "agent.turns.declined", "人工选择不重试本节点")
 	r.Status = "failed"
-	var err error
-	if len(expected) > 0 {
-		err = e.repo.PutRunAtRevision(r, r.Revision)
-	} else {
-		err = e.repo.PutRun(r)
-	}
-	if err != nil {
+	if err := e.commitRetryDecision(r, nodeID, expected); err != nil {
 		return err
 	}
 	e.publish(runID)

@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -24,11 +25,12 @@ import (
 
 type runsHandlers struct {
 	*deps
-	runnerControls *runnerControlHub
-	evalJobs       *runEvalHub
-	terminals      runtime.TerminalPool
-	assistant      *assistantHandlers
-	workspaceFiles runtime.WorkspaceRequestSlots
+	runnerControls     *runnerControlHub
+	evalJobs           *runEvalHub
+	terminals          runtime.TerminalPool
+	assistant          *assistantHandlers
+	workspaceFiles     runtime.WorkspaceRequestSlots
+	workspacePreparing sync.Map // run ID -> current stage only, never an authorization or result
 }
 
 func (h *runsHandlers) analytics(c *gin.Context) {
@@ -144,34 +146,8 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		user, authenticated := h.requestUser(r, true)
-		allowedProjects, restricted := h.visibleProjectIDSet(r)
-		var issueProjects map[string]string
-		if restricted {
-			issueProjects = map[string]string{}
-			for _, issue := range h.repo.Issues() {
-				issueProjects[issue.ID] = issue.ProjectID
-			}
-		}
-		visible := runs[:0]
-		for _, run := range runs {
-			if run.IsPersonalWorkspace() {
-				if !authenticated || user.ID <= 0 || user.ID != run.ExecutionContext.ResponsibleUserID {
-					continue
-				}
-			} else if restricted {
-				projectID := domain.RunProjectID(run, issueProjects[run.ExecutionContext.IssueID])
-				if projectID == "" {
-					if !authenticated || user.ID <= 0 || run.ExecutionContext.ResponsibleUserID != user.ID {
-						continue
-					}
-				} else if !allowedProjects[projectID] {
-					continue
-				}
-			}
-			visible = append(visible, run)
-		}
-		c.JSON(200, runSummaries(visible, locale.Request(c.Request)))
+		visible := h.readableRuns(r, runs)
+		c.JSON(200, summariesForViewer(visible, h.isPlatformAdmin(c.Request), locale.Request(c.Request)))
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -284,7 +260,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		c.JSON(201, publicRun(v, false, locale.Request(c.Request)))
+		c.JSON(201, runForViewer(publicRun(v, false, locale.Request(c.Request)), h.isPlatformAdmin(c.Request)))
 		return
 	}
 }
@@ -344,7 +320,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 				c.JSON(404, map[string]string{"error": "run not found"})
 				return
 			}
-			c.JSON(200, publicRun(v, false, locale.Request(c.Request)))
+			c.JSON(200, runForViewer(publicRun(v, false, locale.Request(c.Request)), h.isPlatformAdmin(c.Request)))
 			return
 		}
 		if err := h.engine.DeleteRun(id); err != nil {
@@ -424,11 +400,22 @@ func (h *runsHandlers) run(c *gin.Context) {
 		c.JSON(202, map[string]bool{"accepted": true})
 	case "/api/runs/:id/artifacts/:name":
 		artifact, body, err := h.repo.OpenArtifactContent(c.Request.Context(), id, c.Param("name"))
+		if errors.Is(err, repo.ErrFileStorage) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": repo.ErrFileStorage.Error()})
+			return
+		}
 		if err != nil {
 			c.JSON(404, map[string]string{"error": "artifact not found"})
 			return
 		}
 		defer body.Close()
+		if expected, restricted := c.Get("reviewArtifact"); restricted {
+			a := expected.(domain.Artifact)
+			if artifact.ID != a.ID || artifact.SHA256 != a.SHA256 || artifact.Attempt != a.Attempt || artifact.NodeID != a.NodeID || artifact.Path != a.Path {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+		}
 		fileName := artifactFileName(artifact)
 		isHTML := isHTMLRunArtifact(artifact)
 		c.Header("ETag", `"`+artifact.SHA256+`"`)
@@ -467,7 +454,11 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			respond(c, h.engine.ApproveBy(h.approvalActor(c), id, req.NodeID, req.Context, decisionExpectation(req.NodeID, req.Expected)...))
+			expected := decisionExpectation(req.NodeID, req.Expected)
+			if len(expected) > 0 {
+				expected[0].Review = req.Review
+			}
+			respond(c, h.engine.ApproveBy(h.approvalActor(c), id, req.NodeID, req.Context, expected...))
 		}
 	case "/api/runs/:id/reject":
 		var req domain.RejectRequest
@@ -483,20 +474,30 @@ func (h *runsHandlers) run(c *gin.Context) {
 			if rejectBlockedIssueRun(h.deps, c, id) || !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			if h.prepareRunActivationWorkspace(c, id) {
+			expected := h.retryExpectation(c, req)
+			run, err := h.repo.RunWithNodes(id)
+			if err != nil || run.ID == "" {
+				respond(c, repo.ErrRunDecisionStale)
 				return
 			}
-			respond(c, h.engine.RetryContext(c.Request.Context(), id, req.NodeID, req.Reason, req.Context, decisionExpectation(req.NodeID, req.Expected)...))
+			if err := engine.CheckRetryTarget(run, req.NodeID, expected); err != nil {
+				respond(c, err)
+				return
+			}
+			if run.Nodes[req.NodeID].AwaitingRetryDecision() {
+				expected[0].RetryDecision = true
+			} else if h.prepareRunActivationWorkspace(c, id) {
+				return
+			}
+			respond(c, h.engine.RetryContext(c.Request.Context(), id, req.NodeID, req.Reason, req.Context, expected...))
 		}
 	case "/api/runs/:id/decline-retry":
-		var req struct {
-			NodeID string `json:"nodeId"`
-		}
+		var req domain.HumanDecision
 		if decode(c, &req) {
 			if !h.requireRunNodeApprover(c, id, req.NodeID) {
 				return
 			}
-			respond(c, h.engine.DeclineRetry(id, req.NodeID))
+			respond(c, h.engine.DeclineRetry(id, req.NodeID, h.retryExpectation(c, req)...))
 		}
 	case "/api/runs/:id/cancel":
 		respond(c, h.engine.Cancel(id))
@@ -620,6 +621,9 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 			cp.Error = clipRunText(cp.Error, 160)
 			cp.Feedback = ""
 			cp.Activity = ""
+			if n.AwaitingRetryDecision() {
+				cp.Activity, _ = n.RecoverySummary()
+			}
 		} else {
 			cp.Output = clipRunText(n.Output, domain.RunOutputPreviewChars)
 			if cp.Status != "failed" {
@@ -799,6 +803,34 @@ func clipRunText(value string, n int) string {
 	return clipped + "…"
 }
 
+func (h *runsHandlers) retryExpectation(c *gin.Context, req domain.HumanDecision) []engine.NodeExpectation {
+	expected := decisionExpectation(req.NodeID, req.Expected)
+	if len(expected) > 0 {
+		expected[0].RetryDecision = req.Expected.RetryDecision
+	}
+	if len(expected) == 0 || !authRequired() {
+		return expected
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok {
+		return expected
+	} // Existing authenticated service-token policy.
+	expected[0].VerifyRetry = func(tx *repo.Store, run domain.Run) bool {
+		d := deps{repo: tx}
+		actor, found := tx.User(user.ID)
+		if !found || actor.Disabled() || (run.IsPersonalWorkspace() && actor.ID != run.ExecutionContext.ResponsibleUserID) {
+			return false
+		}
+		issue, _ := tx.Issue(run.ExecutionContext.IssueID)
+		projectID := domain.RunProjectID(run, issue.ProjectID)
+		if projectID == "" && !d.canReadRun(c.Request, run) {
+			return false
+		}
+		return d.speakerProjectWriter(projectID, actor, actor.ID) && d.nodeApproverAllowed(run, req.NodeID, actor.ID, actor.LoginName)
+	}
+	return expected
+}
+
 func decisionExpectation(nodeID string, expected *domain.NodeDecisionExpectation) []engine.NodeExpectation {
 	if expected == nil {
 		return nil
@@ -811,6 +843,132 @@ func (h *runsHandlers) approvalActor(c *gin.Context) int64 {
 		return user.ID
 	}
 	return 0
+}
+
+// Expose only the current receipt and its matching file metadata.
+func reviewMaterials(run domain.Run, gate domain.WorkflowNode, project domain.Project, uid int64) (*domain.NodeRun, []domain.Artifact) {
+	n, source := run.Nodes[gate.ID], run.Nodes[gate.ReviewSource]
+	if gate.ReviewSource == "" || run.IsWorkspace() || run.ExecutionContext.IsEvolutionReplay() || !run.AcceptsApproval() || n == nil || n.Status != "waiting_approval" ||
+		project.ArchivedAt != nil || !project.HasWritableMember(uid) || !run.WorkflowSnapshot.ApprovalNodeApprovers(gate.ID).Allows(uid, project, run.ExecutionContext.ResponsibleUserID) ||
+		source == nil || source.Status != "succeeded" || source.ReviewBatch == nil || source.ReviewBatch.Accepted {
+		return nil, nil
+	}
+	batch := source.ReviewBatch
+	refs := make(map[string]string, len(batch.Files))
+	for _, ref := range batch.Files {
+		refs[ref.ID] = ref.SHA256
+	}
+	var files []domain.Artifact
+	for _, a := range run.Artifacts {
+		if a.NodeID != gate.ReviewSource || a.Attempt != source.Attempt {
+			continue
+		}
+		name, ok := strings.CutPrefix(a.Path, "delivery/confirmed/")
+		if !ok || !domain.ValidReviewPath(batch.Kind, name) || a.RepositoryDir != "" || a.Stale || a.RunID != run.ID || a.SHA256 == "" || refs[a.ID] != a.SHA256 {
+			return nil, nil
+		}
+		delete(refs, a.ID)
+		a.Content = ""
+		files = append(files, a)
+	}
+	if len(files) != len(batch.Files) {
+		return nil, nil
+	}
+	return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
+}
+
+func (d deps) allowReviewFile(c *gin.Context, id string) bool {
+	user, ok := d.requestUser(c.Request, true)
+	if !ok {
+		return false
+	}
+	run, ok := d.repo.RunView(id)
+	if !ok {
+		return false
+	}
+	project := d.runProject(run)
+	for _, gate := range run.WorkflowSnapshot.Nodes {
+		_, files := reviewMaterials(run, gate, project, user.ID)
+		for _, a := range files {
+			if a.ID == c.Param("name") {
+				c.Set("reviewArtifact", a)
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A designated reviewer receives only the gate and its current review materials.
+func (h *runsHandlers) pendingApprovals(c *gin.Context) {
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user.ID <= 0 {
+		c.AbortWithStatus(401)
+		return
+	}
+	out := []domain.Run{}
+	projects := map[string]domain.Project{}
+	for _, p := range h.repo.Projects() {
+		if p.ArchivedAt == nil && p.HasWritableMember(user.ID) {
+			projects[p.ID] = p
+		}
+	}
+	if len(projects) == 0 || h.isPlatformAdmin(c.Request) {
+		c.JSON(200, out)
+		return
+	}
+	runs, err := h.repo.WaitingApprovalRuns()
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	for _, run := range runs {
+		ec := run.ExecutionContext
+		pid := ec.ProjectID
+		if pid == "" && ec.IssueID != "" {
+			issue, _ := h.repo.Issue(ec.IssueID)
+			pid = issue.ProjectID
+		}
+		project, ok := projects[pid]
+		if !ok || run.IsWorkspace() || !run.AcceptsApproval() || project.OwnerID == user.ID || ec.ResponsibleUserID == user.ID || ec.IsEvolutionReplay() {
+			continue
+		}
+		for id, n := range run.Nodes {
+			approvers := run.WorkflowSnapshot.ApprovalNodeApprovers(id)
+			if n == nil || n.Status != "waiting_approval" || !approvers.Allows(user.ID, project, ec.ResponsibleUserID) {
+				continue
+			}
+			wf := domain.WorkflowDefinition{ID: run.WorkflowID, Name: run.WorkflowSnapshot.Name}
+			for _, step := range run.WorkflowSnapshot.Nodes {
+				def := domain.WorkflowNode{ID: step.ID, Name: step.Name, Type: step.Type}
+				if step.ID == id {
+					def.ReviewSource = step.ReviewSource
+					def.TaskPrompt = step.TaskPrompt
+					def.RejectTo = step.RejectTo
+					def.Approvers = approvers
+				}
+				wf.Nodes = append(wf.Nodes, def)
+			}
+			item := domain.Run{ID: run.ID, WorkflowID: run.WorkflowID, Status: run.Status, CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
+				ExecutionContext: domain.TelemetryContext{ProjectID: pid, IssueID: ec.IssueID, ResponsibleUserID: ec.ResponsibleUserID},
+				WorkflowSnapshot: wf, Nodes: map[string]*domain.NodeRun{id: {NodeID: id, Status: n.Status, Attempt: n.Attempt, ReworkCount: n.ReworkCount, StartedAt: n.StartedAt, Approvers: approvers}}}
+			for _, gate := range wf.Nodes {
+				if gate.ID != id || gate.ReviewSource == "" {
+					continue
+				}
+				if full, ok := h.repo.RunView(run.ID); ok && full.UpdatedAt.Equal(run.UpdatedAt) {
+					if source, files := reviewMaterials(full, gate, project, user.ID); source != nil {
+						item.Nodes[gate.ReviewSource] = source
+						item.Artifacts = files
+						item.ExecutionContext.ParentRunID = ec.ParentRunID
+					}
+				}
+			}
+			out = append(out, item)
+			break
+		}
+	}
+	c.JSON(200, out)
 }
 
 func (h *runsHandlers) approvalHistory(c *gin.Context) {
@@ -826,4 +984,50 @@ func (h *runsHandlers) approvalHistory(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, entries)
+}
+
+// Apply only to the detached public representation. Keep the stored node and
+// its decision intact so retries and administrator diagnostics are unchanged.
+func runForViewer(run domain.Run, admin bool) domain.Run {
+	if admin {
+		return run
+	}
+	for _, n := range run.Nodes {
+		if n == nil || n.Status != "failed" && !(n.Status == "waiting_approval" && n.EffectiveRecoveryState() != domain.RunRecoveryNone) {
+			continue
+		}
+		reason := "此步骤未能完成，请检查输入或联系项目负责人。"
+		if n.GateResult != nil && n.GateResult.Decision == "fail" {
+			reason = "交付内容未通过验收，请补齐后再重试。"
+		} else if strings.Contains(strings.ToLower(n.Error), "timeout") || strings.Contains(n.Error, "超时") {
+			reason = "执行超时，请稍后重试。"
+		}
+		if n.AwaitingRetryDecision() {
+			reason, _ = n.RecoverySummary()
+		}
+		n.Error = reason
+		n.SandboxID, n.Provider, n.Model, n.SkipReason, n.RouteDecision, n.KnowledgeReads = "", "", "", "", nil, nil
+		n.Output, n.OutputTail, n.Feedback, n.Activity, n.SessionID, n.ResumeSessionID, n.UsageSessionID = "", "", "", "", "", "", ""
+		if n.AwaitingRetryDecision() {
+			n.Activity = reason
+		}
+		if n.GateResult != nil {
+			n.GateResult = &domain.GateResult{Decision: n.GateResult.Decision, Reason: reason}
+		}
+	}
+	run.Events = append([]domain.RunEvent(nil), run.Events...)
+	for i, e := range run.Events {
+		if node := run.Nodes[e.NodeID]; e.Type == "node.failed" || e.Type == "run.failed" || (node != nil && node.Status == "failed") {
+			run.Events[i].Message = "执行未完成，请查看步骤状态。"
+		}
+	}
+	return run
+}
+
+func summariesForViewer(runs []domain.Run, admin bool, lang locale.Language) []domain.Run {
+	runs = runSummaries(runs, lang)
+	for i := range runs {
+		runs[i] = runForViewer(runs[i], admin)
+	}
+	return runs
 }

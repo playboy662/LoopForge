@@ -709,3 +709,14 @@ func TestConversationProcessPollReturnsCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestConversationBufferOverflowMetadata(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := conversationProcess{cancel: cancel, wake: make(chan struct{}, 1)}
+	p.appendEvent(domain.TelemetryEvent{Message: strings.Repeat("x", 8<<20)})
+	p.appendEvent(domain.TelemetryEvent{Message: "private"})
+	if ctx.Err() == nil || len(p.events) != 1 || strings.Contains(p.err, "private") || !strings.Contains(p.err, "queued_bytes=8388608, frame_bytes=7, events=1") {
+		t.Fatal("buffer limit or redaction failed")
+	}
+}

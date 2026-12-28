@@ -62,7 +62,7 @@ func TestMaterializeInvocationInjectsGateMCP(t *testing.T) {
 		domain.ExecutorDefinition{Kind: "codebuddy"},
 		domain.AgentDefinition{ID: "reviewer", Name: "Reviewer"},
 		domain.AgentAssetBundle{},
-		InvocationOptions{GateResultPath: ".agentflow/gate-results/review/attempt-1.json"},
+		InvocationOptions{RunID: "run-1", ReviewDraftKind: "technical", GateResultPath: ".agentflow/gate-results/review/attempt-1.json"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestMaterializeInvocationInjectsGateMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, want := range []string{"agentflow-gate", "gate-mcp", "AGENTFLOW_GATE_RESULT_PATH", "attempt-1.json"} {
+	for _, want := range []string{"agentflow-gate", "gate-mcp", "AGENTFLOW_GATE_RESULT_PATH", "attempt-1.json", "AGENTFLOW_REVIEW_DRAFT", "run-1/technical"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("mcp config missing %q:\n%s", want, text)
 		}

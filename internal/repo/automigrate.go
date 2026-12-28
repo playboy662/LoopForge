@@ -8,6 +8,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const alertTableOptions = "CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='会话运行提醒的个人关闭记录'"
+
 // autoMigrateIncremental completes every incremental DDL the running database
 // is missing (columns, tables, indexes) using gorm's Migrator. Unlike a full
 // AutoMigrate — which would also ALTER existing columns to match model
@@ -26,7 +28,11 @@ func autoMigrateIncremental(db *gorm.DB) error {
 			create := m
 			// Bot chat may contain supplementary Unicode (emoji).
 			// Do not inherit a legacy database utf8mb3 default for these tables.
-			if needsUTF8MB4Table(model) && db.Dialector.Name() == "mysql" {
+			if _, files := model.(fileObjectRow); files && db.Dialector.Name() == "mysql" {
+				create = db.Set("gorm:table_options", "CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='私有文件对象及引用计数'").Migrator()
+			} else if _, alerts := model.(assistantRunAlertRow); alerts && db.Dialector.Name() == "mysql" {
+				create = db.Set("gorm:table_options", alertTableOptions).Migrator()
+			} else if needsUTF8MB4Table(model) && db.Dialector.Name() == "mysql" {
 				create = db.Set("gorm:table_options", utf8mb4TableOptions(db)).Migrator()
 			}
 			if err := create.CreateTable(model); err != nil {

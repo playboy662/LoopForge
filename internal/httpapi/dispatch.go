@@ -70,6 +70,22 @@ func loadIssueForDispatch(d *deps, issueID string, afterReopen bool, lang locale
 	return issue, responsible.ID, nil
 }
 
+func selectedIssueWorkflow(st *repo.Store, project domain.Project, issue domain.Issue, selected string) string {
+	workflowID := strings.TrimSpace(selected)
+	if workflowID == "" {
+		workflowID = issue.WorkflowID
+	}
+	if workflowID == "" {
+		if playbook := domain.ResolveSOPBindings(issue, project); len(playbook) > 0 {
+			workflowID = playbook[0].WorkflowID
+		}
+	}
+	if workflowID == "" {
+		workflowID = st.DefaultIssueWorkflow(issue.ProjectID, issue.Source, issue.Kind)
+	}
+	return workflowID
+}
+
 func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, responsibleUserID int64) (issueDispatchPlan, error) {
 	runUserID := responsibleUserID
 	if req.TriggerUserID > 0 {
@@ -101,28 +117,9 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 			return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 		}
 	}
-	workflowID := strings.TrimSpace(req.WorkflowID)
+	workflowID := selectedIssueWorkflow(d.repo, project, issue, req.WorkflowID)
 	if workflowID == "" {
-		workflowID = issue.WorkflowID
-	}
-	if workflowID == "" {
-		if playbook := domain.ResolveSOPBindings(issue, project); len(playbook) > 0 {
-			workflowID = playbook[0].WorkflowID
-		}
-	}
-	if workflowID == "" {
-		if wf, ok := d.repo.Workflow(repo.ProjectIssueWorkflowID(issue.ProjectID)); ok && wf.ID != "" {
-			workflowID = wf.ID
-		}
-	}
-	if workflowID == "" {
-		workflowID = repo.DefaultWorkflowID(issue.Source, issue.Kind)
-	}
-	if workflowID == "" {
-		workflowID = project.WorkflowID
-	}
-	if workflowID == "" {
-		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "issue requires a workflow (bind to LOOP first)"}
+		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, locale.Language(req.Language).Text("缺陷未配置可用流程，请先选择 LOOP", "Select an available LOOP for this defect first.")}
 	}
 	wf, ok := d.repo.Workflow(workflowID)
 	if !ok {
@@ -166,7 +163,8 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "该需求尚未运行这条 LOOP，不能使用重新运行"}
 	}
 	repositoryIDs := issue.EffectiveRepositoryIDs()
-	if len(repositoryIDs) == 0 {
+	planOnly := workflowID == repo.DeliveryProductID || workflowID == repo.DeliveryArchitectureID
+	if len(repositoryIDs) == 0 && !planOnly {
 		if id := strings.TrimSpace(project.DefaultRepositoryID); id != "" {
 			repositoryIDs = []string{id}
 		} else {
@@ -205,12 +203,22 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 				rc.BaseBranch = integ
 			}
 		}
+		if planOnly {
+			rc.ReadOnly = true
+			rc.WorkBranch, rc.RequireExistingWorkBranch = "", false
+		}
 		repositories = append(repositories, rc)
 	}
+	// Standalone stages get a fresh checkout. Never consume stale files
+	// from an unrelated conversation workspace in place of a handoff.
+	if repo.IsDeliveryStage(workflowID) {
+		req.WorkspaceRunID = ""
+	}
 	execution := domain.TelemetryContext{
-		ProductTarget: module,
-		Language:      req.Language,
-		ProjectID:     issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
+		ConfirmedRequirement: strings.TrimSpace(req.Clarification),
+		ProductTarget:        module,
+		Language:             req.Language,
+		ProjectID:            issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
 		ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: req.WorkspaceRunID,
 		IssueRunnerID: strings.TrimSpace(issue.ExecutionRunnerID),
 	}
@@ -276,6 +284,14 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	if err != nil {
 		return domain.Task{}, err
 	}
+	// A delivery entry references a project-local QA stage. Check it before
+	// reserving a task or changing an issue, even when the UI skipped preview.
+	req.WorkspaceRunID = plan.execution.WorkspaceRunID
+	if wf, ok := d.repo.Workflow(plan.workflowID); ok && (repo.IsFullDelivery(wf) || repo.IsDeliveryStage(wf.ID)) {
+		if _, err := d.engine.PreflightSOPDefinition(context.Background(), wf, plan.repositories, plan.execution); err != nil {
+			return domain.Task{}, HTTPError{http.StatusConflict, err.Error()}
+		}
+	}
 	if issue.AssigneeUserID == 0 {
 		issue, err = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
 			if current.AssigneeUserID == 0 {
@@ -297,13 +313,19 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	// sees the real per-repository directories. The engine re-assigns the
 	// same values.
 	domain.AssignRepositoryDirs(repositories)
-	if len(repositories) > 0 && req.WorkspaceRunID == "" {
+	if workflowID == repo.DeliveryTestingTemplateID || workflowID == repo.DeliveryAcceptanceID {
+		input += "\n\n仅核对交接中已构建的受测工作分支和提交。不得创建替代分支或重做开发。"
+	} else if len(repositories) > 0 && req.WorkspaceRunID == "" {
 		if len(repositories) == 1 {
 			input += "\n\nRepository context (frozen): the repository is checked out in a first-level subdirectory; LOOP deliverables stay at the workspace root"
 		} else {
 			input += "\n\nRepository context (frozen, multi-repository): every repository below is checked out side by side; treat them as equals"
 		}
 		for _, rc := range repositories {
+			if rc.ReadOnly {
+				input += fmt.Sprintf("\n- read-only reference: %s (./%s); do not change code, push or open an MR", rc.Name, rc.WorkspaceDir)
+				continue
+			}
 			input += fmt.Sprintf("\n- repository: %s (%s)\n  - provider: %s\n  - base branch: %s\n  - clone URL: %s\n  - local directory: ./%s (code changes for this repository MUST be written inside this directory)", rc.Name, rc.GongfengProjectID, rc.Provider, rc.BaseBranch, domain.StripURLCredentials(rc.CloneURL), rc.WorkspaceDir)
 			input += fmt.Sprintf("\n  - merge request target branch: %s", rc.BaseBranch)
 			if rc.RequireExistingWorkBranch {

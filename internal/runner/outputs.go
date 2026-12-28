@@ -72,6 +72,9 @@ func (d *Daemon) prepareTaskInvocation(ctx context.Context, workspace string, ta
 				_, err := runtime.RestoreMissingWorkspaceArtifact(workspace, input.Path, input.SHA256, func() (io.ReadCloser, error) {
 					return d.client.openTaskInput(ctx, task.ID, input.Path)
 				})
+				if err == nil && input.VerifyExisting {
+					return runtime.VerifyWorkspaceArtifact(workspace, input.Path, input.SHA256)
+				}
 				return err
 			}
 			body, err := d.client.openTaskInput(ctx, task.ID, input.Path)
@@ -196,7 +199,7 @@ func (d *Daemon) uploadTaskOutputs(ctx context.Context, task domain.RunnerTask, 
 		}
 		err := rootErr
 		if err == nil {
-			outBlob, uploadErr := d.uploadOutputFile(ctx, task.ID, root, rel)
+			outBlob, uploadErr := d.uploadOutputFile(ctx, task, root, rel, out)
 			err = uploadErr
 			if err == nil {
 				out.FileBlobs[rel] = outBlob
@@ -213,7 +216,7 @@ func (d *Daemon) uploadTaskOutputs(ctx context.Context, task domain.RunnerTask, 
 	}
 }
 
-func (d *Daemon) uploadOutputFile(ctx context.Context, taskID string, root *os.Root, rel string) (domain.ArtifactBlob, error) {
+func (d *Daemon) uploadOutputFile(ctx context.Context, task domain.RunnerTask, root *os.Root, rel string, out *domain.RunnerTaskOutputs) (domain.ArtifactBlob, error) {
 	var blob domain.ArtifactBlob
 	info, err := root.Lstat(rel)
 	if err != nil {
@@ -236,6 +239,16 @@ func (d *Daemon) uploadOutputFile(ctx context.Context, taskID string, root *os.R
 	}
 	if info.Size() > domain.MaxSOPArtifactBytes {
 		return blob, domain.ErrArtifactTooLarge
+	}
+	taskID := task.ID
+	if inv := task.Invocation; inv.ReviewAttempt > 0 {
+		hash := sha256.New()
+		size, err := io.Copy(hash, io.LimitReader(file, domain.MaxSOPArtifactBytes+1))
+		digest := fmt.Sprintf("%x", hash.Sum(nil))
+		if err != nil || size != info.Size() || inv.RetainedOutputSHA256[rel] != "" && inv.RetainedOutputSHA256[rel] != digest {
+			return blob, errors.New("送审包已变化，请核实原件")
+		}
+		out.ReviewUpload = &domain.ArtifactBlob{ID: domain.RunnerOutputBlobID(taskID, rel), Size: size, SHA256: digest}
 	}
 	err = retryTaskTransfer(ctx, func() error {
 		var err error

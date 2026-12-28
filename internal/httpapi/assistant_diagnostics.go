@@ -521,14 +521,42 @@ func englishDiagnosticTimeline(timeline []domain.AssistantDiagnosticEvent) []dom
 	return events
 }
 
+// Only the user-facing message travels with a non-admin reply. Keep the
+// stored failure intact for diagnostics and for future authorized viewers.
+func assistantFailureSummary(f *domain.AssistantFailure) *domain.AssistantFailure {
+	return &domain.AssistantFailure{Message: assistantFailureMessage(f.Message)}
+}
+
+func assistantFailureMessage(message string) string {
+	switch message {
+	case "AI 助手生成失败，具体原因见诊断信息":
+		message = "AI 助手生成失败，请稍后重试"
+	case "AI assistant generation failed. Check the diagnostics for details.", "The assistant could not complete this reply. See the diagnostic report for details.":
+		message = "The assistant could not complete this reply. Please try again."
+	}
+	return message
+}
+
+func (h *assistantHandlers) generationForViewer(c *gin.Context, g domain.AssistantGeneration) domain.AssistantGeneration {
+	if g.Failure != nil && !h.isPlatformAdmin(c.Request) {
+		g.Failure = assistantFailureSummary(g.Failure)
+		g.Error = g.Failure.Message
+	}
+	return g
+}
+
 func (h *assistantHandlers) generationDiagnostics(c *gin.Context) {
 	user, ok := h.requestUser(c.Request, true)
 	if !ok {
 		c.JSON(401, gin.H{"error": "请先登录"})
 		return
 	}
-	// Like attachments outside the transcript, error excerpts require project
-	// membership. Public project-conversation links expose only the safe summary.
+	// Check the current role before looking up either stored or live evidence.
+	// Admin status does not grant access to another user's private conversation.
+	if !h.isPlatformAdmin(c.Request) {
+		c.JSON(http.StatusForbidden, gin.H{"error": locale.Request(c.Request).Text("仅平台管理员可查看诊断信息", "Only platform administrators can view diagnostics.")})
+		return
+	}
 	ownerID, _, err := h.conversationScope(c, c.Param("id"), "", "", user.ID)
 	if err != nil {
 		c.JSON(403, gin.H{"error": err.Error()})

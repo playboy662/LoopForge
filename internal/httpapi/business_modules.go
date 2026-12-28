@@ -167,7 +167,7 @@ func applyBusinessModule(i *domain.Issue, m *domain.BusinessModule) error {
 			}
 		}
 	}
-	if i.WorkflowID == "" && !i.WithoutSOP() && i.PlaybookID == "" && i.SOPBindings == nil {
+	if domain.IsRequirementWorkItem(*i) && i.WorkflowID == "" && !i.WithoutSOP() && i.PlaybookID == "" && i.SOPBindings == nil {
 		i.WorkflowID = m.WorkflowID
 	}
 	return nil

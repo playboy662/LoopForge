@@ -88,6 +88,7 @@ type codexAppServer struct {
 	inputOnce    sync.Once
 	opts         assistantEngineInvocationOpts
 	resume       string
+	resumeParams map[string]any
 	nextID       int
 	pending      map[string]string
 	threadID     string
@@ -225,7 +226,11 @@ func (s *codexAppServer) response(message codexRPCMessage) []string {
 			params["sandbox"] = "danger-full-access"
 		}
 		if s.resume != "" {
+			// Keep the native thread and its context. We only consume the ID,
+			// not the potentially multi-megabyte history in the resume reply.
 			params["threadId"] = s.resume
+			params["excludeTurns"] = true
+			s.resumeParams = params
 			s.request("thread/resume", params)
 		} else {
 			s.request("thread/start", params)
@@ -234,7 +239,22 @@ func (s *codexAppServer) response(message codexRPCMessage) []string {
 		if failure != "" {
 			if method == "thread/resume" {
 				// runAssistantCLI recognises this text as a missing session.
-				return s.fail("No conversation found with session ID: " + s.resume)
+				reason := strings.ToLower(failure)
+				// A strict older server may reject the field before loading the
+				// thread. Retry only this explicit refusal, never a turn.
+				if s.resumeParams != nil && strings.Contains(reason, "excludeturns") &&
+					(strings.Contains(reason, "unknown field") || strings.Contains(reason, "unrecognized field")) {
+					params := s.resumeParams
+					s.resumeParams = nil
+					delete(params, "excludeTurns")
+					s.request("thread/resume", params)
+					return nil
+				}
+				if strings.HasPrefix(reason, "no rollout found") || strings.HasPrefix(reason, "thread not found") ||
+					(strings.HasPrefix(reason, "failed to resolve rollout path") && strings.Contains(reason, "file does not exist")) {
+					return s.fail("No conversation found with session ID: " + s.resume)
+				}
+				return s.fail("Codex 原生会话恢复失败，已保留原会话")
 			}
 			return s.fail(failure)
 		}
@@ -244,7 +264,12 @@ func (s *codexAppServer) response(message codexRPCMessage) []string {
 			} `json:"thread"`
 		}
 		_ = json.Unmarshal(message.Result, &result)
-		s.threadID = strings.TrimSpace(result.Thread.ID)
+		s.resumeParams = nil
+		threadID := strings.TrimSpace(result.Thread.ID)
+		if method == "thread/resume" && threadID != s.resume {
+			return s.fail("Codex 恢复的会话标识不匹配")
+		}
+		s.threadID = threadID
 		if !s.opts.ReviewOnly && codexConfigKeyRe.MatchString(s.threadID) {
 			if err := writeCodexThread(s.opts.Root, s.opts.SessionID, s.threadID); err != nil {
 				return s.fail("无法保存 Codex 原生会话引用")

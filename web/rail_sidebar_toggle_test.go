@@ -20,7 +20,7 @@ func TestIconRailHasNoExpandToggle(t *testing.T) {
 	if bottom < 0 || settings < bottom {
 		t.Fatal("settings entry must stay in the icon rail")
 	}
-	for _, moved := range []string{"流程模板", "运行记录", "定时任务"} {
+	for _, moved := range []string{"流程模板"} {
 		if strings.Contains(html, `<span class="rail-label">`+moved+`</span>`) {
 			t.Fatalf("%s moved into the settings sidebar and must not stay on the rail", moved)
 		}

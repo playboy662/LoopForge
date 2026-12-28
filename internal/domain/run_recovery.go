@@ -71,6 +71,15 @@ func (n *NodeRun) EffectiveRecoveryState() string {
 // RecoverySummary is the concise reason and next step for messages that
 // cannot render the full run detail or its technical diagnostics.
 func (n *NodeRun) RecoverySummary() (reason, next string) {
+	if n.AwaitingRetryDecision() {
+		if strings.Contains(n.Activity, "缺少调用标识") {
+			return "历史回执缺少调用标识，无法确认上次执行结果。", "请先核对工作区、回执与外部写入。重试可能重复执行。"
+		}
+		if strings.Contains(n.Activity, "轮次用尽") || strings.Contains(n.Activity, "轮次已用尽") || strings.Contains(n.Activity, "turn limit") || strings.Contains(strings.ToLower(n.Error), "max turns") {
+			return "对话轮次已用尽。", "请决定是否重试当前步骤。"
+		}
+		return "无法确认上次执行结果。", "请先核对工作区、回执与外部写入。重试可能重复执行。"
+	}
 	switch n.RecoveryKind() {
 	case RunRecoveryMissingResult:
 		return "执行器退出前没有提交可验证的节点结果。", "先核对产物和 Worker 日志，再重试当前节点。"

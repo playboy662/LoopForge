@@ -128,7 +128,17 @@ func TestWorkspaceControlFailureDoesNotRetryOrRejectUpstream(t *testing.T) {
 	if shouldRetryFailedAttempt(node, 1, failure) {
 		t.Fatal("configuration error is retryable")
 	}
-	if !shouldRetryFailedAttempt(node, 1, fmt.Errorf("temporary executor failure")) {
-		t.Fatal("ordinary retry behavior changed")
+	if shouldRetryFailedAttempt(node, 1, fmt.Errorf("temporary executor failure")) {
+		t.Fatal("unconfirmed outcome was retried")
+	}
+}
+
+func TestRetrySafetyProviderFaultIsNotRework(t *testing.T) {
+	node := domain.WorkflowNode{Type: "command", OnFailure: "reject", RejectTo: "build", MaxAttempts: 3}
+	for _, msg := range []string{"insufficient credits", "HTTP 403", "unexpected EOF", "connection reset", "outcome unknown"} {
+		err := errors.New(msg)
+		if allowRejectOnFailure(node, err, true) || shouldRetryFailedAttempt(node, 1, err) {
+			t.Fatal(msg)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"agentflow/internal/notification"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 )
 
@@ -47,6 +48,9 @@ func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, 
 		}
 	}
 	for attempt := 0; attempt <= nativeTerminalMaxRetries; attempt++ {
+		if modelCtx.Err() != nil {
+			return domain.AINotificationContent{}, modelCtx.Err()
+		}
 		input := prompt
 		if attempt > 0 {
 			input = locale.FromContext(ctx).Text("上一轮没有有效提交报告。请修正参数并调用 submit_notification_report；普通文本不会被接收。\n", "The previous report was not accepted. Correct the parameters and call submit_notification_report.\n") + prompt
@@ -62,8 +66,9 @@ func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, 
 		if ctx.Err() != nil {
 			return domain.AINotificationContent{}, ctx.Err()
 		}
-		if cliErr != nil && !nativeShouldRetryTerminal(ctx, cliErr) {
-			return domain.AINotificationContent{}, notification.ErrReportCLI
+		if cliErr != nil {
+			failure := classifyAssistantFailureText(domain.AssistantFailure{}, cliErr, cliErr.Error())
+			return domain.AINotificationContent{}, fmt.Errorf("%w (%s, attempt %d)", notification.ErrReportCLI, failure.Code, attempt+1)
 		}
 	}
 	return domain.AINotificationContent{}, notification.ErrReportFormat

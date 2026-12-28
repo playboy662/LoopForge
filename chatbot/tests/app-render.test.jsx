@@ -73,6 +73,51 @@ vi.mock("mermaid", () => ({
 import App from "../src/App.jsx";
 
 describe("App", () => {
+  test("only platform administrators see diagnostics on saved, live and stopped replies", () => {
+    const original = { ...chat };
+    const createdAt = "2026-11-13T08:29:00.000Z";
+    const saved = { role: "assistant", content: "正常回复", generationId: "saved", createdAt };
+    const failure = { message: "请稍后重试", code: "PRIVATE_CODE" };
+    try {
+      Object.assign(chat, {
+        activeId: "diag", projectId: "p1",
+        session: { id: "diag", projectId: "p1", messages: [saved] },
+      });
+      const { container, rerender } = render(<App />);
+      const hidden = () => {
+        expect(container.querySelector(".generation-diagnostics, .diagnostic-details, .diagnostic-actions")).toBeNull();
+        expect(container).not.toHaveTextContent("PRIVATE_CODE");
+      };
+      hidden();
+      expect(container).toHaveTextContent(saved.content);
+      expect(container.querySelector(".message-actions time")).toHaveAttribute("datetime", createdAt);
+      chat.user = { ...original.user, isPlatformAdmin: true };
+      rerender(<App />);
+      expect(container.querySelector(".message-actions")).toHaveTextContent("诊断信息");
+      chat.user = null;
+      rerender(<App />);
+      hidden();
+      for (const status of ["running", "cancelled", "failed"]) {
+        chat.busy = status === "running";
+        chat.generation = { id: "current", sessionId: "diag", status, failure: status === "failed" ? failure : null };
+        chat.user = { ...original.user, isPlatformAdmin: false };
+        rerender(<App />);
+        hidden();
+        if (status === "failed") expect(container).toHaveTextContent(failure.message);
+        chat.user = { ...original.user, isPlatformAdmin: true };
+        rerender(<App />);
+        expect(container.querySelectorAll(".generation-diagnostics")).toHaveLength(2);
+      }
+      chat.user = original.user;
+      chat.generation = null;
+      chat.session = { ...chat.session, messages: [{ ...saved, failure }] };
+      rerender(<App />);
+      hidden();
+      expect(container).toHaveTextContent(failure.message);
+    } finally {
+      Object.assign(chat, original);
+    }
+  });
   test("continues the conversation with its linked requirement unavailable", async () => {
     const original = { activeId: chat.activeId, session: chat.session, projectId: chat.projectId, issueId: chat.issueId, busy: chat.busy };
     const user = userEvent.setup();
@@ -980,7 +1025,7 @@ describe("App", () => {
     expect(screen.getByRole("dialog", { name: "搜索会话" })).toBeInTheDocument();
   });
 
-  test("ordinary project conversations explain who can read sent files and link access", () => {
+  test("ordinary project conversations require project access to read sent files", () => {
     const previous = { ...chat };
     const session = { id: "visibility", title: "交付跟进", projectId: "p1", messages: [] };
     Object.assign(chat, { session, activeId: session.id, projectId: "p1", local: false });
@@ -988,8 +1033,9 @@ describe("App", () => {
       const view = render(<App />);
       const badge = screen.getByText("项目可见");
       expect(badge).toHaveAttribute("title", expect.stringContaining("附件"));
-      expect(badge).toHaveAttribute("title", expect.stringContaining("持链接可只读查看"));
-      expect(badge.querySelector(".sr-only")).toHaveTextContent("持链接可只读查看");
+      expect(badge).toHaveAttribute("title", expect.stringContaining("有项目访问权"));
+      expect(badge.getAttribute("title")).not.toContain("持链接");
+      expect(badge.querySelector(".sr-only")).toHaveTextContent("有项目访问权");
       chat.session = { ...session, knowledgeRestricted: true };
       view.rerender(<App />);
       expect(screen.getByText("项目可见").getAttribute("title")).not.toContain("持链接");

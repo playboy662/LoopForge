@@ -242,7 +242,7 @@ function collapseSingleSOPLane(bindings, by, runs, out){
 function missingIssueWorkflows(issue){
   if(issueWithoutSOP(issue))return [];
   const ids=new Set([issue?.workflowId,...(issue?.sopBindings||[]).map(b=>b.workflowId)]);
-  return [...ids].filter(id=>id&&!(state.data.workflows||[]).some(w=>w.id===id));
+  return [...ids].filter(id=>id&&!(state.data.workflows||[]).some(w=>w.id===id)&&!retainedTemplate(id));
 }
 function issueSOPLabel(issue){
   // 对话需求没有 LOOP；工作区记录清理后也不回落到建单时记下的默认 LOOP。

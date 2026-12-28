@@ -53,3 +53,24 @@ func (r *AssistantRepo) MarkAssistantSessionRead(readerID, ownerID int64, sessio
 	}).Create(&row).Error
 	return err == nil, err
 }
+
+// Dismissal is personal even when the transcript is shared. Keeping one row
+// per instance makes concurrent acknowledgements from two devices idempotent.
+type assistantRunAlertRow struct {
+	UserID      int64     `gorm:"column:user_id;primaryKey;autoIncrement:false;not null;default:0;comment:关闭提醒的账号 ID"`
+	SessionID   string    `gorm:"column:session_id;primaryKey;size:64;not null;default:'';index:idx_assistant_run_alerts_session;comment:会话 ID"`
+	AlertKey    string    `gorm:"column:alert_key;primaryKey;size:320;not null;default:'';comment:运行、节点、尝试、返工和状态组成的提醒实例"`
+	DismissedAt time.Time `gorm:"column:dismissed_at;type:datetime;not null;default:CURRENT_TIMESTAMP;comment:关闭时间"`
+}
+
+func (assistantRunAlertRow) TableName() string { return "assistant_run_alerts" }
+
+func (r *AssistantRepo) DismissRunAlert(userID int64, sessionID, key string) error {
+	return r.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&assistantRunAlertRow{UserID: userID, SessionID: sessionID, AlertKey: key, DismissedAt: time.Now().UTC()}).Error
+}
+
+func (r *AssistantRepo) DismissedRunAlerts(userID int64, sessionID string) ([]string, error) {
+	keys := []string{}
+	err := r.DB.Model(&assistantRunAlertRow{}).Where("user_id = ? AND session_id = ?", userID, sessionID).Pluck("alert_key", &keys).Error
+	return keys, err
+}

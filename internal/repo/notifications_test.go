@@ -113,6 +113,10 @@ func TestApprovalReminderDeduplicatesAnOriginThatMatchesTheWorkflowBinding(t *te
 	}
 	defer s.Close()
 	bot, run := notificationFixture(t, s, "shared-recipient")
+	bot.ApprovalNotices = true
+	if err := s.SaveNotificationBot(bot, ""); err != nil {
+		t.Fatal(err)
+	}
 	run.Status = "waiting"
 	run.Nodes["agent"].Status = "waiting_approval"
 	run.Events[0].Type = "gate.waiting"

@@ -88,6 +88,14 @@ func command(ctx context.Context, workspace string, sshEnv map[string]string, ar
 	credential, endpoint, remote := httpCredentialForCommand(ctx, args)
 	authArgs := scopedHTTPAuthArgs(credential)
 	commandArgs := append([]string{"-c", "core.fsmonitor="}, authArgs...)
+	// A dedicated runner may reach a single local TLS mirror via a loopback
+	// relay. Restrict both resolution and CA to the configured repository.
+	if remote != nil && remote.Scheme == "https" && remote.Port() != "" && remote.User == nil && credential.Token != "" && remote.String() == os.Getenv("LOOPFORGE_DELIVERY_REMOTE") {
+		if ca := os.Getenv("LOOPFORGE_DELIVERY_CA"); filepath.IsAbs(ca) && !strings.ContainsAny(ca, "\r\n") {
+			prefix := "http." + remote.String() + "."
+			commandArgs = append(commandArgs, "-c", prefix+"curloptResolve="+remote.Host+":127.0.0.1", "-c", prefix+"sslCAInfo="+ca, "-c", prefix+"sslVerify=true", "-c", "http.followRedirects=false", "-c", prefix+"proxy=")
+		}
+	}
 	cmd := exec.CommandContext(ctx, "git", append(commandArgs, args...)...)
 	cmd.Dir = dir
 	cmd.Env = WithEnvValue(Env(""), "PWD", dir)
@@ -152,9 +160,21 @@ func FetchBranch(ctx context.Context, workspace, branch string, options ...strin
 	if branch == "" {
 		return nil
 	}
-	args := append([]string{"fetch"}, options...)
+	if _, err := C(ctx, workspace, "check-ref-format", "refs/heads/"+branch); err != nil {
+		return fmt.Errorf("invalid branch %q: %w", branch, err)
+	}
+	shallow, err := IsShallowRepository(ctx, workspace)
+	if err != nil {
+		return err
+	}
+	args := append([]string{"fetch", "--no-tags", "--no-recurse-submodules"}, options...)
+	// Never turn a user's full checkout into a shallow repository: doing so
+	// would hide already-present local parents from merge and push checks.
+	if shallow {
+		args = append(args, "--depth=1")
+	}
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
-	_, err := C(ctx, workspace, append(args, "origin", refspec)...)
+	_, err = C(ctx, workspace, append(args, "origin", refspec)...)
 	return err
 }
 
@@ -166,24 +186,35 @@ func IsShallowRepository(ctx context.Context, workspace string) (bool, error) {
 	return shallow == "true", nil
 }
 
-// FetchBranchHistory restores ancestry before operations that depend on it.
-// On a full checkout it runs the same fetch as FetchBranch.
-func FetchBranchHistory(ctx context.Context, workspace, branch string, options ...string) error {
+// RequireMergeBase refuses to guess ancestry across a shallow boundary.
+func RequireMergeBase(ctx context.Context, workspace, left, right string) error {
 	shallow, err := IsShallowRepository(ctx, workspace)
-	if err != nil {
+	if err != nil || !shallow {
 		return err
 	}
-	if shallow {
-		options = append([]string{"--unshallow"}, options...)
+	if _, err := C(ctx, workspace, "merge-base", left, right); err != nil {
+		return fmt.Errorf("深度 1 的提交历史不足，无法确认 %s 与 %s 的共同祖先，已停止合并，请在有完整历史的工作区核对", left, right)
 	}
-	return FetchBranch(ctx, workspace, branch, options...)
+	return nil
 }
 
-// TrackRemoteBranches lets push -u create the remote-tracking ref for a work
-// branch even when the clone fetched only the base branch.
-func TrackRemoteBranches(ctx context.Context, workspace string) error {
-	if _, err := C(ctx, workspace, "remote", "set-branches", "origin", "*"); err != nil {
-		return fmt.Errorf("track remote heads: %w", err)
+// TrackRemoteBranch adds only the requested push target to a narrow clone.
+func TrackRemoteBranch(ctx context.Context, workspace, branch string) error {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return nil
+	}
+	if _, err := C(ctx, workspace, "check-ref-format", "refs/heads/"+branch); err != nil {
+		return err
+	}
+	refs, _ := C(ctx, workspace, "config", "--get-all", "remote.origin.fetch")
+	for _, ref := range strings.Split(refs, "\n") {
+		if ref == "+refs/heads/*:refs/remotes/origin/*" || ref == "+refs/heads/"+branch+":refs/remotes/origin/"+branch {
+			return nil
+		}
+	}
+	if _, err := C(ctx, workspace, "remote", "set-branches", "--add", "origin", branch); err != nil {
+		return fmt.Errorf("track remote branch: %w", err)
 	}
 	return nil
 }

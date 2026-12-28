@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -803,7 +805,7 @@ func TestDrainParksRunningRunForResume(t *testing.T) {
 	s, _ := repo.OpenTest()
 	defer s.Close()
 	wf := domain.WorkflowDefinition{ID: "drain-park", Name: "drain park", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
-		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 3,
+		ID: "wait", Name: "wait", Type: "command", Command: "echo hit >> drain.marker; if [ $(wc -l < drain.marker) -eq 1 ]; then sleep 30; fi", MaxAttempts: 3,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
@@ -815,10 +817,10 @@ func TestDrainParksRunningRunForResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	marker := filepath.Join(a.sandboxes.RunWorkspace(run.ID), "drain.marker")
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		got, _ := s.RunState(run.ID)
-		if nr := got.Nodes["wait"]; nr != nil && nr.Status == "running" && nr.Attempt == 1 {
+		if data, _ := os.ReadFile(marker); string(data) == "hit\n" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -855,16 +857,41 @@ func TestDrainParksRunningRunForResume(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
-	deadline = time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		got, _ = s.RunState(run.ID)
-		if got.Nodes["wait"].Status == "running" {
-			if got.Nodes["wait"].Attempt != 1 {
-				t.Fatalf("resume bumped attempt to %d", got.Nodes["wait"].Attempt)
-			}
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	got = waitRun(t, s, run.ID, 5*time.Second, func(r domain.Run) bool { return r.Status == "failed" && !b.isRunSchedulerActive(r.ID) })
+	if n := got.Nodes["wait"]; n.Status != "failed" || n.Attempt != 1 || n.Error == "" {
+		t.Fatalf("unexpected outcome %+v", n)
 	}
-	t.Fatalf("worker-b did not resume node: %+v", got.Nodes["wait"])
+	if data, _ := os.ReadFile(marker); string(data) != "hit\n" {
+		t.Fatalf("lost or repeated local write %q", data)
+	}
+	if err := b.Retry(run.ID, "wait", "checked local effects", ""); err != nil {
+		t.Fatal(err)
+	}
+	got = waitRun(t, s, run.ID, 5*time.Second, func(r domain.Run) bool { return r.Status == "succeeded" })
+	if got.Nodes["wait"].Attempt != 2 {
+		t.Fatal("new attempt missing")
+	}
+}
+
+func TestRetrySafetyLocalDispatchBoundary(t *testing.T) {
+	for _, state := range []string{"pending", "started", ""} {
+		t.Run("dispatch-"+state, func(t *testing.T) {
+			e, s := newRecoveryEngine(t)
+			e.ConfigureExecution("replacement", "shared-host", time.Minute, true)
+			now := time.Now().UTC().Add(-time.Minute)
+			wf := domain.WorkflowDefinition{ID: "resume-local", Name: "resume", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "work", Type: "command", Command: "echo completed", MaxAttempts: 3}}}
+			run := domain.Run{ID: "interrupted-local", WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: "running", CreatedAt: now, UpdatedAt: now, Nodes: map[string]*domain.NodeRun{"work": {NodeID: "work", Status: "running", StartedAt: now, Attempt: 1, LocalDispatch: state}}}
+			if err := s.PutRun(run); err != nil {
+				t.Fatal(err)
+			}
+			if ids := e.ResumeInterruptedRuns(); len(ids) != 1 {
+				t.Fatal(ids)
+			}
+			got := waitRun(t, s, run.ID, 5*time.Second, func(r domain.Run) bool { return r.Status == "failed" || r.Status == "succeeded" })
+			n := got.Nodes["work"]
+			if n.Attempt != 1 || state == "pending" && n.Status != "succeeded" || state != "pending" && (n.Status != "failed" || n.Output != "") {
+				t.Fatalf("dispatch %q: %+v", state, n)
+			}
+		})
+	}
 }

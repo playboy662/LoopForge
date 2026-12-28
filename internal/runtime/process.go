@@ -17,6 +17,9 @@ const processWaitDelay = time.Second
 
 var errProcessNotStarted = errors.New("process was not started")
 
+// ProcessNotStarted reports an explicit launch failure, never a process exit.
+func ProcessNotStarted(err error) bool { return errors.Is(err, errProcessNotStarted) }
+
 func waitForProcessTerminalDrain(ctx context.Context, terminal, finished <-chan struct{}) bool {
 	select {
 	case <-terminal:

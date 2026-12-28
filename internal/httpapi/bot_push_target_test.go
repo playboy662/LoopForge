@@ -245,3 +245,48 @@ func TestFeishuCardClickApprovesWaitingNode(t *testing.T) {
 		t.Fatal("card offered after the node moved on")
 	}
 }
+
+func TestRetryDecisionNotification(t *testing.T) {
+	s, h, bot := botFixture(t)
+	bot.ID, bot.BotID, bot.Channel, bot.TenantKey, bot.TenantState = "b-feishu-card", "cli_card", domain.BotChannelFeishu, "tk", domain.BotTenantLocked
+	if err := s.SaveNotificationBot(bot, "secret"); err != nil {
+		t.Fatal(err)
+	}
+	bot, _ = s.NotificationBot(bot.ID)
+	bindBotTestUser(t, s, bot, "ou-member", 43)
+	run := domain.Run{ID: "feishu-card-run", Status: "waiting", WorkflowID: "wf", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}, WorkflowSnapshot: domain.WorkflowDefinition{ID: "wf", ProjectID: "p", Nodes: []domain.WorkflowNode{{ID: "gate", Type: "human", Name: "人工确认"}}}, Nodes: map[string]*domain.NodeRun{"gate": {NodeID: "gate", Status: "waiting_approval", Attempt: 1, RecoveryState: domain.RunRecoveryRetryDecision}}}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	delivery := domain.NotificationDelivery{ID: "d-feishu", BotID: bot.ID, ProjectID: "p", RunID: run.ID, NodeID: "gate", SourceName: "人工确认", EventType: "waiting", Attempt: 1, TargetID: "ou-member", TargetType: "single", Status: "sent", CreatedAt: time.Now().UTC()}
+	if err := s.CreateNotificationDelivery(delivery); err != nil {
+		t.Fatal(err)
+	}
+	card := h.notifications.service.Interactions.PushCardFor(delivery, "需求：登录优化\nLOOP：交付", "https://platform.example/#/runs/"+run.ID)
+
+	if card == nil || len(card.Actions) != 2 || card.Actions[1].Key != "decline" || !strings.Contains(card.Required, "重复") {
+		t.Fatalf("card=%+v", card)
+	}
+	item := domain.BotInteraction{DeliveryID: delivery.ID, Action: "decline", SenderID: "ou-member"}
+	conv := domain.BotConversation{ChatID: "ou-member", ChatType: "single"}
+	run.Nodes["gate"].Attempt = 2
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if reply, _ := h.handleBotCardAction(context.Background(), bot, item, conv); !strings.Contains(reply, "过期") {
+		t.Fatal(reply)
+	}
+	delivery.ID = "d-current"
+	delivery.Attempt = 2
+	if err := s.CreateNotificationDelivery(delivery); err != nil {
+		t.Fatal(err)
+	}
+	item.DeliveryID = delivery.ID
+	if reply, err := h.handleBotCardAction(context.Background(), bot, item, conv); err != nil || !strings.Contains(reply, "操作已完成") {
+		t.Fatal(reply, err)
+	}
+	current, _ := s.RunState(run.ID)
+	if current.Nodes["gate"].Status != "failed" || current.Nodes["gate"].Attempt != 2 {
+		t.Fatal(current.Status)
+	}
+}

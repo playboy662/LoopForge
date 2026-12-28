@@ -166,6 +166,83 @@ var guardedRunWrites = map[string]bool{
 	"/api/runs/:id/preview/sites/:site/backend": true,
 }
 
+// A LOOP belongs to its frozen execution identity. Child LOOPs inherit that
+// identity at launch. Never infer it from the issue author or current assignee.
+func runRecordReadable(run domain.Run, project domain.Project, projectID string, userID int64, admin bool) bool {
+	own := userID > 0 && run.ExecutionContext.ResponsibleUserID == userID
+	if run.IsPersonalWorkspace() {
+		return own
+	}
+	if !authRequired() {
+		return true
+	}
+	if userID <= 0 {
+		return false
+	}
+	if projectID == "" {
+		return own
+	}
+	if admin {
+		return true
+	}
+	// Project conversation workspaces remain collaborative. They are not LOOP history.
+	return project.ID == projectID && project.ArchivedAt == nil && (project.OwnerID == userID || ((own || run.IsWorkspace()) && project.HasMember(userID)))
+}
+
+func (d deps) canReadRun(r *http.Request, run domain.Run) bool {
+	user, _ := d.requestUser(r, true)
+	var uid int64
+	if user != nil {
+		uid = user.ID
+	}
+	projectID := domain.RunProjectID(run, "")
+	if projectID == "" && run.ExecutionContext.IssueID != "" && !run.IsPersonalWorkspace() {
+		issue, found := d.repo.Issue(run.ExecutionContext.IssueID)
+		if !found && authRequired() {
+			return false
+		}
+		projectID = domain.RunProjectID(run, issue.ProjectID)
+	}
+	project, _ := d.repo.Project(projectID)
+	return runRecordReadable(run, project, projectID, uid, d.isPlatformAdmin(r))
+}
+
+// Batch project and issue lookups once for lists, including legacy issue-only runs.
+func (d deps) readableRuns(r *http.Request, runs []domain.Run) []domain.Run {
+	user, _ := d.requestUser(r, true)
+	var uid int64
+	if user != nil {
+		uid = user.ID
+	}
+	admin := d.isPlatformAdmin(r)
+	projects := map[string]domain.Project{}
+	for _, p := range d.repo.Projects() {
+		projects[p.ID] = p
+	}
+	var issues map[string]string
+	out := runs[:0]
+	for _, run := range runs {
+		ctx := run.ExecutionContext
+		pid := domain.RunProjectID(run, "")
+		if pid == "" && ctx.IssueID != "" && !run.IsPersonalWorkspace() {
+			if issues == nil {
+				issues = map[string]string{}
+				for _, issue := range d.repo.Issues() {
+					issues[issue.ID] = issue.ProjectID
+				}
+			}
+			if _, found := issues[ctx.IssueID]; !found && authRequired() {
+				continue
+			}
+			pid = domain.RunProjectID(run, issues[ctx.IssueID])
+		}
+		if runRecordReadable(run, projects[pid], pid, uid, admin) {
+			out = append(out, run)
+		}
+	}
+	return out
+}
+
 // runWriteGuard limits personal workspace routes to their owner and applies
 // project write access to run controls, workspace edits and terminals.
 func (d deps) runWriteGuard() gin.HandlerFunc {
@@ -192,17 +269,14 @@ func (d deps) runWriteGuard() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		issueProject := ""
-		if issue, found := d.repo.Issue(run.ExecutionContext.IssueID); found {
-			issueProject = issue.ProjectID
-		}
-		projectID := domain.RunProjectID(run, issueProject)
-		if projectID == "" && authRequired() && (path == "/api/runs/:id/preview" || strings.HasPrefix(path, "/api/runs/:id/preview/")) {
-			if stored, ok := d.repo.PreviewByRun(id); ok {
-				projectID = strings.TrimSpace(stored.ProjectID)
+		// Legacy previews may have saved their project only in the preview
+		// or frozen workflow. Do not drop that scope for writes or downloads.
+		if strings.HasPrefix(path, "/api/runs/:id/preview") && run.ExecutionContext.ProjectID == "" && run.ExecutionContext.IssueID == "" && run.ExecutionContext.ResponsibleUserID == 0 && !run.IsPersonalWorkspace() {
+			if stored, found := d.repo.PreviewByRun(id); found {
+				run.ExecutionContext.ProjectID = stored.ProjectID
 			}
-			if projectID == "" {
-				projectID, err = d.repo.RunWorkflowProjectID(id)
+			if run.ExecutionContext.ProjectID == "" {
+				run.ExecutionContext.ProjectID, err = d.repo.RunWorkflowProjectID(id)
 				if err != nil {
 					respond(c, err)
 					c.Abort()
@@ -210,21 +284,43 @@ func (d deps) runWriteGuard() gin.HandlerFunc {
 				}
 			}
 		}
-		if c.Request.Method == http.MethodGet || !guardedRunWrites[path] {
-			if !run.IsPersonalWorkspace() {
-				if projectID != "" {
-					if !d.requireProjectReader(c, projectID) {
-						c.Abort()
-						return
-					}
-				} else if path != "/api/runs/:id/preview" && path != "/api/runs/:id/preview/download" && authRequired() && !d.isPlatformAdmin(c.Request) {
-					if user, ok := d.requestUser(c.Request, true); ok && run.ExecutionContext.ResponsibleUserID != user.ID {
-						c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "只有项目成员、项目 Owner 或平台管理员可以查看该项目的内容"})
-						return
-					}
-				}
+		if path == "/api/runs/:id/conversation" && run.ExecutionContext.ProjectID != "" {
+			// The conversation endpoint serves a shared transcript, not a run payload.
+			if !d.requireProjectReader(c, run.ExecutionContext.ProjectID) {
+				c.Abort()
+				return
 			}
 			c.Next()
+			return
+		}
+		if c.Request.Method == http.MethodGet || !guardedRunWrites[path] {
+			if !d.canReadRun(c.Request, run) {
+				if path == "/api/runs/:id/artifacts/:name" && c.Request.Method == http.MethodGet && d.allowReviewFile(c, id) {
+					c.Next()
+					return
+				}
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "无权查看此运行记录"})
+				return
+			}
+			c.Next()
+			return
+		}
+		issueProject := ""
+		if issue, found := d.repo.Issue(run.ExecutionContext.IssueID); found {
+			issueProject = issue.ProjectID
+		}
+		projectID := domain.RunProjectID(run, issueProject)
+		// Decisions check the specific node after decoding the request.
+		switch path {
+		case "/api/runs/:id/approve", "/api/runs/:id/reject", "/api/runs/:id/retry", "/api/runs/:id/decline-retry":
+		default:
+			if !d.canReadRun(c.Request, run) {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "无权操作此运行记录"})
+				return
+			}
+		}
+		if projectID == "" && authRequired() && !d.canReadRun(c.Request, run) {
+			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
 		if !d.requireProjectWriter(c, projectID) {
@@ -283,15 +379,23 @@ func (d deps) requireNodeApprover(c *gin.Context, run domain.Run, nodeID string)
 	return false
 }
 
-// requireRunNodeApprover loads the run for requireNodeApprover. A missing run
-// is left to the engine, which reports it with its usual error.
+// requireRunNodeApprover loads the run for requireNodeApprover. Fail closed if the assignment cannot be loaded.
 func (d deps) requireRunNodeApprover(c *gin.Context, runID, nodeID string) bool {
 	if !authRequired() {
 		return true
 	}
 	run, err := d.repo.RunWithNodes(runID)
-	if err != nil || run.ID == "" {
-		return true
+	if err != nil {
+		respond(c, err)
+		return false
+	}
+	if run.ID == "" {
+		c.AbortWithStatus(http.StatusNotFound)
+		return false
+	}
+	if !d.canReadRun(c.Request, run) && run.WorkflowSnapshot.ApprovalNodeApprovers(nodeID) == nil {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "无权操作此运行记录"})
+		return false
 	}
 	return d.requireNodeApprover(c, run, nodeID)
 }

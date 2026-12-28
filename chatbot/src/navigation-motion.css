@@ -110,7 +110,7 @@
   top: 14px;
   z-index: 11;
   width: min(var(--sidebar-width), 100vw);
-  height: calc(var(--navigation-header-height) - 14px);
+  height: calc(var(--navigation-header-height) - 14px - var(--sidebar-header-trim, 0px));
   margin-top: 0;
   padding: 0 16px 0 18px;
   border: 0;
@@ -190,4 +190,17 @@
     --drawer-track-duration: 0s;
     transition-duration: 0s;
   }
+}
+
+.conversation-resize {
+  position: absolute;
+  inset: 16px auto 16px calc(var(--sidebar-width) - 2px);
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.conversation-resize:is(:hover, :focus-visible, :active) {
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--muted) 45%, transparent);
 }

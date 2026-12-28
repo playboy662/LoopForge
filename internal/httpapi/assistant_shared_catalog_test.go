@@ -66,6 +66,27 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 	h.api = New(st, h.engine, tracker.NewService(), "", "")
 	ctx := context.Background()
 
+	// Sharing permits use in a target run. Browsing source definitions still requires membership.
+	for _, tool := range []string{"workflows_list", "sandboxes_list"} {
+		result, err := h.callAssistantPlatform(ctx, owner, target, assistantMCPCall{Tool: tool})
+		if err != nil || strings.Contains(result, "catalog-shared-") || strings.Contains(result, "shared recipe") {
+			t.Fatalf("foreign catalog %s: %s %v", tool, result, err)
+		}
+	}
+	if result, err := h.callAssistantPlatform(ctx, owner, target, assistantMCPCall{Tool: "workflows_get", Path: map[string]any{"id": "catalog-shared-loop"}}); err == nil || strings.Contains(result, "catalog-shared-box") {
+		t.Fatalf("foreign workflow: %s %v", result, err)
+	}
+	setSourceMembers := func(t *testing.T, members []domain.ProjectMember) {
+		t.Helper()
+		project, ok := st.Project(source)
+		if !ok {
+			t.Fatal("missing source project")
+		}
+		project.Members = members
+		if err := st.PutProject(project); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, tc := range []struct {
 		tool, prefix string
 		wantIDs      []string
@@ -75,6 +96,10 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 		{"sandboxes_list", "box", []string{"catalog-shared-box"}},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
+			if tc.tool != "skills_list" {
+				setSourceMembers(t, []domain.ProjectMember{{UserID: owner.ID, Role: domain.ProjectRoleViewer}})
+				defer setSourceMembers(t, []domain.ProjectMember{})
+			}
 			sharedID := "catalog-shared-" + tc.prefix
 			query := map[string]any{"ids": strings.Join(append(slices.Clone(tc.wantIDs), "catalog-private-"+tc.prefix), ",")}
 			result, err := h.callAssistantPlatform(ctx, owner, target, assistantMCPCall{Tool: tc.tool, Query: query})
@@ -110,6 +135,8 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 	}
 
 	t.Run("workflows_get", func(t *testing.T) {
+		setSourceMembers(t, []domain.ProjectMember{{UserID: owner.ID, Role: domain.ProjectRoleViewer}})
+		defer setSourceMembers(t, []domain.ProjectMember{})
 		read := func(id string, user domain.User) (string, error) {
 			return h.callAssistantPlatform(ctx, user, target, assistantMCPCall{
 				Tool: "workflows_get", Path: map[string]any{"id": id},

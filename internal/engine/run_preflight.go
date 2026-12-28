@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"agentflow/internal/apperr"
@@ -112,6 +113,9 @@ func ValidateWorkflowEnabled(st *repo.Store, wf domain.WorkflowDefinition, lang 
 // ValidateWorkflowEnabledForProject resolves shared and template dependencies
 // in the consuming project, just as the runtime resolver does.
 func ValidateWorkflowEnabledForProject(st *repo.Store, wf domain.WorkflowDefinition, projectID string, lang locale.Language) error {
+	if repo.IsProjectTestingStage(wf) && (wf.ProjectID != projectID || wf.Generic || wf.Shared) {
+		return apperr.New(apperr.Forbidden, "测试阶段必须使用本项目私有定义")
+	}
 	if wf.ID == domain.BaselineAlignWorkflowID {
 		return nil
 	}
@@ -146,6 +150,9 @@ func validateWorkflowReferencesEnabled(st *repo.Store, wf domain.WorkflowDefinit
 			}
 			role, ok := workflowAgent(st, wf, agentID)
 			if !ok {
+				if wf.Generic && repo.IsDeliveryStage(wf.ID) || repo.IsProjectTestingStage(wf) {
+					return apperr.New(apperr.Conflict, fmt.Sprintf("步骤「%s」缺少阶段内置角色，请检查模板安装", stepName))
+				}
 				continue
 			}
 			if role.Disabled {
@@ -154,6 +161,9 @@ func validateWorkflowReferencesEnabled(st *repo.Store, wf domain.WorkflowDefinit
 					stepName,
 					cmp.Or(strings.TrimSpace(role.Name), role.ID),
 				))
+			}
+			if _, err := deliveryStandards(st, wf, &role); err != nil {
+				return apperr.New(apperr.Conflict, fmt.Sprintf("步骤「%s」：%v", stepName, err))
 			}
 			if err := st.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, projectID); err != nil {
 				return apperr.New(apperr.Conflict, fmt.Sprintf("步骤「%s」引用的%s", stepName, err))
@@ -200,6 +210,13 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	}
 	if wf.Status == "archived" {
 		return out, errors.New(lang.Text("该 LOOP 已归档，请先恢复或选择其他流程", "This LOOP is archived. Restore it or select another LOOP."))
+	}
+	repositories = slices.Clone(repositories)
+	if _, err := e.deliveryInputs(&wf, repositories, ec); err != nil {
+		return out, err
+	}
+	if err := e.resolveDelivery(&wf, repositories, ec); err != nil {
+		return out, err
 	}
 	if err := ValidateWorkflowEnabledForProject(e.repo, wf, ec.ProjectID, lang); err != nil {
 		return out, err
@@ -342,9 +359,15 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	}
 	for _, executor := range out.Executors {
 		if !executor.Configured {
+			if repo.IsFullDelivery(wf) || repo.IsDeliveryStage(wf.ID) || repo.IsProjectTestingStage(wf) {
+				return out, errSOPExecutorUnconfigured
+			}
 			name := cmp.Or(executor.Name, executor.Kind, lang.Text("责任人的默认执行器", "the responsible user's default executor"))
 			out.Warnings = append(out.Warnings, fmt.Sprintf(lang.Text("执行器「%s」在当前环境不可用。运行到对应步骤时会失败，可配置后重试。", "Executor %q is unavailable in this environment. Configure it before running the affected step."), name))
 		}
+	}
+	if err := e.preflightGitDelivery(ctx, wf, ec, repositories); err != nil {
+		return out, err
 	}
 	gitTokenStatus := "pending"
 	checkedHTTPS, missingHTTPS := 0, false
@@ -355,6 +378,11 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	for _, repository := range repositories {
 		name := cmp.Or(repository.Name, repository.RepositoryID, lang.Text("代码仓库", "Repository"))
 		remote := repositoryCheckoutRemote(repository)
+		if (repo.IsFullDelivery(wf) || wf.ID == repo.DeliveryAcceptanceID) && !repository.ReadOnly && !repository.AlignOnly && managedDelivery(wf) && (deliveryRemoteProject(repository) == "" || e.FindBranchMRsInto == nil) {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("仓库「%s」没有可核验的合并请求服务，交付将被阻止。", name))
+		} else if !managedDelivery(wf) && repo.IsFullDelivery(wf) && !repository.ReadOnly && !repository.AlignOnly && (repository.GongfengProjectID == "" || e.FindBranchMRsInto == nil) {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("仓库「%s」无法自动核验合并请求，验收后需要人工确认；无法验证目标分支包含受测提交时将阻塞交付。", name))
+		}
 		if remote == "" {
 			continue
 		}
@@ -441,4 +469,72 @@ func unconditionalSOPSteps(wf domain.WorkflowDefinition) map[string]bool {
 		reaches(node.ID)
 	}
 	return cache
+}
+
+// Resolve the same private QA definition for preflight and admission. Never
+// create project assets from a read, or mark a generic run as project-owned.
+func (e *Engine) resolveDelivery(wf *domain.WorkflowDefinition, repos []domain.RepositoryContext, ec domain.TelemetryContext) error {
+	if !repo.IsFullDelivery(*wf) {
+		return nil
+	}
+	pid := cmp.Or(ec.ProjectID, wf.ProjectID)
+	project, ok := e.repo.Project(pid)
+	if !ok || wf.ProjectID != "" && wf.ProjectID != pid {
+		return errors.New("完整交付需要当前项目的流程")
+	}
+	issue, ok := e.repo.Issue(ec.IssueID)
+	if !ok || issue.ProjectID != pid || ec.Purpose != "" || ec.SharedScheduleID != "" {
+		return errors.New("完整交付包含缺陷登记，请从本项目的实际需求发起")
+	}
+	if owner, ok := e.repo.User(project.OwnerID); !ok || owner.Disabled() {
+		return errors.New("完整交付需要可用的项目 Owner 进行最终验收")
+	}
+	writable := false
+	for _, rc := range repos {
+		r, ok := e.repo.Repository(rc.RepositoryID)
+		if !ok || r.ProjectID != pid {
+			return errors.New("完整交付只能使用本项目已绑定的仓库")
+		}
+		if !rc.ReadOnly && !rc.AlignOnly {
+			if strings.TrimSpace(r.CloneURL) == "" && strings.TrimSpace(r.LocalPath) == "" {
+				return errors.New("完整交付需要可检出的 Git 仓库地址")
+			}
+			writable = true
+		}
+	}
+	if !writable {
+		return errors.New("完整交付至少需要一个本项目可写仓库")
+	}
+	wf.Nodes = slices.Clone(wf.Nodes)
+	for i, n := range wf.Nodes {
+		if n.Type != "sop" {
+			continue
+		}
+		id := n.SOPWorkflowID
+		if id == repo.DeliveryTestingTemplateID && wf.Generic {
+			if qa, ok := e.repo.GenericWorkflowByID(id); !ok || qa.Disabled || qa.Status != "published" {
+				return errors.New("04 测试与缺陷未安装、未发布或已禁用")
+			}
+			id = repo.DeliveryTestingID(pid)
+			wf.Nodes[i].SOPWorkflowID = id
+		}
+		stage, found := e.repo.Workflow(id)
+		if !found || stage.Disabled || stage.Status != "published" {
+			return fmt.Errorf("阶段「%s」不可用，请先在项目中绑定或复制 00 完整交付，并检查阶段是否已发布并启用", n.Name)
+		}
+		if managedDelivery(*wf) && !managedDelivery(stage) {
+			return fmt.Errorf("阶段「%s」尚未升级到已确认文件交接版本", n.Name)
+		}
+		if id == repo.DeliveryTestingID(pid) {
+			if !repo.IsProjectTestingStage(stage) || stage.ProjectID != pid || stage.Generic || stage.Shared {
+				return errors.New("缺陷登记需要当前项目的私有测试阶段")
+			}
+		} else if repo.IsDeliveryStage(id) && (!stage.Generic || stage.ID != id) {
+			return errors.New("内置阶段缺失，请检查完整交付模板")
+		}
+		if _, err := e.prepareWorkflowForRun(stage); err != nil {
+			return fmt.Errorf("阶段「%s」：%w", n.Name, err)
+		}
+	}
+	return nil
 }

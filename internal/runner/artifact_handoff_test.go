@@ -13,11 +13,22 @@ import (
 	"agentflow/internal/domain"
 )
 
+// Artifact transfer tests use the built-in terminal only. Do not probe the
+// developer's installed CLIs during registration or before the first claim.
+func artifactTestBinaries(root string) map[string]string {
+	binaries := make(map[string]string, len(defaultProviders))
+	for _, spec := range defaultProviders {
+		binaries[spec.Kind] = filepath.Join(root, "absent", spec.Kind)
+	}
+	return binaries
+}
+
 func TestSOPRunnerArtifactHandoffReachesApprovalAndCompletes(t *testing.T) {
 	server, store, eng := newDaemonTestServer(t)
 	root := t.TempDir()
 	daemon, err := New(Config{
-		ServerURL: server.URL, BootstrapToken: "boot-secret",
+		ExtraBinaries: artifactTestBinaries(root),
+		ServerURL:     server.URL, BootstrapToken: "boot-secret",
 		StatePath: filepath.Join(root, "state.json"), DefaultWorkspaceRoot: filepath.Join(root, "workspaces"),
 		HeartbeatInterval: time.Second, LongPollTimeout: time.Second, DisableAutoUpdate: true,
 	})

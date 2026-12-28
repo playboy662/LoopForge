@@ -168,7 +168,46 @@ async function testSyncWorkflowFromServerAndSaveConflict() {
   assert.ok(toasts.some((m) => m.includes('保存冲突')));
 }
 
+async function testViewOnlyWorkflow() {
+  const workflow = { id: 'copy', name: 'Saved', projectId: 'p', revision: 1, nodes: [], edges: [] };
+  const writes = [];
+  const ctx = {
+    state: { data: { workflows: [workflow] }, workflow, workflowDirty: true },
+    clone: structuredClone, switchView() {}, afConfirm: async () => false,
+    catalogGeneric: w => !!w.generic, catalogForeign: () => false,
+    issueProjectWritable: () => true, isPlatformAdmin: () => true,
+    lfT: zh => zh, savedWorkflowId: () => workflow.id,
+    api: async (url, opts) => writes.push([url, opts.method]),
+    markWorkflowClean() { ctx.state.workflowDirty = false; },
+  };
+  vm.createContext(ctx);
+  const app = fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[3]), '../app.js'), 'utf8');
+  vm.runInContext(extractFn(app, 'flowViewHash'), ctx);
+  vm.runInContext(extractFn(sopsSrc, 'openSOPDesigner'), ctx);
+  for (const name of ['flowReadOnly', 'flowReadOnlyReason', 'saveWorkflow', 'dirty']) {
+    vm.runInContext(extractFn(flowsSrc, name), ctx);
+  }
+  const view = () => ctx.openSOPDesigner('copy', undefined, { viewOnly: true });
+  assert.equal(await view(), false, 'cancel keeps the unsaved draft even for the same id');
+  assert.equal(ctx.state.workflowDirty, true);
+  ctx.state.workflowDirty = false;
+  assert.equal(await view(), true);
+  assert.equal(ctx.flowViewHash(), '#/flow/copy/view');
+  assert.equal(ctx.flowReadOnly(), true);
+  assert.equal(ctx.flowReadOnly({ generic: true }), true, 'viewing as an admin');
+  ctx.dirty();
+  assert.equal(ctx.state.workflowDirty, false);
+  await assert.rejects(ctx.saveWorkflow(), /只读/);
+  assert.deepEqual(writes, []);
+  await ctx.openSOPDesigner('copy');
+  assert.equal(ctx.flowViewHash(), '#/flow/copy');
+  assert.equal(ctx.flowReadOnly(), false);
+  ctx.issueProjectWritable = () => false;
+  assert.equal(ctx.flowReadOnly(), true, 'opening the editor never grants write permission');
+}
+
 async function main() {
+  await testViewOnlyWorkflow();
   await testMergeAIEditPreservesRevision();
   await testShellForAIWorkflowPreservesRevision();
   await testRefreshWorkflowMetricsSyncsWorkflows();

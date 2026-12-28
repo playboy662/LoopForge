@@ -1733,6 +1733,32 @@ describe("conversation hooks", () => {
     expect(result.current.activeId).toBeNull();
   });
 
+  test.each(["ready", "blocked", "mismatch"])("checks the exact confirmed delivery stage before dispatch: %s", async (mode) => {
+    const body = { workflowId: "generic-full-delivery-testing", clarification: "仅测试" };
+    const draft = { tool: "issues_dispatch", path: { id: "i-4" }, body };
+    const session = { id: "s1", projectId: "p1", messages: [
+      { role: "assistant", content: JSON.stringify({ message: "确认", drafts: [draft] }) },
+    ] };
+    const result = await openDraft(session);
+    apiMock.mockClear();
+    apiMock.mockResolvedValueOnce(structuredClone(session)).mockResolvedValueOnce({
+      workflowId: mode === "mismatch" ? "generic-full-delivery" : body.workflowId,
+      blocker: mode === "blocked" ? "缺少仓库" : "",
+    });
+    await act(async () => {
+      const submit = result.current.applyDraft(0, 0);
+      if (mode === "ready") await submit;
+      else await expect(submit).rejects.toThrow(mode === "blocked" ? "缺少仓库" : "不一致");
+    });
+    const calls = apiMock.mock.calls;
+    const check = calls.find(([path]) => path === "/api/issues/i-4/dispatch-preflight");
+    expect(check[1].headers).toEqual({ "x-agentflow-chat-session": "s1" });
+    expect(JSON.parse(check[1].body)).toEqual(body);
+    const dispatch = calls.filter(([path]) => path === "/mcp");
+    expect(dispatch).toHaveLength(mode === "ready" ? 1 : 0);
+    if (dispatch.length) expect(JSON.parse(dispatch[0][1].body).params.arguments.body).toEqual(body);
+  });
+
   async function openDraft(session) {
     const { result } = renderHook(() => useChat());
     await waitFor(() => expect(result.current.ready).toBe(true));
@@ -2166,4 +2192,26 @@ describe("conversation hooks", () => {
       apiMock.mockImplementation(original);
     }
   });
+});
+
+test("expired chat stops polling until the same account returns", async () => {
+  const original = apiMock.getMockImplementation();
+  let actor = 1;
+  apiMock.mockImplementation((path, options) => path === "/api/auth/current"
+    ? Promise.resolve({ user: { id: actor } }) : original(path, options));
+  const { result, unmount } = renderHook(useChat);
+  try {
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => window.dispatchEvent(new Event("chat-auth-expired")));
+    expect(result.current.authPaused).toBe(true);
+    actor = 2;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(result.current.authPaused).toBe(true);
+    actor = 1;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(result.current.authPaused).toBe(false);
+  } finally {
+    unmount();
+    apiMock.mockImplementation(original);
+  }
 });

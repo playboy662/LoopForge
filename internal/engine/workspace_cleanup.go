@@ -89,6 +89,9 @@ func (e *Engine) sandboxSweep(ctx context.Context) {
 			return
 		case <-ticker.C:
 			e.checkpointTransfers.Sweep(time.Now())
+			if e.repo.ExecutionScoped() {
+				continue
+			}
 			if e.preview != nil {
 				e.recoverBuiltPreviewArchives()
 				e.recoverMissingPreviewFinalizers()
@@ -182,6 +185,9 @@ func (e *Engine) cleanupRunWorkspace(runID string) {
 }
 
 func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
+	if e.repo.ExecutionScoped() {
+		return
+	}
 	if run.Status == "running" || run.Status == "queued" || run.RetainsEnvironment() {
 		return
 	}
@@ -289,7 +295,7 @@ func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
 	}
 	message := ""
 	if idleSOPStatus(run) {
-		message = "工作区已达到空闲时限，已归档回收并释放运行名额"
+		message = "工作区已达到空闲时限，已归档回收"
 	}
 	e.releaseCleanedRunAdmission(run, message)
 	log.Printf("cleaned workspace %s", run.ID)
@@ -422,7 +428,7 @@ func (e *Engine) reclaimLocalRunWorkspace(runID string, retainCache bool) error 
 
 func (e *Engine) releaseCleanedRunAdmission(run domain.Run, message string) {
 	if run.IsWorkspace() || run.WorkflowID == domain.FreeCollaborationWorkflowID || run.ExecutionContext.ParentRunID != "" ||
-		run.AdmissionState == "released" || run.AdmissionState == "unstarted" {
+		run.AdmissionState == "released" && message == "" || run.AdmissionState == "unstarted" {
 		return
 	}
 	released, err := e.repo.ReleaseCleanedRunAdmission(run.ID, message)
@@ -601,6 +607,9 @@ func (e *Engine) settleDeletedRunTasks(run domain.Run) error {
 }
 
 func (e *Engine) reclaimSandboxes() {
+	if e.repo.ExecutionScoped() {
+		return
+	}
 	live := e.liveSandboxRunIDs()
 	if err := e.sandboxes.ReclaimDependencyCaches(live, time.Now()); err != nil {
 		log.Printf("reclaim sandbox dependency caches: %v", err)

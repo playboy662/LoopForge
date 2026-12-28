@@ -4,7 +4,6 @@ import (
 	"agentflow/internal/domain"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type IssueImage struct {
@@ -15,6 +14,7 @@ type IssueImage struct {
 }
 
 type issueImageRow struct {
+	ObjectID   string `gorm:"size:32;not null;default:'';comment:文件对象编号，空表示数据库正文" json:"-"`
 	IssueID    string `gorm:"primaryKey;size:64"`
 	IssueImage `gorm:"embedded"`
 	Position   int
@@ -31,6 +31,9 @@ func (r *IssuesRepo) IssueImages(issueID string) ([]IssueImage, error) {
 func (r *IssuesRepo) IssueImage(issueID, imageID string) (IssueImage, error) {
 	var row issueImageRow
 	err := r.DB.Where("issue_id = ? AND id = ?", issueID, imageID).Take(&row).Error
+	if err == nil {
+		err = loadAsset(r.DB, r.users, row.ObjectID, &row.Data)
+	}
 	return row.IssueImage, err
 }
 
@@ -41,7 +44,7 @@ func (r *IssuesRepo) CreateIssueWithImages(issue domain.Issue, images []IssueIma
 	if err != nil {
 		return err
 	}
-	return r.DB.Transaction(func(tx *gorm.DB) error {
+	return fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
 		return createIssueWithAssets(tx, issue, images, nil)
 	})
 }
@@ -55,7 +58,7 @@ func (r *IssuesRepo) PutIssueWithCopiedImages(issue domain.Issue, previousID str
 	if err != nil {
 		return err
 	}
-	return r.DB.Transaction(func(tx *gorm.DB) error {
+	return fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
 		if err := upsert(tx, "issues", issueValues(issue)); err != nil {
 			return err
 		}
@@ -65,7 +68,17 @@ func (r *IssuesRepo) PutIssueWithCopiedImages(issue domain.Issue, previousID str
 		}
 		for _, image := range images {
 			image.IssueID = issue.ID
-			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&image).Error; err != nil {
+			var exists int64
+			if err := tx.Model(&issueImageRow{}).Where("issue_id = ? AND id = ?", image.IssueID, image.ID).Count(&exists).Error; err != nil {
+				return err
+			}
+			if exists > 0 {
+				continue
+			}
+			if err := saveAsset(tx, &image.ObjectID, &image.Data); err != nil {
+				return err
+			}
+			if err := tx.Create(&image).Error; err != nil {
 				return err
 			}
 		}

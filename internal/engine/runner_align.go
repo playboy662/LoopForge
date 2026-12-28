@@ -26,10 +26,20 @@ func (e *Engine) alignBaseline(repository domain.RepositoryContext, userID int64
 	if !ShouldAlignIntegrate(repository) {
 		return nil
 	}
+	ctx := context.Background()
+	if ep, ok := gitwork.GitHTTPRemoteEndpoint(repository.CloneURL); ok {
+		if _, err := e.repo.RequireGitHTTPCredential(ctx, userID, ep.Scope()); err != nil {
+			return err
+		}
+	}
 	runner, ok := e.alignRunner(repository)
 	ssh := repository.Provider == domain.RepositoryProviderSSH
 	if !ok {
-		ctx := withRunGitCredentials(context.Background(), runtime.RunCredentials{GitHTTPCredentials: e.repo.GitHTTPCredentialSecrets(context.Background(), userID)})
+		snapshot := e.repo.GitHTTPCredentialSecrets(ctx, userID)
+		if err := gitwork.ProbeHTTPDelivery(ctx, "", repository.CloneURL, snapshot); err != nil {
+			return err
+		}
+		ctx := withRunGitCredentials(ctx, runtime.RunCredentials{GitHTTPCredentials: snapshot})
 		if ssh {
 			ctx = gitwork.WithSSHKeys(e.withSSHKnownHosts(ctx), e.repo.GitSSHKeysForRemotes(userID, []string{repository.CloneURL}))
 		}

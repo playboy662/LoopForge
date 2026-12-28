@@ -25,6 +25,8 @@ const { project, user, apiMock, writeMock, mockState } = vi.hoisted(() => {
   if (path === "/api/repositories") return [];
   if (path === "/api/users/1/git-http-credentials") return mockState.httpCredentials;
   if (path === "/api/git-http-hosts") return mockState.httpAuthorizations;
+  if (path === "/api/workflows" && mockState.catalog) return mockState.catalog;
+  if (path === "/api/workflows/" + project.workflowId && mockState.retired) return mockState.retired;
   if (path === "/api/workflows" && !mockState.emptyCatalog)
     return [
       {
@@ -144,7 +146,49 @@ describe("QuickAccessWizard", () => {
     expect(completed).toHaveBeenCalledWith("p1");
   });
 
-  test("renders each English step and provisions English roles when the catalog is empty", async () => {
+  test.each(["retained", "manual", "new", "stage"])("uses the advertised catalog and respects %s bindings", async (mode) => {
+    const action = userEvent.setup();
+    const full = { id: "generic-full-delivery", generic: true, name: "00 完整交付", status: "published",
+      nodes: [{ id: "one", name: "01 产品", type: "sop" }] };
+    const testing = { ...full, id: full.id + "-testing", name: "04 测试与缺陷", nodes: [{id: "test", type: "agent", name: "仅测试"}] };
+    mockState.catalog = [
+      testing,
+      { ...full, id: "inactive", name: "已停用", disabled: true },
+      { ...full, id: "archive", name: "已归档", status: "archived" },
+      { id: "other", projectId: "p1", name: "其他流程", status: "published" }, full,
+    ];
+    mockState.retired = { id: project.workflowId, generic: true, name: "原项目绑定" };
+    writeMock.mockClear();
+    try {
+      render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1" />);
+      await screen.findByRole("dialog");
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      if (mode === "new") {
+        await action.click(screen.getByRole("tab", { name: /新建项目/ }));
+        await action.type(screen.getByPlaceholderText("例如：智能网关"), "demo");
+      }
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      const select = await screen.findByRole("combobox", { name: "默认交付 LOOP" });
+      await waitFor(() => expect(select).toHaveTextContent(mode === "new" ? full.name : "原项目绑定"));
+      await action.click(select);
+      const list = within(screen.getByRole("listbox"));
+      expect(list.queryByText(/已停用|已归档|原项目绑定/)).toBeNull();
+      if (mode === "stage") await action.click(list.getByText(testing.name));
+      else if (mode === "manual") await action.click(list.getByText(full.name));
+      else await action.keyboard("{Escape}");
+      if (mode !== "retained") expect(screen.getByText(mode === "stage" ? "仅测试" : "01 产品")).toBeVisible();
+      await action.click(screen.getByRole("button", { name: "完成接入" }));
+      expect(await screen.findByText("快速接入已完成")).toBeVisible();
+      if (mode === "retained") expect(writeMock).not.toHaveBeenCalled();
+      else expect(writeMock.mock.calls.map(([path, body]) => [path, body.workflowId])).toEqual([["/api/projects", mode === "stage" ? testing.id : full.id]]);
+    } finally {
+      delete mockState.catalog;
+      delete mockState.retired;
+      writeMock.mockClear();
+    }
+  });
+
+  test("renders English steps without inventing a workflow when the catalog is empty", async () => {
     const lang = document.documentElement.dataset.lang;
     document.documentElement.dataset.lang = "en";
     mockState.emptyCatalog = true;
@@ -177,23 +221,12 @@ describe("QuickAccessWizard", () => {
 
       await action.click(screen.getByRole("button", { name: "Next" }));
       expect(screen.getByText("Step 3 of 3")).toBeInTheDocument();
-      expect(screen.getByText("Stage 1")).toBeVisible();
-      await action.click(screen.getByRole("combobox", { name: "Default delivery LOOP" }));
-      expect(within(screen.getByRole("listbox")).getByText("7 stages · Platform template")).toBeVisible();
-      await action.keyboard("{Escape}");
-      await action.click(screen.getByRole("tab", { name: /Default roles/ }));
-      expect(screen.getByText("Requirements clarification")).toBeVisible();
-      expectEnglishCopy();
-
+      expect(screen.getByRole("combobox", { name: "Default delivery LOOP" })).toHaveTextContent("not listed");
+      expect(screen.queryByText("Requirements clarification")).toBeNull();
       await action.click(screen.getByRole("button", { name: "Finish setup" }));
-      expect(await screen.findByRole("heading", { name: "Quick setup complete" })).toBeVisible();
+      expect(await screen.findByRole("alert")).toHaveTextContent("choose another LOOP");
       expectEnglishCopy();
-      const agents = writeMock.mock.calls.filter(([url]) => url === "/api/agents").map(([, row]) => row);
-      expect(agents).toHaveLength(7);
-      for (const { name, description, prompt } of agents) {
-        expect([name, description, prompt].join(" ")).not.toMatch(/\p{Script=Han}/u);
-        expect(prompt).toContain("Task input: {{input}}");
-      }
+      expect(writeMock).not.toHaveBeenCalled();
     } finally {
       if (lang) document.documentElement.dataset.lang = lang;
       else delete document.documentElement.dataset.lang;

@@ -231,3 +231,27 @@ func TestSyncTaskPushRefusesAnotherCheckedOutBranch(t *testing.T) {
 		t.Fatalf("a drifted checkout pushed %s", got)
 	}
 }
+
+func TestRunnerDeliveryPreflightPreservesWork(t *testing.T) {
+	dir := t.TempDir()
+	runGitT(t, dir, "init", "-q")
+	path := filepath.Join(dir, "draft")
+	if err := os.WriteFile(path, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := domain.RunnerRepository{Name: "demo", CloneURL: "https://gitlab.test:8443/group/repo.git", WorkBranch: "topic", RequireExistingWorkBranch: true, SyncWorkBranch: true, IntegrateBranch: "dev"}
+	inv := &domain.RunnerInvocation{Repositories: []domain.RunnerRepository{r}}
+	if _, err := syncTaskWorkBranches(t.Context(), dir, inv, true, ""); err == nil || !strings.Contains(err.Error(), "未配置") {
+		t.Fatalf("missing: %v", err)
+	}
+	if _, err := integrateTaskRepositories(t.Context(), dir, inv, ""); err == nil || !strings.Contains(err.Error(), "未配置") {
+		t.Fatalf("integration: %v", err)
+	}
+	if runGitT(t, dir, "status", "--porcelain") != "?? draft" {
+		t.Fatal("work changed before authorization")
+	}
+	inv.Repositories[0].GitDeliveryError = "令牌读取失败"
+	if _, err := syncTaskWorkBranches(t.Context(), dir, inv, true, ""); err == nil || !strings.Contains(err.Error(), "读取失败") {
+		t.Fatalf("read error: %v", err)
+	}
+}

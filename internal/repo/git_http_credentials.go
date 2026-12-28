@@ -177,29 +177,50 @@ func (r *UsersRepo) DeleteGitHTTPCredential(userID int64, id string) error {
 // GitHTTPCredentialForHost returns the user's credential for one HTTP(S)
 // endpoint, refreshing a managed OAuth token when applicable.
 func (r *UsersRepo) GitHTTPCredentialForHost(ctx context.Context, userID int64, host string) (domain.GitHTTPCredentialSecret, bool) {
+	secret, err := r.RequireGitHTTPCredential(ctx, userID, host)
+	return secret, err == nil
+}
+
+// RequireGitHTTPCredential distinguishes unreadable settings from an absent
+// token. Never include driver errors, which may contain connection details.
+func (r *UsersRepo) RequireGitHTTPCredential(ctx context.Context, userID int64, host string) (domain.GitHTTPCredentialSecret, error) {
+	var empty domain.GitHTTPCredentialSecret
 	endpoint, err := domain.ParseGitHTTPEndpoint(host)
-	if err != nil || userID <= 0 {
-		return domain.GitHTTPCredentialSecret{}, false
+	if err != nil {
+		return empty, errors.New("无效的 Git HTTP(S) 主机")
 	}
 	host = endpoint.Scope()
+	missing := fmt.Errorf("%s 未配置 Git 访问令牌，请在个人设置中配置匹配协议和端口的令牌", host)
+	if userID <= 0 {
+		return empty, missing
+	}
 	var row gitHTTPCredentialRow
 	if err := r.DB.WithContext(ctx).Where("user_id = ? AND id = ?", userID, gitHTTPCredentialID(host)).Limit(1).Find(&row).Error; err != nil {
-		return domain.GitHTTPCredentialSecret{}, false
+		return empty, fmt.Errorf("%s Git 令牌读取失败，请稍后重试", host)
 	}
 	secret := row.secret()
-	if row.ID != "" && secret.Host == host && secret.Token != "" {
-		if endpoint.Scheme == "http" {
-			authorized, err := r.gitHTTPHosts.PlatformGitHTTPHostAuthorized(ctx, endpoint.Authority)
-			if err != nil || !authorized {
-				return domain.GitHTTPCredentialSecret{}, false
-			}
+	if row.ID == "" {
+		if host != managedGitHost() {
+			return empty, missing
 		}
-		return secret, true
+		var ok bool
+		if secret, ok = r.refreshedManagedGitHTTPCredential(ctx, userID); !ok {
+			return empty, missing
+		}
 	}
-	if host != managedGitHost() {
-		return domain.GitHTTPCredentialSecret{}, false
+	if secret.Host != host || strings.TrimSpace(secret.Token) == "" || !secret.ExpiresAt.IsZero() && !secret.ExpiresAt.After(time.Now()) {
+		return empty, fmt.Errorf("%s Git 令牌已失效，请更新个人设置", host)
 	}
-	return r.refreshedManagedGitHTTPCredential(ctx, userID)
+	if endpoint.Scheme == "http" {
+		authorized, err := r.gitHTTPHosts.PlatformGitHTTPHostAuthorized(ctx, endpoint.Authority)
+		if err != nil {
+			return empty, fmt.Errorf("%s Git 主机授权读取失败，请稍后重试", host)
+		}
+		if !authorized {
+			return empty, fmt.Errorf("%s: %w", host, ErrGitHTTPHostUnauthorized)
+		}
+	}
+	return secret, nil
 }
 
 // GitHTTPCredentialSecrets is used only by authenticated execution dispatch.

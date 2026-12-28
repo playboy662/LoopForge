@@ -39,7 +39,19 @@ test('English mode leaves no Chinese in the navigation, the top bar or the 个�
   const roots = [...document.querySelectorAll('#platformRail, #settingsSidebar, .topbar, #settingsView .page-heading')];
   assert.equal(roots.length, 4);
   assert.deepEqual(leftoverChinese(roots), []);
-  assert.equal(document.querySelector('#settingsSidebar [data-view="settings"] .nav-label').textContent, 'Personal settings');
+  assert.equal(document.querySelector('#platformRail [data-view="settings"] .rail-label').textContent, 'Personal settings');
+  for (const [view, label] of [['runners', 'Configure runners'], ['guide', 'Access keys']]) {
+    const button = document.querySelector(`#platformRail [data-view="${view}"]`);
+    assert.equal(button.querySelector('.rail-label').textContent, label);
+    assert.equal(button.getAttribute('aria-label'), label);
+    assert.equal(button.dataset.tooltip, label);
+  }
+  const machine = document.querySelector('#platformRail [data-view="runners"]');
+  machine.querySelector('.rail-label').textContent = '配置机器';
+  machine.setAttribute('aria-label', '配置机器');
+  machine.dataset.tooltip = '配置机器';
+  await new Promise(resolve => window.setTimeout(resolve, 0));
+  assert.deepEqual(leftoverChinese([machine]), []);
   assert.equal(document.querySelector('#platformRail [data-view="observability"]').dataset.tooltip, 'Usage');
   window.close();
 });

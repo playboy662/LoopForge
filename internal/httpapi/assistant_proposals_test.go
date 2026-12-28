@@ -349,7 +349,7 @@ func TestSOPDraftsNeedAProposalUnlessTheUserAskedForTheSOP(t *testing.T) {
 func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 	h, u := workbenchFixture(t)
 	h.repo.PutAgent(domain.AgentDefinition{ID: "reviewer", Name: "评审", ProjectID: "workbench", Prompt: "评审"})
-	if p := h.repo.AssistantPreferences(u.ID); p.ProactiveRoles || p.ProactiveSOPs || p.SteerOnSend || p.Instructions != "" {
+	if p := h.repo.AssistantPreferences(u.ID); !p.ProactiveRoles || !p.ProactiveSOPs || !p.MemoryEnabled || p.SteerOnSend || p.Instructions != "" {
 		t.Fatalf("defaults=%+v", p)
 	}
 	put := func(body string) (int, domain.AssistantPreferences) {
@@ -359,13 +359,29 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
-	if code, _ := put(`{"instructions":"` + strings.Repeat("长", domain.AssistantPreferencesInstructionsMax+1) + `"}`); code != 400 {
-		t.Fatalf("oversized rules=%d", code)
+	checkReload := func() {
+		t.Helper()
+		c, rec := workbenchContext(u, "GET", "/api/assistant/preferences", &bytes.Buffer{})
+		h.preferences(c)
+		var saved map[string]any
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &saved) != nil {
+			t.Fatal("preferences GET failed")
+		}
+		if _, exists := saved["instructions"]; exists || strings.Contains(rec.Body.String(), domain.AssistantRuleScope) {
+			t.Fatal("rules changed after reload")
+		}
+		for _, k := range []string{"proactiveRoles", "proactiveSops", "memoryEnabled"} {
+			if saved[k] != true {
+				t.Fatalf("GET %s=%v", k, saved[k])
+			}
+		}
 	}
+	checkReload()
+	sid := "prefs"
 	contextFor := func(mode string) assistantRequest {
 		t.Helper()
 		c, _ := workbenchContext(u, "POST", "/", &bytes.Buffer{})
-		req := assistantRequest{ProjectID: "workbench", SessionID: "prefs", ApprovalMode: mode, Messages: []domain.AssistantMessage{{Role: "user", Content: "评审一下"}}}
+		req := assistantRequest{ProjectID: "workbench", SessionID: sid, ApprovalMode: mode, Messages: []domain.AssistantMessage{{Role: "user", Content: "评审一下"}}}
 		if err := h.prepareWorkbenchContext(c, &req, u); err != nil {
 			t.Fatal(err)
 		}
@@ -392,20 +408,36 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both off: roles require a request; confirm asks via proposal drafts, assisted
-	// reviews directly by AI without drafts, auto starts directly.
-	for _, mode := range []string{AssistantApprovalConfirm, AssistantApprovalAssisted, AssistantApprovalAuto} {
-		req := contextFor(mode)
-		if len(req.roles) != 1 || strings.Contains(req.contextText, asBefore) || !strings.Contains(req.contextText, explicitRoles) {
-			t.Fatalf("%s with both off: roles=%d context=%s", mode, len(req.roles), req.contextText)
-		}
-		for _, unwanted := range []string{"## 自己做", "- 派角色：", "- 走 LOOP：", "用户给你的自定义规则", "subagent_type=", "resume=<agent ID>", "用 Skill 工具"} {
-			if strings.Contains(req.contextText, unwanted) {
-				t.Fatalf("%s with both off adds %q: %s", mode, unwanted, req.contextText)
+	for _, id := range []string{"prefs", "other"} {
+		sid = id
+		req := contextFor(AssistantApprovalConfirm)
+		for _, want := range []string{"- 派角色：", "- 走 LOOP：", "## 你的记忆", askSOP, domain.DefaultAssistantInstructions} {
+			if !strings.Contains(req.contextText, want) {
+				t.Fatalf("missing default %s", want)
 			}
 		}
+	}
+	if _, err := h.repo.PutAssistantPreferences(u.ID, domain.AssistantPreferences{Instructions: "legacy private", Memory: "legacy memory"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, p := put(`{"instructions":"override","proactiveRoles":false,"proactiveSops":false,"memoryEnabled":false}`); code != 200 || !p.ProactiveRoles || !p.ProactiveSOPs || !p.MemoryEnabled {
+		t.Fatal("retired fields changed policy")
+	}
+	checkReload()
+	var raw struct {
+		Instructions                                 string
+		ProactiveRoles, ProactiveSops, MemoryEnabled bool
+	}
+	if err := h.repo.DB.Table("assistant_preferences").Where("user_id=?", u.ID).Take(&raw).Error; err != nil || raw.Instructions != "legacy private" || raw.ProactiveRoles || raw.ProactiveSops || raw.MemoryEnabled {
+		t.Fatal("legacy values overwritten")
+	}
+	for _, mode := range []string{AssistantApprovalConfirm, AssistantApprovalAssisted, AssistantApprovalAuto} {
+		req := contextFor(mode)
+		if strings.Count(req.contextText, domain.DefaultAssistantInstructions) != 1 || strings.Contains(req.contextText, "legacy private") || !strings.Contains(req.contextText, "legacy memory") {
+			t.Fatal("unexpected runtime policy")
+		}
 		if got := strings.Contains(req.contextText, askSOP); got != (mode == AssistantApprovalConfirm) {
-			t.Fatalf("%s with both off: asks before a LOOP=%v", mode, got)
+			t.Fatalf("%s with built-in preferences: asks before a LOOP=%v", mode, got)
 		}
 		if got := strings.Contains(req.contextText, "当前是帮我批准"); got != (mode == AssistantApprovalAssisted) {
 			t.Fatalf("%s: assisted note=%v", mode, got)
@@ -464,7 +496,7 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 	}
 	// Switching to CLI mode works cleanly while preserving steerOnSend.
 	code, saved = put(`{"proactiveRoles":true,"proactiveSops":false,"steerOnSend":true,"approvalReviewModel":"  claude-code:claude-haiku-4-5  ","instructions":"  回复先给结论  "}`)
-	if code != 200 || !saved.ProactiveRoles || saved.ProactiveSOPs || !saved.SteerOnSend || saved.ApprovalReviewMode != domain.ApprovalReviewModeCLI || saved.ApprovalReviewModel != "claude-code:claude-haiku-4-5" || saved.Instructions != "回复先给结论" {
+	if code != 200 || !saved.ProactiveRoles || !saved.ProactiveSOPs || !saved.SteerOnSend || saved.ApprovalReviewMode != domain.ApprovalReviewModeCLI || saved.ApprovalReviewModel != "claude-code:claude-haiku-4-5" || saved.Instructions != "" {
 		t.Fatalf("saved=%d %+v", code, saved)
 	}
 	c, rec = workbenchContext(u, "GET", "/api/assistant/preferences", &bytes.Buffer{})
@@ -477,12 +509,12 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 		if len(req.roles) != 1 || strings.Contains(req.contextText, asBefore) || strings.Contains(req.contextText, explicitRoles) {
 			t.Fatalf("%s with roles on: roles=%d context=%s", mode, len(req.roles), req.contextText)
 		}
-		for _, want := range []string{"- 派角色：", "不用征求同意", "- 收尾检查：", "## 用户给你的自定义规则", "回复先给结论"} {
+		for _, want := range []string{"- 派角色：", "不用征求同意", "- 收尾检查：", "## 交付与协作规范", domain.AssistantRuleRole} {
 			if !strings.Contains(req.contextText, want) {
 				t.Fatalf("%s roles on: context lacks %q: %s", mode, want, req.contextText)
 			}
 		}
-		if strings.Contains(req.contextText, "- 走 LOOP：") {
+		if !strings.Contains(req.contextText, "- 走 LOOP：") {
 			t.Fatalf("LOOPs off still describes when to take one: %s", req.contextText)
 		}
 	}
@@ -492,14 +524,14 @@ func TestAssistantPreferencesShapeTheContext(t *testing.T) {
 	if code != 200 || saved.ApprovalReviewMode != domain.ApprovalReviewModeCLI || saved.ApprovalReviewModel != "claude-code:claude-haiku-4-5" {
 		t.Fatalf("legacy PUT should preserve CLI review settings: code=%d %+v", code, saved)
 	}
-	code, saved = put(`{"proactiveSops":true,"approvalReviewMode":"follow"}`)
+	code, saved = put(`{"proactiveRoles":false,"proactiveSops":true,"approvalReviewMode":"follow"}`)
 	if code != 200 || saved.ApprovalReviewMode != domain.ApprovalReviewModeFollow {
 		t.Fatalf("explicit follow switch failed: code=%d %+v", code, saved)
 	}
 	if req := contextFor(AssistantApprovalAuto); !strings.Contains(req.contextText, "- 走 LOOP：") || !strings.Contains(req.contextText, "当前是完全权限：走 LOOP 时直接调用写入工具") || strings.Contains(req.contextText, askSOP) {
 		t.Fatalf("full access with LOOPs on: %s", req.contextText)
 	}
-	if req := contextFor(AssistantApprovalConfirm); !strings.Contains(req.contextText, "- 走 LOOP：") || !strings.Contains(req.contextText, askSOP) || strings.Contains(req.contextText, asBefore) || !strings.Contains(req.contextText, explicitRoles) {
+	if req := contextFor(AssistantApprovalConfirm); !strings.Contains(req.contextText, "- 走 LOOP：") || !strings.Contains(req.contextText, askSOP) || strings.Contains(req.contextText, asBefore) || strings.Contains(req.contextText, explicitRoles) {
 		t.Fatalf("confirm with LOOPs on: %s", req.contextText)
 	}
 }

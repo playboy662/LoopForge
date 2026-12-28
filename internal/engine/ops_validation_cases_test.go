@@ -184,14 +184,14 @@ func TestRunOperationsAdditionalValidationAndSettling(t *testing.T) {
 		t.Fatalf("resumed=%+v", resumed)
 	}
 
-	decline := domain.Run{ID: "ops-decline-more", Status: "waiting", Nodes: map[string]*domain.NodeRun{"node": {NodeID: "node", Status: "waiting_approval"}}}
+	decline := domain.Run{ID: "ops-decline-more", Status: "waiting", Nodes: map[string]*domain.NodeRun{"node": {NodeID: "node", Status: "waiting_approval", RecoveryState: domain.RunRecoveryRetryDecision}}}
 	if err := st.PutRun(decline); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.DeclineRetry(decline.ID, "missing"); err == nil {
 		t.Fatal("missing decline node accepted")
 	}
-	if err := e.DeclineRetry(decline.ID, "node"); err != nil {
+	if err := e.DeclineRetry(decline.ID, "node", NodeExpectation{NodeID: "node", Status: "waiting_approval", Attempt: 0}); err != nil {
 		t.Fatal(err)
 	}
 	declined, _ := st.RunState(decline.ID)

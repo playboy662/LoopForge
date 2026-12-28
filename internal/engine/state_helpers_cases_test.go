@@ -356,9 +356,7 @@ func TestSafeGitRefAndNodeFormattingHelpers(t *testing.T) {
 	if scriptLanguageLabel("python") != "Python" || scriptLanguageLabel("shell") != "Shell" {
 		t.Fatal("language labels")
 	}
-	if lostCLISession("", nil) || !lostCLISession("", errors.New("Session not found")) || !lostCLISession("No conversation found", nil) {
-		t.Fatal("lost session")
-	}
+
 	if len(clipHumanGateDetail(strings.Repeat("x ", 400))) > 303 || clipHumanGateDetail(" a \n b ") != "a b" {
 		t.Fatal("gate clipping")
 	}

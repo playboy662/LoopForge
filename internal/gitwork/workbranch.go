@@ -28,7 +28,7 @@ func FetchWorkBranchHistoryIfExists(ctx context.Context, workspace, branch strin
 	if err := RequireNewRemoteWorkBranch(ctx, workspace, branch); !errors.Is(err, ErrWorkBranchExists) {
 		return err
 	}
-	return FetchBranchHistory(ctx, workspace, branch)
+	return FetchBranch(ctx, workspace, branch)
 }
 
 // RequireNewWorkBranchOnRemote checks an explicit remote without a checkout.
@@ -128,7 +128,7 @@ func pushWorkBranch(ctx context.Context, workspace, branch, message string, requ
 	var expectedRemote string
 	if requireExisting {
 		var err error
-		expectedRemote, err = fetchExistingWorkBranch(ctx, workspace, branch, true)
+		expectedRemote, err = fetchExistingWorkBranch(ctx, workspace, branch)
 		if err != nil {
 			return "", err
 		}
@@ -231,51 +231,42 @@ func pullWorkBranch(ctx context.Context, workspace, branch string, requireExisti
 	if !onWorkBranch(ctx, workspace, branch) {
 		return "", verifyOffWorkBranch(ctx, workspace, branch, requireExisting)
 	}
-	// A fetch for older history may update the remote tip, so compare again
-	// before changing the local branch.
-	var remote string
-	for fetchHistory := false; ; fetchHistory = true {
-		var err error
-		remote, err = fetchExistingWorkBranch(ctx, workspace, branch, fetchHistory)
-		if err != nil {
-			if !requireExisting && strings.Contains(strings.ToLower(err.Error()), "couldn't find remote ref") {
-				return "", nil
-			}
-			return "", err
-		}
-		head, ok := RevParse(ctx, workspace, "HEAD")
-		if !ok {
-			return "", fmt.Errorf("resolve HEAD")
-		}
-		if remote == head {
+	remote, err := fetchExistingWorkBranch(ctx, workspace, branch)
+	if err != nil {
+		if !requireExisting && strings.Contains(strings.ToLower(err.Error()), "couldn't find remote ref") {
 			return "", nil
 		}
-		if _, err := C(ctx, workspace, "merge-base", "--is-ancestor", remote, head); err == nil {
-			return "", nil
+		return "", err
+	}
+	head, ok := RevParse(ctx, workspace, "HEAD")
+	if !ok {
+		return "", fmt.Errorf("resolve HEAD")
+	}
+	if remote == head {
+		return "", nil
+	}
+	if _, err := C(ctx, workspace, "merge-base", "--is-ancestor", remote, head); err == nil {
+		return "", nil
+	}
+	if _, err := C(ctx, workspace, "merge-base", "--is-ancestor", head, remote); err == nil {
+		if _, err := C(ctx, workspace, "merge", "--ff-only", "-q", remote); err != nil {
+			return "", fmt.Errorf("fast-forward work branch %s: %w", branch, err)
 		}
-		if _, err := C(ctx, workspace, "merge-base", "--is-ancestor", head, remote); err == nil {
-			if _, err := C(ctx, workspace, "merge", "--ff-only", "-q", remote); err != nil {
-				return "", fmt.Errorf("fast-forward work branch %s: %w", branch, err)
-			}
-			return remote, nil
-		}
-		enough, err := hasRebaseHistory(ctx, workspace, head, remote)
-		if err != nil {
-			return "", err
-		}
-		if enough {
-			break
-		}
-		if fetchHistory {
-			return "", fmt.Errorf("远端工作分支 %s 的提交历史不足，无法安全变基", branch)
-		}
+		return remote, nil
+	}
+	enough, err := hasRebaseHistory(ctx, workspace, head, remote)
+	if err != nil {
+		return "", err
+	}
+	if !enough {
+		return "", fmt.Errorf("远端工作分支 %s 的提交历史不足，无法安全变基", branch)
 	}
 	args := withFallbackIdentity(ctx, workspace, []string{"rebase", "-q", "--autostash", remote})
 	if _, err := C(ctx, workspace, args...); err != nil {
 		_, _ = C(ctx, workspace, "rebase", "--abort")
 		return "", fmt.Errorf("远程工作分支 %s 与本机工作区已分叉且无法自动变基，拒绝覆盖（请检查是否有人手动推送过该分支）: %w", branch, err)
 	}
-	head, ok := RevParse(ctx, workspace, "HEAD")
+	head, ok = RevParse(ctx, workspace, "HEAD")
 	if !ok {
 		return "", fmt.Errorf("resolve HEAD")
 	}
@@ -309,7 +300,7 @@ func verifyOffWorkBranch(ctx context.Context, workspace, branch string, requireE
 	if !requireExisting {
 		return nil
 	}
-	if _, err := fetchExistingWorkBranch(ctx, workspace, branch, false); err != nil {
+	if _, err := fetchExistingWorkBranch(ctx, workspace, branch); err != nil {
 		return err
 	}
 	if current, _ := C(ctx, workspace, "branch", "--show-current"); strings.TrimSpace(current) != branch {
@@ -330,17 +321,13 @@ func withFallbackIdentity(ctx context.Context, workspace string, args []string) 
 
 // fetchExistingWorkBranch fetches only refs/heads, never a same-named tag.
 // It validates the current remote even if a stale tracking ref already exists.
-func fetchExistingWorkBranch(ctx context.Context, workspace, branch string, withHistory bool) (string, error) {
+func fetchExistingWorkBranch(ctx context.Context, workspace, branch string) (string, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return "", fmt.Errorf("继续已有分支时必须指定工作分支")
 	}
 	trackingRef := "refs/remotes/origin/" + branch
-	fetch := FetchBranch
-	if withHistory {
-		fetch = FetchBranchHistory
-	}
-	if err := fetch(ctx, workspace, branch, "--no-tags"); err != nil {
+	if err := FetchBranch(ctx, workspace, branch); err != nil {
 		return "", fmt.Errorf("无法读取已有远端分支 %s，请确认分支存在且有访问权限: %w", branch, err)
 	}
 	sha, ok := RevParse(ctx, workspace, trackingRef)

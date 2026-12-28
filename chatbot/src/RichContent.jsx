@@ -1,3 +1,4 @@
+import { sendPreview } from "./legacyPreview";
 import React, {
   createContext,
   useContext,
@@ -324,12 +325,7 @@ export function CodeBlock({
           sandbox="allow-scripts"
           key={source}
           src="/chatbot/preview.html"
-          onLoad={(event) =>
-            event.currentTarget.contentWindow?.postMessage(
-              { type: "agentflow-html-preview", source },
-              "*",
-            )
-          }
+          onLoad={(event) => sendPreview(event, source)}
         />
       ) : preview && ["slides", "ppt"].includes(meta.language) ? (
         <Slides source={source} />
@@ -1071,12 +1067,7 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
             sandbox="allow-scripts"
             key={source}
             src="/chatbot/preview.html"
-            onLoad={(event) =>
-              event.currentTarget.contentWindow?.postMessage(
-                { type: "agentflow-html-preview", source },
-                "*",
-              )
-            }
+            onLoad={(event) => sendPreview(event, source)}
           />
         ) : ["slides", "ppt"].includes(artifact.kind) ? (
           <Slides source={source} />

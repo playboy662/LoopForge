@@ -110,6 +110,47 @@ func TestPassOnlyOverridesTheConfirmedScriptAttemptHTTP(t *testing.T) {
 	}
 }
 
+func TestOrdinaryApprovalProjection(t *testing.T) {
+	f := newApproverFixture(t)
+	if _, err := f.store.GrantPlatformAdmin(f.owner.LoginName); err != nil {
+		t.Fatal(err)
+	}
+	r := f.waitingRun(t, "ordinary-review")
+	r.ExecutionContext.ResponsibleUserID = f.designated.ID
+	n := r.Nodes["gate"]
+	n.GateResult = &domain.GateResult{Decision: "human", Reason: "需要核对", Summary: "审核说明", ActionRequired: "请确认方案"}
+	if err := f.store.PutRun(r); err != nil {
+		t.Fatal(err)
+	}
+	check := func(got *domain.NodeRun) {
+		t.Helper()
+		if got.Status != "waiting_approval" || got.RecoveryState != domain.RunRecoveryNone || got.Error != "" || got.GateResult == nil ||
+			got.GateResult.Reason != n.GateResult.Reason || got.GateResult.Summary != n.GateResult.Summary || got.GateResult.ActionRequired != n.GateResult.ActionRequired {
+			t.Errorf("ordinary gate incorrectly projected: %+v, error %q", got.GateResult, got.Error)
+		}
+	}
+	path := "/api/runs/" + r.ID
+	for _, viewer := range []domain.User{f.designated, f.owner} {
+		check(requestJSONAuthed[domain.Run](t, f.api, viewer, http.MethodGet, path, nil, http.StatusOK).Nodes["gate"])
+	}
+	requestJSONAuthed[map[string]any](t, f.api, f.bystander, http.MethodGet, path, nil, http.StatusForbidden)
+	check(runForViewer(publicRun(r, true), false).Nodes["gate"])
+	check(runForViewer(publicLiveRun(r), false).Nodes["gate"])
+}
+
+func TestUnknownRecoveryProjection(t *testing.T) {
+	n := &domain.NodeRun{Status: "waiting_approval", RecoveryState: "future_state", Error: "private", Output: "private",
+		GateResult: &domain.GateResult{Decision: "human", Reason: "private", ActionRequired: "private"}}
+	r := domain.Run{Nodes: map[string]*domain.NodeRun{"gate": n}}
+	got := runForViewer(publicRun(r, false), false).Nodes["gate"]
+	if got.RecoveryState != n.RecoveryState || got.Error == "" || got.Error == n.Error || got.Output != "" || got.GateResult.Reason != got.Error || got.GateResult.ActionRequired != "" {
+		t.Fatal("unknown recovery must remain sanitized")
+	}
+	if runForViewer(publicRun(r, false), true).Nodes["gate"].Error != "private" || n.GateResult.ActionRequired != "private" {
+		t.Fatal("administrator or stored diagnostics changed")
+	}
+}
+
 func TestApproveDoesNotTurnTechnicalRecoveryIntoSuccess(t *testing.T) {
 	s := openPassTestStore(t)
 	e := engine.New(s, runtime.NewManager(t.TempDir()))
@@ -139,7 +180,11 @@ func TestApproveDoesNotTurnTechnicalRecoveryIntoSuccess(t *testing.T) {
 			}
 			path := "/api/runs/" + id
 			before := requestJSON[domain.Run](t, h, http.MethodGet, path, nil, http.StatusOK)
-			if node := before.Nodes["gate"]; node.RecoveryState != test.state || node.FailureKind != test.kind || node.Error != test.failure {
+			node := before.Nodes["gate"]
+			if node.RecoveryState != test.state || node.FailureKind != test.kind {
+				t.Fatalf("wrong recovery state: %q / %q", node.RecoveryState, node.FailureKind)
+			}
+			if test.state == domain.RunRecoveryNone && node.Error != test.failure || test.state != domain.RunRecoveryNone && (node.Error == "" || strings.Contains(node.Error, test.failure)) {
 				t.Fatalf("recovery details = %+v", node)
 			}
 			if test.canApprove {

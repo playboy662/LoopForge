@@ -961,6 +961,10 @@ assert.ok(!poller.includes('.some(scheduleJobRunning)'));
 }
 
 func TestApprovalsAreProjectScoped(t *testing.T) {
+	source := readThemeSource(t, "app/approvals.js")
+	if strings.Contains(source, "approvalChannelSetup") || strings.Contains(source, "switchView('bots')") || !strings.Contains(source, "approvalReminderToggle") {
+		t.Fatal("approval views must only expose personal reminders")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed; skipping approvals project scope check")
@@ -2166,7 +2170,9 @@ func TestPlatformAdminLivesOnItsOwnView(t *testing.T) {
 	if !strings.Contains(source, "group.hidden=!isPlatformAdmin()") {
 		t.Fatal("the platform nav entry is rendered for non-admins")
 	}
-	if !strings.Contains(source, "if(name==='platform'&&!isPlatformAdmin())name='collaboration'") {
+	if !regexp.MustCompile(`const settingsManagementViews=\[[^\]]*'platform'`).MatchString(source) ||
+		!strings.Contains(source, "if(isSettingsManagementView(name)||name==='management')return false") ||
+		!strings.Contains(source, "if(!canOpenView(name))name='collaboration'") {
 		t.Fatal("a hand-typed #/platform is not blocked for non-admins")
 	}
 	if strings.Contains(source, "state.sopScope==='generic'&&isPlatformAdmin()") {
@@ -2302,6 +2308,96 @@ func TestClarifyOptionToggleLogic(t *testing.T) {
 	}
 	if !strings.Contains(v4style, ".issue-clarify-option:hover{") || !strings.Contains(v4style, ".issue-clarify-option.selected{") {
 		t.Fatal("issue-clarify-option must define separate hover and selected rules")
+	}
+}
+
+func TestPlatformFileStorage(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	const script = `
+const assert = require('node:assert/strict');
+const elements = ['endpoint','bucket','accessKey','secretKey'].map(name => ({name, value:''}));
+for (const field of elements) elements[field.name] = field;
+const form = {elements, isConnected:true};
+const controls = {form};
+const panel = {querySelector:key => controls[key] ??= {classList:{toggle(){},remove(){}}}};
+const host = {querySelector:() => panel};
+const off = {enabled:false, endpoint:'', bucket:'', credentialsConfigured:false};
+const on = {enabled:true, endpoint:'https://minio.example.com', bucket:'demo', credentialsConfigured:true};
+const requests = [];
+const state = {currentUser:{id:12, isPlatformAdmin:false}};
+let reply = off, confirmed = false;
+const ctx = {state, URL, lfT:(_,en)=>en, isPlatformAdmin:()=>state.currentUser.isPlatformAdmin,
+  afConfirm:async()=>confirmed, api:async(path,{method,body})=>{
+    requests.push([path,method,JSON.parse(body||'{}')]);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  }};
+require('node:vm').runInNewContext(require('node:fs').readFileSync('app/workbench.js','utf8'),ctx);
+(async()=>{
+  await ctx.loadPlatformStorage(host);
+  assert.equal(requests.length,0);
+  state.currentUser.isPlatformAdmin=true;
+  await ctx.loadPlatformStorage(host);
+  const path='/api/platform/file-storage', badge=controls['[data-location]'], status=controls['[role=status]'];
+  const save=()=>form.onsubmit({preventDefault(){}}), test=()=>controls['[data-test]'].onclick();
+  assert.match(badge.textContent,/MySQL/);
+  assert.match(panel.innerHTML,/Test connection/);
+  assert.equal(panel.innerHTML.match(/type="password"/g).length,2);
+  elements.bucket.value=on.bucket;
+  elements.endpoint.value=on.endpoint;
+  await save();
+  elements.accessKey.value='fixture-a';
+  await test();
+  elements.secretKey.value='fixture-b';
+  for (const url of ['minio.example.com','https://user@example.com','https://example.com/path']) {
+    elements.endpoint.value=url;
+    await save();
+  }
+  assert.equal(requests.length,1);
+  elements.endpoint.value=on.endpoint;
+  reply={ok:false};
+  await test();
+  assert.match(status.textContent,/failed/);
+  reply={ok:true};
+  await test();
+  assert.equal(requests.at(-1)[0],path+'/test');
+  assert.match(badge.textContent,/MySQL/);
+  reply=on;
+  await save();
+  const location={endpoint:on.endpoint,bucket:on.bucket};
+  assert.deepEqual(requests.at(-1),[path,'PUT',{...location,accessKey:'fixture-a',secretKey:'fixture-b'}]);
+  assert.match(badge.textContent,/MinIO/);
+  assert.equal(elements.accessKey.value+elements.secretKey.value,'');
+  await save();
+  assert.deepEqual(requests.at(-1),[path,'PUT',location]);
+  const count=requests.length;
+  elements.bucket.value='other';
+  await save();
+  elements.bucket.value=on.bucket;
+  elements.endpoint.value='https://other.example.com';
+  await test();
+  await controls['[data-disable]'].onclick();
+  assert.equal(requests.length,count);
+  confirmed=true;
+  reply=off;
+  await controls['[data-disable]'].onclick();
+  assert.deepEqual(requests.at(-1),[path,'DELETE',{}]);
+  assert.match(badge.textContent,/MySQL/);
+  reply={};
+  await ctx.loadPlatformStorage(host);
+  assert.match(badge.textContent,/unknown/);
+  reply=Object.assign(Error('fixture-b'),{status:403});
+  await ctx.loadPlatformStorage(host);
+  assert.ok(elements.every(f=>f.disabled));
+  assert.doesNotMatch(status.textContent,/fixture-b/);
+  assert.match(status.textContent,/admin/);
+})().catch(e=>{console.error(e);process.exitCode=1});
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("platform file storage: %v\n%s", err, out)
 	}
 }
 
@@ -2671,7 +2767,7 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 		t.Fatal("#platformRail must sit before .platform-sidebar in DOM")
 	}
 
-	// 2. 日常页面从左侧小栏直达；流程模板、运行记录和定时任务只在设置导航里。
+	// 2. 日常页面从左侧小栏直达；流程模板在设置导航里。
 	for _, view := range []string{"collaboration", "observability", "issues", "approvals", "settings"} {
 		needle := `data-view="` + view + `"`
 		sub := page[railIdx:sidebarIdx]
@@ -2679,7 +2775,7 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 			t.Fatalf("#platformRail must contain %s nav button", needle)
 		}
 	}
-	for _, view := range []string{"sops", "runs", "aiSchedules"} {
+	for _, view := range []string{"sops"} {
 		needle := `data-view="` + view + `"`
 		if strings.Contains(page[railIdx:sidebarIdx], needle) || !strings.Contains(page[sidebarIdx:], needle) {
 			t.Fatalf("%s must be reachable from the settings navigation only", needle)
@@ -2705,8 +2801,11 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 	if strings.Contains(page[sidebarIdx:], `data-view="observability"`) {
 		t.Fatal("settings navigation must not duplicate the 统计 entry")
 	}
-	if !strings.Contains(page[sidebarIdx:], `data-view="runners"`) {
-		t.Fatal("settings navigation must contain the runners entry")
+	for _, v := range []string{"settings", "runs", "aiSchedules", "runners", "projects"} {
+		needle := `data-view="` + v + `"`
+		if !strings.Contains(railNav, needle) || strings.Contains(page[sidebarIdx:], needle) {
+			t.Fatal("duplicate or missing rail destination", v)
+		}
 	}
 
 	// 3. 待我确认按钮包含审批徽标，且底部包含完整个人信息与弹窗入口
@@ -2772,7 +2871,7 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	appJs := string(appJsBytes)
-	if !strings.Contains(appJs, "const noSidebarViews = ['issues', 'approvals', 'observability'];") {
+	if !strings.Contains(appJs, "const noSidebarViews = ['issues', 'approvals', 'observability','projects',...personalViews];") {
 		t.Fatal("app.js must hide the sidebar on the rail-only pages: 需求列表, 待我确认, 统计")
 	}
 	managed := appJs[strings.Index(appJs, "const settingsManagementViews="):]
@@ -2780,7 +2879,7 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 	if strings.Contains(managed, "'observability'") {
 		t.Fatal("统计 must not enter settings management mode")
 	}
-	for _, view := range []string{"'sops'", "'runs'", "'aiSchedules'", "'bots'"} {
+	for _, view := range []string{"'sops'", "'assistant'", "'bots'"} {
 		if !strings.Contains(managed, view) {
 			t.Fatalf("%s moved into the settings sidebar and must enter settings management mode", view)
 		}

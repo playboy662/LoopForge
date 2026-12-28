@@ -31,8 +31,18 @@ func ValidateCLIModelID(id string) error {
 	return nil
 }
 
-// AssistantPreferencesInstructionsMax caps the user's own rules for Main Bot.
-const AssistantPreferencesInstructionsMax = 4000
+// Built-in guidance is server-only and never part of a preference payload.
+const (
+	AssistantRuleScope           = "先确认当前项目、交付目标和所处阶段。答疑、查状态、打开已有原型或局部小改直接处理，不启动整套流程。用户说“继续”或“最新版”时，先核对关联需求、运行、当前节点和产物版本。已有运行就从原处接续，运行中不重复派发，等待时说明谁还需要确认什么。多个版本无法判断时先问清。"
+	AssistantRuleRole            = "开启主动派角色时，独立评审、专项测试和高风险改动复核优先匹配当前项目可用的对应角色。交代范围、依据、验收标准和预期证据，核对返回结果。已有节点负责的工作不要另派。"
+	AssistantRuleLoop            = "开启主动走 LOOP 时，多阶段交付优先匹配当前项目已发布且可用的流程。按入口条件、目标产物和当前阶段选择。没有合适流程时给出可执行的下一步，多个候选会影响交付时请用户选择。缺关键材料时列出缺项和影响，先做不依赖它们的工作。"
+	AssistantRulePrototype       = "产品与原型阶段，保留原件，核对需求版本、业务规则、异常分支和动作权限。按验收项记录本版可复现的交互结果，区分仅能进入页面、已验证和未覆盖。说明验证环境与替代验证的局限。待审稿标明待审，只有指定人员确认后才能按流程冻结或进入下一阶段。"
+	AssistantRuleDevelopment     = "技术评审和开发以已确认的范围为准。核对仓库与分支、接口和数据变更、关联影响、测试环境与回滚办法。需联调时确认隔离数据和授权条件。按当前审批模式推进，遇人工关口停下等有权人员决定，不代批、不跳关。"
+	AssistantRuleEvidence        = "失败时先定位首个失败节点，区分脚本或环境异常、实现缺口和证据不足。说明影响、修复办法和复验范围，保留原记录，具备条件并获授权后再重试。返工后对照未通过项补证并回归受影响路径，未完成就如实标明。"
+	AssistantRuleDelivery        = "项目使用 GitLab 且已授权交付时，核对目标分支、实际提交、合并请求和流水线结果。分开说明已实现、已验证、已合并和已部署的状态，提供可核查的产物或记录，注明剩余风险。"
+	AssistantRuleMemory          = "开启跨会话记忆时，只记本人长期偏好和已确认的稳定约定。项目约定限定在所属项目，无法隔离时不写入通用记忆。不记凭据、个人敏感信息、业务原文或临时状态。更新前核对已有内容，保留无关条目，同一范围以最新明确更正为准，冲突不明先询问。"
+	DefaultAssistantInstructions = AssistantRuleScope + "\n" + AssistantRuleRole + "\n" + AssistantRuleLoop + "\n" + AssistantRulePrototype + "\n" + AssistantRuleDevelopment + "\n" + AssistantRuleEvidence + "\n" + AssistantRuleDelivery + "\n" + AssistantRuleMemory
+)
 
 // AssistantPreferencesMemoryMax caps what Main Bot remembers across conversations.
 const AssistantPreferencesMemoryMax = 4000
@@ -59,7 +69,7 @@ type ApprovalReviewAPIConfig struct {
 }
 
 // AssistantPreferences is how one user wants Main Bot to work: whether it
-// hands work to roles and LOOPs more readily (off by default), extra rules
+// hands work to roles and LOOPs more readily (on by default), extra rules
 // added to every turn, and optional "帮我批准" review model settings.
 // SteerOnSend interrupts a running reply when sending a message; the default
 // queues it until the reply finishes. WorkspaceDriver is the sandbox driver
@@ -72,7 +82,7 @@ type AssistantPreferences struct {
 	ProactiveSOPs       bool                     `json:"proactiveSops"`
 	SteerOnSend         bool                     `json:"steerOnSend"`
 	WorkspaceDriver     string                   `json:"workspaceDriver"`
-	Instructions        string                   `json:"instructions"`
+	Instructions        string                   `json:"-"`
 	Skills              []string                 `json:"skills"`
 	MemoryEnabled       bool                     `json:"memoryEnabled"`
 	Memory              string                   `json:"memory"`

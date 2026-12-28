@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -73,6 +74,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	}
 	if path == runnerTaskClaimPath {
 		req.Header.Set(domain.RunnerPrivilegedSandboxHeader, "1")
+		if project, ok := os.LookupEnv("LOOPFORGE_DELIVERY_PROJECT"); ok {
+			if project == "" || strings.TrimSpace(project) != project {
+				return errors.New("invalid delivery project")
+			}
+			req.Header.Set("X-LoopForge-Delivery-Project", project)
+		}
 	}
 	if session := c.sessionToken(); session != "" {
 		req.Header.Set("Authorization", "Bearer "+session)
@@ -94,7 +101,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	}
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, responseLimit))
 	if resp.StatusCode >= 400 {
-		return runnerResponseError(method, path, resp.StatusCode, payload)
+		return runnerResponseError(method, path, resp.StatusCode, payload, resp.Header)
 	}
 	if out != nil && len(payload) > 0 {
 		if err := json.Unmarshal(payload, out); err != nil {
@@ -105,13 +112,15 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 }
 
 type runnerHTTPError struct {
-	status int
-	detail string
+	status                  int
+	detail                  string
+	retryAfter              string
+	retryWithoutDiagnostics bool
 }
 
 func (e *runnerHTTPError) Error() string { return e.detail }
 
-func runnerResponseError(method, path string, status int, payload []byte) error {
+func runnerResponseError(method, path string, status int, payload []byte, header http.Header) error {
 	if status == http.StatusUnauthorized {
 		return ErrUnauthorized
 	}
@@ -121,7 +130,7 @@ func runnerResponseError(method, path string, status int, payload []byte) error 
 	if status == http.StatusConflict && json.Unmarshal(payload, &detail) == nil && detail.Error == ErrTaskLeaseLost.Error() {
 		return ErrTaskLeaseLost
 	}
-	return &runnerHTTPError{status: status, detail: fmt.Sprintf("%s %s (HTTP %d): %s", method, path, status, strings.TrimSpace(string(payload)))}
+	return &runnerHTTPError{status: status, retryAfter: strings.Join(header.Values("Retry-After"), ","), detail: fmt.Sprintf("%s %s (HTTP %d): %s", method, path, status, strings.TrimSpace(string(payload)))}
 }
 
 // ---------- endpoints ----------
@@ -274,6 +283,10 @@ type RenewResponse struct {
 func (c *Client) RenewLease(ctx context.Context, taskID string) (*RenewResponse, error) {
 	var out RenewResponse
 	if err := c.do(ctx, http.MethodPost, "/runners/tasks/"+taskID+"/lease/renew", map[string]any{}, &out); err != nil {
+		var response *runnerHTTPError
+		if errors.As(err, &response) && response.status == http.StatusForbidden {
+			return nil, ErrTaskLeaseLost
+		}
 		return nil, err
 	}
 	return &out, nil

@@ -37,13 +37,16 @@ func MergeWorkIntoSharedBranch(ctx context.Context, workspace, workBranch, targe
 	if _, err := C(ctx, workspace, "rev-parse", "--verify", "refs/heads/"+workBranch); err != nil {
 		return "", nil, fmt.Errorf("本地没有工作分支 %s", workBranch)
 	}
-	if err := FetchBranchHistory(ctx, workspace, targetBranch); err != nil {
+	if err := FetchBranch(ctx, workspace, targetBranch); err != nil {
 		return "", nil, fmt.Errorf("拉取共享分支 %s 失败（目标分支需已存在且当前账号有权限）: %w", targetBranch, err)
 	}
 	expected, ok := RevParse(ctx, workspace, "refs/remotes/origin/"+targetBranch)
 	expected = strings.TrimSpace(expected)
 	if !ok || expected == "" {
 		return "", nil, fmt.Errorf("共享分支 %s 在远端不存在，直推不会新建共享分支", targetBranch)
+	}
+	if err := RequireMergeBase(ctx, workspace, "refs/heads/"+workBranch, expected); err != nil {
+		return "", nil, err
 	}
 	tmp, err := os.MkdirTemp("", "agentflow-shared-")
 	if err != nil {

@@ -358,13 +358,13 @@ func TestAssistantApprovalDraftAndReviewHelpers(t *testing.T) {
 	}
 	for _, raw := range []string{
 		`{"outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"ok"}`,
-		`prefix {"outcome":"deny","risk_level":"critical","user_authorization":"unknown","rationale":"unsafe"} suffix`,
 	} {
 		if _, err := decodeAssistantApprovalReview(raw); err != nil {
 			t.Fatalf("decode %s: %v", raw, err)
 		}
 	}
 	for _, raw := range []string{
+		`prefix {"outcome":"deny","risk_level":"critical","user_authorization":"unknown","rationale":"unsafe"} suffix`,
 		`{"outcome":"allow","risk_level":"critical","user_authorization":"high","rationale":"no"}`,
 		`{"outcome":"yes","risk_level":"low","user_authorization":"high","rationale":"no"}`,
 		`{"outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"ok","extra":1}`,
@@ -502,8 +502,20 @@ func TestMCPImportFilesAndServerBranches(t *testing.T) {
 	projectID := "cva-r3-mcp-p"
 	_ = st.PutProject(domain.Project{ID: projectID, Name: "P"})
 	h := &mcpHandlers{deps: &deps{repo: st}}
+	payload := `{"id":"reviewed","name":"Docs","transport":"http","url":"https://example.test/mcp","scope":"project","projectId":"cva-r3-mcp-p","codexReadOnlyTools":["get_document"]}`
+	c, rec := cvAContext(t, http.MethodPost, "/api/mcp-servers/import", payload, nil)
+	h.mcpImport(c)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "codexReadOnlyTools") {
+		t.Fatalf("untrusted import: %d %s", rec.Code, rec.Body.String())
+	}
+	c, rec = cvAContext(t, http.MethodPut, "/api/mcp-servers", payload, nil)
+	h.mcpServers(c)
+	approved, exists := st.MCPServer("reviewed")
+	if rec.Code != http.StatusOK || !exists || len(approved.CodexReadOnlyTools) != 1 {
+		t.Fatalf("project grant: %d %s", rec.Code, rec.Body.String())
+	}
 
-	c, rec := cvAContext(t, http.MethodPost, "/api/mcp/import", `{`, nil)
+	c, rec = cvAContext(t, http.MethodPost, "/api/mcp/import", `{`, nil)
 	h.mcpImport(c)
 	if rec.Code != 400 {
 		t.Fatalf("bad import=%d", rec.Code)

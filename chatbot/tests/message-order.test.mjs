@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 // e2e/ui/02-interactions.spec.mjs; this keeps the order visible in CI.
 test("the live reply renders before the run alerts", () => {
   const app = readFileSync(new URL("../src/App.jsx", import.meta.url), "utf8");
-  const live = app.indexOf("<LiveMessage live={chat.live}");
+  const live = app.search(/<LiveMessage\b[^>]*\blive=\{chat\.live\}/);
   const alerts = app.indexOf("<RunAlerts");
   assert.ok(live > 0, "LiveMessage is rendered in the thread");
   assert.ok(alerts > 0, "RunAlerts is rendered in the thread");

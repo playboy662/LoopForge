@@ -71,3 +71,20 @@ func testHTTPSCredentials(token string) map[string]domain.GitHTTPExecutionCreden
 	}
 	return result
 }
+
+func TestLoopSandboxHTTPGrantScope(t *testing.T) {
+	workspace := t.TempDir()
+	scope := "http://gitlab.test:8080"
+	creds := RunCredentials{GitHTTPCredentials: map[string]domain.GitHTTPExecutionCredential{scope: {GitHTTPCredential: domain.GitHTTPCredential{Host: scope, Platform: domain.GitPlatformOther}, Token: "synthetic", ExpiresAt: time.Now().Add(-time.Minute)}}}
+	sandbox := &localSandbox{id: "git-scope", workspace: workspace}
+	ctx := WithSandboxGit(t.Context(), sandbox, creds)
+	// Stop before Git is launched, even if a future change skips validation.
+	if err := os.WriteFile(filepath.Join(workspace, "git"), []byte("#!/bin/sh\nexit 42\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", workspace)
+	_, err := gitwork.Run(ctx, workspace, "ls-remote", "--", scope+"/g/r.git")
+	if err == nil || !strings.Contains(err.Error(), "失效") {
+		t.Fatalf("sandbox HTTP grant missed: %v", err)
+	}
+}

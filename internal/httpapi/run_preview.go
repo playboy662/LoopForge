@@ -27,7 +27,8 @@ func (h *previewsHandlers) previewHost() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if _, _, ok := preview.ParsePreviewPath(c.Request.URL.Path); !ok {
+		token, _, ok := preview.ParsePreviewPath(c.Request.URL.Path)
+		if !ok {
 			if target, stray := svc.StrayNavigationTarget(c.Request); stray {
 				c.Redirect(http.StatusSeeOther, target)
 				c.Abort()
@@ -35,6 +36,22 @@ func (h *previewsHandlers) previewHost() gin.HandlerFunc {
 			}
 			c.Next()
 			return
+		}
+		if authRequired() {
+			_, view, valid := svc.LookupSession(token)
+			if valid {
+				run, err := h.repo.RunHeader(view.RunID)
+				if err == nil && run.ExecutionContext.ProjectID == "" && run.ExecutionContext.IssueID == "" && run.ExecutionContext.ResponsibleUserID == 0 && !run.IsPersonalWorkspace() {
+					run.ExecutionContext.ProjectID = view.ProjectID
+					if view.ProjectID == "" {
+						run.ExecutionContext.ProjectID, err = h.repo.RunWorkflowProjectID(view.RunID)
+					}
+				}
+				if err != nil || run.ID == "" || !h.canReadRun(c.Request, run) {
+					c.AbortWithStatus(http.StatusForbidden)
+					return
+				}
+			}
 		}
 		svc.ServeHTTP(c.Writer, c.Request)
 		c.Abort()

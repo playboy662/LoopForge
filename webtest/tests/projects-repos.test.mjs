@@ -2,16 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, settle } from '../lib/load-app.mjs';
 
-test('current-project shortcut reveals read-only permissions and separates direct runs from requirements', async (t) => {
+test('project settings block viewers and become read-only on ownership loss, with separate run counts', async (t) => {
   const app = await loadApp();
   t.after(app.close);
   app.evaluate(`{
     state.currentView='projects';state.authRequired=true;state.currentUser={id:8};
     Object.assign(state.data.projects[0],{ownerId:2,members:[{userId:8,role:'viewer'}]});
-    state.data.issues=[];state.data.runs=[{id:'run-direct',executionContext:{projectId:'project-1'}}];
+    state.issueSnapshotReady=true;state.data.issues=[];state.data.runs=[{id:'run-direct',executionContext:{projectId:'project-1'}}];
     renderProjectAdmin();
   }`);
-  app.document.querySelector('#currentProjectSettings').click();
+  const shortcut = app.document.querySelector('#currentProjectSettings');
+  assert.equal(shortcut.hidden, true);
+  shortcut.click();
+  app.evaluate("openProjectAdminDetail('project-1')");
+  assert.equal(app.evaluate('state.projectAdminDetailId'), null);
+  app.evaluate('Object.assign(state.data.projects[0],{ownerId:8,members:[]});renderProjectAdmin()');
+  assert.equal(shortcut.hidden, false);
+  shortcut.click();
+  assert.equal(app.document.querySelector('#projectAdminForm [name="name"]').disabled, false);
+  app.evaluate("adoptProjectRoster({...state.data.projects[0],ownerId:2,members:[{userId:8,role:'viewer'}]})");
   const head = app.document.querySelector('#projectAdminHead');
   assert.match(head.textContent, /项目配置只读/);
   assert.match(head.textContent, /0 个需求.*1 次 LOOP 运行/);

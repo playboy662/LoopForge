@@ -165,3 +165,85 @@ func TestLegacyEventPolicyWaitingReminderMarksEndedWait(t *testing.T) {
 		})
 	}
 }
+
+func TestAutomaticApprovalNotices(t *testing.T) {
+	for _, scenario := range []string{"enabled", "legacy", "disabled", "no target", "other project", "revoked", "changed", "disabled after enqueue"} {
+		t.Run(scenario, func(t *testing.T) {
+			svc, provider, bot, run := serviceFixture(t)
+			ctx := context.Background()
+			if _, err := svc.ProcessOne(ctx); err != nil {
+				t.Fatal(err)
+			}
+			provider.sent = 0
+			run.ID = "new-run"
+			run.Events[0].ID = "new-event"
+			run.Events[0].Message = "sensitive question"
+			run.WorkflowSnapshot.Nodes[0].Notifications = nil
+			bot.ApprovalNotices = scenario != "legacy"
+			switch scenario {
+			case "disabled":
+				bot.Enabled = false
+			case "other project":
+				run.ExecutionContext.ProjectID = "unrelated"
+			case "no target":
+				bot.Target = nil
+			}
+			if err := svc.Store.SaveNotificationBot(bot, ""); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := svc.Store.PutRun(run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var rows []domain.NotificationDelivery
+			if err := svc.Store.DB.Where("run_id = ?", run.ID).Find(&rows).Error; err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "legacy", "disabled", "no target", "other project":
+				if len(rows) != 0 {
+					t.Fatalf("unexpected deliveries %d", len(rows))
+				}
+				return
+			case "revoked":
+				bot.ApprovalNotices = false
+			case "disabled after enqueue":
+				bot.Enabled = false
+			case "changed":
+				bot.Target = &domain.BotChat{ID: "another", Type: "group"}
+			}
+			if len(rows) != 2 {
+				t.Fatalf("want one immediate and one reminder, got %d", len(rows))
+			}
+			for _, row := range rows {
+				if row.Origin != domain.NotificationOriginApproval || row.TargetID != "chat" || strings.Contains(row.Content, "sensitive") {
+					t.Fatalf("unexpected notice %v", row)
+				}
+			}
+			if err := svc.Store.SaveNotificationBot(bot, ""); err != nil {
+				t.Fatal(err)
+			}
+			if processed, err := svc.ProcessOne(ctx); !processed || err != nil {
+				t.Fatalf("process %v %v", processed, err)
+			}
+			want := 0
+			if scenario == "enabled" {
+				want = 1
+			}
+			if provider.sent != want {
+				t.Fatalf("sent %d want %d", provider.sent, want)
+			}
+			reminder := requireDeliveryEvent(t, rows, domain.NotificationEventWaitingReminder)
+			if !reminder.NextAttemptAt.Equal(run.Events[0].Timestamp.Add(time.Hour)) {
+				t.Fatal("incorrect reminder time")
+			}
+			if err := svc.Store.DB.Model(&reminder).Update("next_attempt_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+				t.Fatal(err)
+			}
+			if processed, err := svc.ProcessOne(ctx); !processed || err != nil || provider.sent != 2*want {
+				t.Fatalf("reminder processed=%v sent=%d err=%v", processed, provider.sent, err)
+			}
+		})
+	}
+}

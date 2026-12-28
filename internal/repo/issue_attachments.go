@@ -6,7 +6,6 @@ import (
 	"agentflow/internal/domain"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -31,6 +30,7 @@ type IssueAttachment struct {
 }
 
 type issueAttachmentRow struct {
+	ObjectID        string `gorm:"size:32;not null;default:'';comment:文件对象编号，空表示数据库正文" json:"-"`
 	IssueID         string `gorm:"primaryKey;size:64"`
 	IssueAttachment `gorm:"embedded"`
 	Position        int
@@ -51,6 +51,9 @@ func (r *IssuesRepo) IssueAttachments(issueID string) ([]IssueAttachment, error)
 func (r *IssuesRepo) IssueAttachment(issueID, attachmentID string) (IssueAttachment, error) {
 	var row issueAttachmentRow
 	err := r.DB.Where("issue_id = ? AND id = ?", issueID, attachmentID).Take(&row).Error
+	if err == nil {
+		err = loadAsset(r.DB, r.users, row.ObjectID, &row.Data)
+	}
 	return row.IssueAttachment, err
 }
 
@@ -62,6 +65,9 @@ func (r *IssuesRepo) IssueAttachmentsWithData(issueID string) ([]IssueAttachment
 	}
 	out := make([]IssueAttachment, 0, len(rows))
 	for _, row := range rows {
+		if err := loadAsset(r.DB, r.users, row.ObjectID, &row.Data); err != nil {
+			return nil, err
+		}
 		out = append(out, row.IssueAttachment)
 	}
 	return out, nil
@@ -75,6 +81,9 @@ func (r *IssuesRepo) IssueImagesWithData(issueID string) ([]IssueImage, error) {
 	}
 	out := make([]IssueImage, 0, len(rows))
 	for _, row := range rows {
+		if err := loadAsset(r.DB, r.users, row.ObjectID, &row.Data); err != nil {
+			return nil, err
+		}
 		out = append(out, row.IssueImage)
 	}
 	return out, nil
@@ -87,7 +96,7 @@ func (r *IssuesRepo) CreateIssueWithAssets(issue domain.Issue, images []IssueIma
 	if err != nil {
 		return err
 	}
-	return r.DB.Transaction(func(tx *gorm.DB) error {
+	return fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
 		return createIssueWithAssets(tx, issue, images, attachments)
 	})
 }
@@ -98,6 +107,9 @@ func createIssueWithAssets(tx *gorm.DB, issue domain.Issue, images []IssueImage,
 	}
 	for position, image := range images {
 		row := issueImageRow{IssueID: issue.ID, IssueImage: image, Position: position}
+		if err := saveAsset(tx, &row.ObjectID, &row.Data); err != nil {
+			return err
+		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
@@ -107,6 +119,9 @@ func createIssueWithAssets(tx *gorm.DB, issue domain.Issue, images []IssueImage,
 			att.Size = int64(len(att.Data))
 		}
 		row := issueAttachmentRow{IssueID: issue.ID, IssueAttachment: att, Position: position}
+		if err := saveAsset(tx, &row.ObjectID, &row.Data); err != nil {
+			return err
+		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
@@ -118,7 +133,7 @@ func (r *IssuesRepo) AddIssueAttachments(issueID string, attachments []IssueAtta
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var added []IssueAttachment
-	err := r.DB.Transaction(func(tx *gorm.DB) error {
+	err := fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
 		if err := r.lockIssueAttachmentOwner(tx, issueID); err != nil {
 			return err
 		}
@@ -153,6 +168,9 @@ func (r *IssuesRepo) AddIssueAttachments(issueID string, attachments []IssueAtta
 				att.Size = int64(len(att.Data))
 			}
 			row := issueAttachmentRow{IssueID: issueID, IssueAttachment: att, Position: nextPos + i}
+			if err := saveAsset(tx, &row.ObjectID, &row.Data); err != nil {
+				return err
+			}
 			if err := tx.Create(&row).Error; err != nil {
 				return err
 			}
@@ -172,8 +190,11 @@ func (r *IssuesRepo) DeleteIssueAttachment(issueID, attachmentID string) (bool, 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var deleted bool
-	err := r.DB.Transaction(func(tx *gorm.DB) error {
+	err := fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
 		if err := r.lockIssueAttachmentOwner(tx, issueID); err != nil {
+			return err
+		}
+		if err := releaseFiles(tx, "issue_attachments", "issue_id = ? AND id = ?", issueID, attachmentID); err != nil {
 			return err
 		}
 		res := tx.Where("issue_id = ? AND id = ?", issueID, attachmentID).Delete(&issueAttachmentRow{})
@@ -199,7 +220,17 @@ func copyIssueAttachmentsTx(tx *gorm.DB, previousID, nextID string) error {
 	}
 	for _, att := range attachments {
 		att.IssueID = nextID
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&att).Error; err != nil {
+		var exists int64
+		if err := tx.Model(&issueAttachmentRow{}).Where("issue_id = ? AND id = ?", att.IssueID, att.ID).Count(&exists).Error; err != nil {
+			return err
+		}
+		if exists > 0 {
+			continue
+		}
+		if err := saveAsset(tx, &att.ObjectID, &att.Data); err != nil {
+			return err
+		}
+		if err := tx.Create(&att).Error; err != nil {
 			return err
 		}
 	}

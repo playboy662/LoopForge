@@ -28,6 +28,7 @@ type compiledConfig struct {
 	SystemPrompt string
 
 	codexMCPHeaderEnv map[string]string
+	checkCodexTools   bool
 }
 
 func materialize(workspace, invocationID string, ex domain.ExecutorDefinition, a domain.AgentDefinition, assets domain.AgentAssetBundle) (compiledConfig, error) {
@@ -39,6 +40,9 @@ func materializeInvocation(workspace, invocationID string, ex domain.ExecutorDef
 }
 
 func materializeInvocationForDriver(workspace, invocationID string, ex domain.ExecutorDefinition, a domain.AgentDefinition, assets domain.AgentAssetBundle, options InvocationOptions, driver string) (compiledConfig, error) {
+	if options.CodexMCPPolicy != nil && options.stdioBindings == nil && len(assets.MCPServers) > 0 {
+		return compiledConfig{}, fmt.Errorf("Codex MCP 缺少本次运行的授权检查")
+	}
 	invocationID = safeID(invocationID)
 	if invocationID == "" {
 		return compiledConfig{}, fmt.Errorf("empty invocation id")
@@ -177,11 +181,20 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	}
 	// Repository-local MCP configuration is intentionally not discovered. The
 	// Agent definition is the sole allowlist for tools in unattended runs.
+	if p := options.CodexMCPPolicy; p != nil && !p.BrowserVerification {
+		options.BrowserMCP = nil
+	}
+	if p := options.CodexMCPPolicy; p != nil && p.BrowserVerification && (options.BrowserMCP == nil || options.BrowserMCP.ID != BrowserMCPServerID || options.DisableBrowser) {
+		return compiled, fmt.Errorf("已启用浏览器验证，但执行机器未能准备浏览器 MCP，请检查浏览器开关、镜像和运行环境")
+	}
 	mergedMCP := mergeMCPServers(assets.MCPServers, nil)
 	if strings.TrimSpace(options.GateResultPath) != "" {
 		gateServer, err := materializeGateMCP(workspace, configRoot, filepath.Join(".agentflow", "config", agentID, "gate-mcp"), options.GateResultPath, driver)
 		if err != nil {
 			return compiled, err
+		}
+		if options.ReviewDraftKind != "" {
+			gateServer.Environment["AGENTFLOW_REVIEW_DRAFT"] = options.RunID + "/" + options.ReviewDraftKind
 		}
 		mergedMCP = append(mergedMCP, gateServer)
 	}
@@ -190,7 +203,11 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	}
 	compiled.HasMCP = len(mergedMCP) > 0
 	if hint := mcpUsageHint(ex.Kind, mergedMCP, lang); hint != "" {
-		content = append(content, []byte("\n"+hint+browserUsageHint(mergedMCP, lang))...)
+		browserHint := browserUsageHint(mergedMCP, lang)
+		if p := options.CodexMCPPolicy; p != nil && p.BrowserVerification {
+			browserHint = lang.Text("\n浏览器验证仅限导航、等待、页面快照和截图。需点击、填写或提交时请交由人工确认。\n", "\nUse the browser only for navigation, waiting, snapshots and screenshots. Leave clicks, data entry and submissions for human review.\n")
+		}
+		content = append(content, []byte("\n"+hint+browserHint)...)
 		if err := os.WriteFile(agentSystemPath, content, 0o600); err != nil {
 			return compiled, err
 		}
@@ -199,6 +216,9 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		return compiled, err
 	}
 	runtimeMCP := prepareMCPServersForDriver(mergedMCP, driver)
+	if options.stdioBindings != nil {
+		runtimeMCP = scopedStdioLaunchers(runtimeMCP, options.stdioBindings, options.projectEnvNames)
+	}
 	entries, err := mcpConfigEntries(runtimeMCP)
 	if err != nil {
 		return compiled, err
@@ -217,6 +237,9 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		MCPServers: runtimeMCP, GateMCP: strings.TrimSpace(options.GateResultPath) != "",
 		Assets: assets, Compiled: &compiled,
 	})
+	if err == nil && options.CodexMCPPolicy != nil {
+		err = appendCodexPolicy(&compiled, options)
+	}
 	return compiled, err
 }
 

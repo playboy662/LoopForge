@@ -965,13 +965,21 @@ func (r *CatalogRepo) Workflows() []domain.WorkflowDefinition {
 	out := make([]domain.WorkflowDefinition, 0, len(stored)+len(generic))
 	for _, workflow := range stored {
 		workflow = normalizeWorkflowDefinition(workflow)
-		if reserved[workflow.ID] {
+		if reserved[workflow.ID] || IsProjectTestingStage(workflow) {
 			continue
 		}
 		out = append(out, workflow)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
-	return append(out, generic...)
+	// Reserve every installed id, including private stages and retired
+	// templates. Old defaults and snapshots still resolve through Workflow.
+	for _, template := range generic {
+		if reserved[GenericFullDeliveryWorkflowID] && isLegacyDelivery(template.ID) {
+			continue
+		}
+		out = append(out, template)
+	}
+	return out
 }
 
 // Workflow resolves a custom LOOP or a generic_templates row. Generic ids stay
@@ -1531,22 +1539,15 @@ const (
 	requirementWorkflowID = "requirement-development-production"
 )
 
-// DefaultWorkflowID returns the production LOOP to bind when an issue has none.
-// Gongfeng issues use the repair loop; TAPD / local requirements use delivery.
+// Defects never inherit the requirement pipeline. Retired ids remain
+// resolvable for existing tickets, but are no longer implicit choices.
 func DefaultWorkflowID(source, kind string) string {
-	if source == "gongfeng" || kind == "issue" {
-		return issueFixWorkflowID
+	if !domain.IsRequirementWorkItem(domain.Issue{Source: source, Kind: kind}) {
+		return ""
 	}
 	return requirementWorkflowID
 }
 
-// isRequirement reports whether an issue is a requirement (delivery) rather than
-// a defect/repair item.
-func isRequirement(source, kind string) bool {
-	return source != "gongfeng" && kind != "issue"
-}
-
-// bindDefaultWorkflow assigns the LOOP an issue should run when it has none yet.
 func bindDefaultWorkflow(v *domain.Issue, projectWorkflowID, projectIssueWorkflowID string) {
 	if v.Source == "gongfeng" && v.Kind == "" {
 		v.Kind = "issue"
@@ -1554,33 +1555,17 @@ func bindDefaultWorkflow(v *domain.Issue, projectWorkflowID, projectIssueWorkflo
 	if v.WorkflowID != "" {
 		return
 	}
-	if isRequirement(v.Source, v.Kind) {
-		if wf := strings.TrimSpace(projectWorkflowID); wf != "" {
-			v.WorkflowID = wf
-			return
-		}
-	} else if wf := strings.TrimSpace(projectIssueWorkflowID); wf != "" {
-		v.WorkflowID = wf
-		return
-	} else if wf := strings.TrimSpace(projectWorkflowID); wf != "" && isGenericWorkflowID(wf) {
-		// Projects defaulting to a built-in generic template (e.g. the
-		// LoopForge backend delivery LOOP a new project starts with) run their
-		// synced Gongfeng issues on it too; projects bound to a production LOOP
-		// keep the production default below.
-		v.WorkflowID = wf
+	if bindings := v.EffectiveSOPBindings(); len(bindings) > 0 {
+		v.WorkflowID = bindings[0].WorkflowID
 		return
 	}
-	v.WorkflowID = DefaultWorkflowID(v.Source, v.Kind)
-}
-
-// isGenericWorkflowID reports whether the id is one of the platform generic
-// templates stored in generic_templates.
-func isGenericWorkflowID(id string) bool {
-	switch strings.TrimSpace(id) {
-	case GenericBackendDeliveryWorkflowID, GenericProductDeliveryWorkflowID, GenericFrontendDeliveryWorkflowID:
-		return true
-	default:
-		return false
+	if !domain.IsRequirementWorkItem(*v) {
+		v.WorkflowID = strings.TrimSpace(projectIssueWorkflowID)
+		return
+	}
+	v.WorkflowID = strings.TrimSpace(projectWorkflowID)
+	if v.WorkflowID == "" {
+		v.WorkflowID = requirementWorkflowID
 	}
 }
 

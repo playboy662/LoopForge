@@ -214,7 +214,8 @@ func (h *runsHandlers) streamRunEval(c *gin.Context) {
 		case <-notify:
 			return
 		case ev, ok := <-ch:
-			if !ok {
+			run, err := h.repo.RunHeader(id)
+			if !ok || err != nil || run.ID == "" || !h.canReadRun(c.Request, run) {
 				return
 			}
 			writeSSE(c, ev.Type, ev.Payload)

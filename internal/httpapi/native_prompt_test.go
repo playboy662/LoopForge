@@ -99,8 +99,8 @@ func TestNativeShouldRetryTerminal(t *testing.T) {
 	if !nativeShouldRetryTerminal(context.Background(), nil) {
 		t.Fatal("missing tool should retry")
 	}
-	if !nativeShouldRetryTerminal(context.Background(), errors.New("max turns reached")) {
-		t.Fatal("max-turns without submit should retry")
+	if nativeShouldRetryTerminal(context.Background(), errors.New("max turns reached")) {
+		t.Fatal("max-turns must not restart a task")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

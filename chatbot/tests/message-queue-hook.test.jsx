@@ -601,7 +601,11 @@ describe("sending while a reply runs", () => {
     state.sessionSettings = { titleGenerated: true };
     let admit, acceptedId, replyFinished = false;
     const holdFirstResponse = new Promise((resolve) => { admit = resolve; });
+    // Keep the poll from resolving the pending state before the assertion.
+    let resumePoll;
+    const pendingPoll = new Promise((resolve) => { resumePoll = resolve; });
     apiMock.mockImplementation(async (path, options) => {
+      if (acceptedId && path.startsWith("/api/assistant/sessions/s1/generation?")) await pendingPoll;
       if (path === "/api/assistant/sessions/s1/generation" && acceptedId)
         throw Object.assign(Error("回复状态暂不可用"), { status: 503 });
       return originalAPI(path, options);
@@ -630,6 +634,7 @@ describe("sending while a reply runs", () => {
       expect(generationPosts()).toHaveLength(1);
       expect(result.current.queueHeld).toBe(false);
       expect(result.current.queue.map((entry) => entry.text)).toEqual(["排队第二条"]);
+      resumePoll();
       await waitFor(() => expect(sources).toHaveLength(2), { timeout: 3500 });
       expect(result.current.generation?.id).toBe("accepted");
       expect(generationPosts()).toHaveLength(1);

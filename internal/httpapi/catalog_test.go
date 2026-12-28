@@ -684,7 +684,7 @@ func TestCloneAgentMCPServersCopiesByTargetScope(t *testing.T) {
 	}
 	t.Cleanup(func() { s.Close() })
 	for _, server := range []domain.MCPServerDefinition{
-		{ID: "project-source", Name: "Project", Scope: "project", ProjectID: "source", Transport: "http", URL: "https://example.com/project"},
+		{ID: "project-source", Name: "Project", Scope: "project", ProjectID: "source", Transport: "http", URL: "https://example.com/project", CodexReadOnlyTools: []string{"get_document"}},
 		{ID: "personal-source", Name: "Personal", Scope: "personal", OwnerUserID: 2, Transport: "http", URL: "https://example.com/personal"},
 	} {
 		if err := s.PutMCPServer(server); err != nil {
@@ -703,6 +703,10 @@ func TestCloneAgentMCPServersCopiesByTargetScope(t *testing.T) {
 		t.Fatalf("cloned ids = %#v", ids)
 	}
 	project, ok := s.MCPServer(ids[0])
+	original, _ := s.MCPServer("project-source")
+	if len(project.CodexReadOnlyTools) != 0 || len(original.CodexReadOnlyTools) != 1 {
+		t.Fatal("approval must stay with the original project")
+	}
 	if !ok || project.Scope != "project" || project.ProjectID != "target" || project.OwnerUserID != 0 {
 		t.Fatalf("project MCP copy = %+v", project)
 	}

@@ -2,10 +2,20 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
 	"os"
 	goruntime "runtime"
 	"strings"
+	"time"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/observability"
@@ -124,4 +134,75 @@ func WithSandboxCredentials(sandbox Sandbox, credentials RunCredentials) Sandbox
 		return managed
 	}
 	return &managedSandbox{Sandbox: sandbox, workspace: sandbox.Workspace(), credentials: credentials, slots: make(chan struct{}, 1)}
+}
+
+// BindDockerCodexRelay scopes the personal Responses connection to this
+// already-started command. Static sandbox proxy settings would affect every
+// script, so the relay and its random proxy password live only for this exec.
+func BindDockerCodexRelay(ctx context.Context, command CommandSpec, task domain.RunnerTask) (CommandSpec, func(), error) {
+	origin, pin := os.LookupEnv("LOOPFORGE_DELIVERY_CODEX_ORIGIN")
+	upstream, via := os.LookupEnv("LOOPFORGE_DELIVERY_CODEX_PROXY")
+	inv := task.Invocation
+	if (!pin && !via) || inv == nil || command.Provider != "codex" || inv.CredentialSource != domain.RuntimeAuthPersonal || task.Sandbox == nil || task.Sandbox.Profile.Driver != domain.SandboxDriverDocker || command.NetworkIsolated || task.Sandbox.Profile.NetworkDisabled {
+		return command, func() {}, nil
+	}
+	invalid := fmt.Errorf("invalid dedicated Codex Docker route")
+	project, _ := ctx.Value(loopProjectKey{}).(string)
+	target, err := netip.ParseAddrPort(strings.TrimPrefix(origin, "http://"))
+	if err != nil || !target.Addr().Is4() || !target.Addr().IsPrivate() || target.Port() == 0 || origin != "http://"+target.String() || strings.TrimSuffix(strings.TrimSpace(inv.CodexBaseURL), "/") != origin ||
+		project == "" || project != os.Getenv("LOOPFORGE_DELIVERY_PROJECT") || inv.LoopProjectID != project || task.Sandbox.Profile.Privileged || task.Provider != "codex" || command.environment["CODEX_API_KEY"] == "" || os.Getenv("AGENTFLOW_CONVERSATION_RELAY_HOST") != "host.docker.internal" || os.Getenv("AGENTFLOW_CONVERSATION_RELAY_BIND") != "127.0.0.1" {
+		return CommandSpec{}, nil, invalid
+	}
+	proxy, err := netip.ParseAddrPort(strings.TrimPrefix(upstream, "http://"))
+	if err != nil || proxy.Addr().String() != "127.0.0.1" || proxy.Port() == 0 || upstream != "http://"+proxy.String() {
+		return CommandSpec{}, nil, invalid
+	}
+	for _, env := range []map[string]string{task.Sandbox.Profile.Environment, command.environment} {
+		for k, v := range env {
+			switch strings.ToUpper(k) {
+			case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+				if v != "" {
+					return CommandSpec{}, nil, invalid
+				}
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return CommandSpec{}, nil, err
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return CommandSpec{}, nil, err
+	}
+	nonce := rand.Text()
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("runner:"+nonce))
+	transport := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: proxy.String()}), DisableKeepAlives: true}
+	forward := &httputil.ReverseProxy{
+		Transport: transport, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL = &url.URL{Scheme: "http", Host: target.String(), Path: "/responses"}
+			p.Out.Host = target.String()
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				return invalid
+			}
+			return nil
+		},
+	}
+	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx.Err() != nil || r.Method != http.MethodPost || r.RequestURI != origin+"/responses" || r.Host != target.String() || r.Header.Get("Upgrade") != "" || r.Header.Get("Proxy-Authorization") != auth {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		forward.ServeHTTP(w, r)
+	})}
+	go server.Serve(listener)
+	stop := func() { _ = server.Close() }
+	cancel := context.AfterFunc(ctx, stop)
+	addr := fmt.Sprintf("http://runner:%s@host.docker.internal:%d", nonce, listener.Addr().(*net.TCPAddr).Port)
+	local := "localhost,127.0.0.1,::1,host.docker.internal"
+	command.environment = mergeEnvironmentMaps(command.environment, map[string]string{"HTTP_PROXY": addr, "http_proxy": addr, "NO_PROXY": local, "no_proxy": local})
+	command.credentialEnvKeys = append(command.credentialEnvKeys, "HTTP_PROXY", "http_proxy", "CODEX_API_KEY")
+	return command, func() { cancel(); stop() }, nil
 }

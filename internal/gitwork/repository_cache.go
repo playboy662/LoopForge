@@ -42,7 +42,7 @@ func RepositoryCachePath(root, repositoryID string) string {
 	if strings.TrimSpace(root) == "" || !repositoryCacheName.MatchString(id) || strings.Contains(id, "..") {
 		return ""
 	}
-	return filepath.Join(root, id+".git")
+	return filepath.Join(root, "depth-1", id+".git")
 }
 
 // CloneFromRepositoryCache authenticates to the remote and makes an
@@ -69,7 +69,13 @@ func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, b
 			return err
 		}
 		defer unlock()
-		if err := refreshLockedCache(ctx, dir, remote, watch); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := localGit(ctx, "-C", workspace, "check-ref-format", "refs/heads/"+branch); err != nil {
+			return err
+		}
+		if err := refreshLockedCache(ctx, dir, remote, branch, watch); err != nil {
 			return err
 		}
 		root, err := openEmptyCloneDirectory(workspace)
@@ -105,46 +111,33 @@ func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, b
 	})
 }
 
-func refreshLockedCache(ctx context.Context, dir, remote string, watch procwatch.Options) error {
+func refreshLockedCache(ctx context.Context, dir, remote, branch string, watch procwatch.Options) error {
 	configured, err := localGitOutput(ctx, "--git-dir", dir, "config", "--local", "--get", "remote.origin.url")
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err != nil || configured != remote {
-		return replaceLockedCache(ctx, dir, remote, watch)
+		return replaceLockedCache(ctx, dir, remote, branch, watch)
 	}
 	watch.Label = strings.Replace(watch.Label, "克隆", "更新", 1)
-	if _, err := Watch(ctx, dir, watch, "-C", dir, "fetch", "--progress", "--prune", "--force", "--", remote, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"); err != nil {
-		return fmt.Errorf("git fetch: %w", err)
+	ref := "refs/heads/" + branch
+	if _, err := Watch(ctx, dir, watch, "-C", dir, "fetch", "--progress", "--depth=1", "--no-tags", "--", remote, "+"+ref+":"+ref); err != nil {
+		return fmt.Errorf("git fetch %s: %w", branch, err)
 	}
-	// Fetch updates refs but leaves the bare repository's symbolic HEAD intact.
-	// The subsequent clone uses it to construct origin/HEAD.
-	advertised, err := Watch(ctx, dir, watch, "-C", dir, "ls-remote", "--symref", "--", remote, "HEAD")
-	if err != nil {
-		return fmt.Errorf("git ls-remote HEAD: %w", err)
-	}
-	for _, line := range strings.Split(advertised, "\n") {
-		head, ok := strings.CutSuffix(line, "\tHEAD")
-		if !ok || !strings.HasPrefix(head, "ref: refs/heads/") {
-			continue
-		}
-		ref := strings.TrimPrefix(head, "ref: ")
-		if err := localGit(ctx, "--git-dir", dir, "show-ref", "--verify", "--quiet", ref); err != nil {
-			return err
-		}
-		return localGit(ctx, "--git-dir", dir, "symbolic-ref", "HEAD", ref)
-	}
-	return fmt.Errorf("remote does not advertise a symbolic HEAD")
+	return nil
 }
 
-func replaceLockedCache(ctx context.Context, dir, remote string, watch procwatch.Options) error {
+func replaceLockedCache(ctx context.Context, dir, remote, branch string, watch procwatch.Options) error {
 	staging, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".tmp-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(staging)
-	if _, err := Watch(ctx, filepath.Dir(dir), watch, "clone", "--bare", "--no-local", "--progress", "--", remote, staging); err != nil {
+	if _, err := Watch(ctx, filepath.Dir(dir), watch, "clone", "--bare", "--no-local", "--progress", "--depth=1", "--no-tags", "--single-branch", "--branch", branch, "--", remote, staging); err != nil {
 		return fmt.Errorf("git clone --bare: %w", err)
+	}
+	if err := localGit(ctx, "--git-dir", staging, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		return fmt.Errorf("missing remote branch %q: %w", branch, err)
 	}
 	// Use an explicit Git directory for hosts with safe.bareRepository=explicit.
 	if err := localGit(ctx, "--git-dir", staging, "config", "gc.auto", "0"); err != nil {

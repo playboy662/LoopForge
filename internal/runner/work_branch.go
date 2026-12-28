@@ -48,6 +48,16 @@ func (d *Daemon) executeWorkBranchSync(ctx context.Context, task domain.RunnerTa
 	return execResult{status: domain.RunnerTaskSuccess, exitCode: 0, result: string(body)}
 }
 
+func probeRunnerDelivery(ctx context.Context, dir string, r domain.RunnerRepository, inv *domain.RunnerInvocation) error {
+	if r.GitDeliveryError != "" {
+		return fmt.Errorf("%s: %s", r.Name, r.GitDeliveryError)
+	}
+	if err := gitwork.ProbeHTTPDelivery(ctx, dir, r.CloneURL, inv.GitHTTPCredentials); err != nil {
+		return fmt.Errorf("%s: %w", r.Name, err)
+	}
+	return nil
+}
+
 func syncTaskWorkBranches(ctx context.Context, workspace string, inv *domain.RunnerInvocation, push bool, message string) ([]domain.RunnerWorkBranchHead, error) {
 	heads := []domain.RunnerWorkBranchHead{}
 	if inv == nil {
@@ -57,6 +67,20 @@ func syncTaskWorkBranches(ctx context.Context, workspace string, inv *domain.Run
 	ctx = invocationGitHTTPContext(ctx, inv)
 	if strings.TrimSpace(message) == "" {
 		message = "agentflow: " + inv.NodeID + " (" + inv.RunID + ")"
+	}
+	if push {
+		for _, r := range inv.Repositories {
+			if !r.SyncWorkBranch || strings.TrimSpace(r.WorkBranch) == "" {
+				continue
+			}
+			dir := filepath.Join(workspace, safeRunnerRepoDir(r.Dir))
+			if !r.RequireExistingWorkBranch && !gitwork.HasWork(repositoryGitContext(ctx, r), dir, r.Ref) {
+				continue
+			}
+			if err := probeRunnerDelivery(ctx, dir, r, inv); err != nil {
+				return heads, err
+			}
+		}
 	}
 	for _, repo := range inv.Repositories {
 		if !repo.SyncWorkBranch || strings.TrimSpace(repo.WorkBranch) == "" {

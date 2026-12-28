@@ -233,6 +233,9 @@ func (h *assistantHandlers) conversationExecutor(s *AgentToolSession, root strin
 			}
 			var response domain.RunnerWorkspaceResponse
 			for delay := 50 * time.Millisecond; ; delay *= 2 {
+				if callCtx.Err() != nil {
+					return runtime.ConversationProcessResult{}, callCtx.Err()
+				}
 				runner, runnerErr := h.conversationRunner(callCtx, s, checkAccess)
 				if runnerErr != nil {
 					return preDispatchError(runnerErr)
@@ -249,7 +252,7 @@ func (h *assistantHandlers) conversationExecutor(s *AgentToolSession, root strin
 				response, err = h.runnerControls.requestWorkspace(callCtx, s.ExecutionRunnerID, envelope)
 				// The runner returned 429 before handling the request. Retry
 				// with backoff and check the machine again before each send.
-				if err != nil || response.Status != http.StatusTooManyRequests || delay > conversationProcessBusyMaxDelay {
+				if err != nil || !runnerWorkspaceAtCapacity(response) || delay > conversationProcessBusyMaxDelay {
 					break
 				}
 				timer := time.NewTimer(delay)
@@ -572,8 +575,8 @@ func stageConversationToolFiles(root string, files agentToolFiles) (string, stri
 var conversationProcessStopTimeout = 30 * time.Second
 
 // conversationProcessBusyMaxDelay is the longest backoff step while a runner
-// reports its request slots as full (about 6s in total).
-var conversationProcessBusyMaxDelay = 3200 * time.Millisecond
+// reports its request slots as full. Two waits allow three sends.
+const conversationProcessBusyMaxDelay = 100 * time.Millisecond
 
 func waitConversationProcessStop(ctx context.Context, id string, call func(context.Context, runtime.ConversationProcessRequest) (runtime.ConversationProcessResult, error), notify func(bool)) error {
 	waiting := false

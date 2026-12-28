@@ -46,6 +46,7 @@ function host() {
 const dom = {};
 let hashListener = null;
 const ctx = {
+  canOpenView:()=>true,
   URL,
   console, Event,
   state:{projectFilter:"agentflow",currentUser:{id:1},projectAdminDetailId:null,projectAdminTab:"basic",projectDraft:null,projectDraftFor:"",projectDraftBase:null,

@@ -140,6 +140,7 @@ function sidebarViewport() {
     return window;
   }
 }
+const clampSidebarWidth = width => Math.round(Math.min(420, Math.max(220, width)));
 function readSidebarWidth() {
   // Also migrate standalone workbench loads, before the first React render.
   if (localStorage.getItem(sidebarLayoutKey) !== sidebarLayoutVersion) {
@@ -148,8 +149,53 @@ function readSidebarWidth() {
   }
   const saved = Number(localStorage.getItem(sidebarWidthKey));
   return sidebarViewport().matchMedia("(min-width:1001px)").matches && saved
-    ? Math.round(Math.min(420, Math.max(220, saved)))
+    ? clampSidebarWidth(saved)
     : 304;
+}
+// Keep the resize control and its storage in the conversation frame only.
+function ConversationResize({ width, onChange }) {
+  const drag = useRef(null);
+  function save(value) {
+    const next = clampSidebarWidth(value);
+    localStorage.setItem(sidebarWidthKey, String(next));
+    onChange(next);
+  }
+  return (
+    <div
+      className="conversation-resize"
+      role="separator"
+      tabIndex={0}
+      aria-orientation="vertical"
+      aria-label={uiText("调整会话侧栏宽度", "Resize conversation sidebar")}
+      aria-valuemin={220}
+      aria-valuemax={420}
+      aria-valuenow={width}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { id: event.pointerId, offset: event.clientX - width };
+      }}
+      onPointerMove={event => {
+        if (drag.current?.id === event.pointerId)
+          onChange(clampSidebarWidth(event.clientX - drag.current.offset));
+      }}
+      onLostPointerCapture={event => {
+        if (drag.current?.id !== event.pointerId) return;
+        drag.current = null;
+        save(width);
+      }}
+      onDoubleClick={() => {
+        localStorage.removeItem(sidebarWidthKey);
+        onChange(readSidebarWidth());
+      }}
+      onKeyDown={event => {
+        if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        event.preventDefault();
+        save(width + (event.key === "ArrowRight" ? 16 : -16));
+      }}
+    />
+  );
 }
 function useTitleReveal(sessionId, title, revealId) {
   const lastRevealedId = useRef(null);
@@ -229,7 +275,7 @@ function ReplyHeading({ message, steps, deferredActivity, outcome }) {
     </div>
   );
 }
-function AssistantTurn({ message, steps, deferredActivity, assets, projectId, sessionId, local, readOnly, onCLIInstall }) {
+function AssistantTurn({ message, steps, deferredActivity, assets, projectId, sessionId, local, readOnly, canDiagnose, onCLIInstall }) {
   const reply = parseReply(message);
   const outcome = message.failure || message.unfinished === "AI 助手生成失败，请稍后重试" ? "failed"
     : message.unfinished === "生成已停止" ? "cancelled"
@@ -296,7 +342,7 @@ function AssistantTurn({ message, steps, deferredActivity, assets, projectId, se
         containerRef={sourcesRef}
       />
       {message.failure && message.generationId && !local ? (
-        <GenerationDiagnostics sessionId={sessionId} generationId={message.generationId} failure={message.failure} onCLIInstall={onCLIInstall} readOnly={readOnly} />
+        <GenerationDiagnostics canDiagnose={canDiagnose} sessionId={sessionId} generationId={message.generationId} failure={message.failure} onCLIInstall={onCLIInstall} readOnly={readOnly} />
       ) : message.unfinished ? (
         <p className="reply-stopped">{uiText("本轮未完成 · ", "Reply unfinished · ")}{displayCLIInstallNotice(message.unfinished)}</p>
       ) : reply.stopped ? (
@@ -305,7 +351,7 @@ function AssistantTurn({ message, steps, deferredActivity, assets, projectId, se
     </>
   );
 }
-function LiveMessage({ live, generation, finished = false, local = false, readOnly = false, hasKnowledgeRefs = false, approvals = [] }) {
+function LiveMessage({ live, generation, finished = false, canDiagnose, hasKnowledgeRefs = false, approvals = [] }) {
   const steps = live.activity || [];
   const textual = hasTextSegments(steps);
   const outcome = finished ? generation?.status : "";
@@ -359,7 +405,7 @@ function LiveMessage({ live, generation, finished = false, local = false, readOn
           streaming={!finished}
         />
       ) : null}
-      {!finished && !local && !readOnly && generation?.id ? <GenerationDiagnostics sessionId={generation.sessionId} generationId={generation.id} compact /> : null}
+      {!finished && canDiagnose && generation?.id ? <GenerationDiagnostics canDiagnose={canDiagnose} sessionId={generation.sessionId} generationId={generation.id} compact /> : null}
       {finished ? (
         <p className="reply-stopped">
           {generation?.status === "failed" && generation?.error
@@ -435,6 +481,8 @@ function RenameSessionDialog({ session, rename, onClose }) {
 export default function App() {
   const realChat = useChat();
   const chat = useLocalConversations(realChat);
+  const canDiagnose = !!chat.user?.id && chat.user.isPlatformAdmin === true && !chat.user.isGuest &&
+    !chat.local && !chat.readOnly;
   // One poll feeds the cards, the reply status and the tool rows alike.
   const approvals = useNativeApprovals(chat);
   const waitingApproval = Boolean(chat.busy) && approvals.count > 0;
@@ -452,6 +500,7 @@ export default function App() {
     [panelView, setPanelView] = useState("artifacts"),
     [artifactUnread, setArtifactUnread] = useState(0),
     [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth),
+    [canResizeSidebar, setCanResizeSidebar] = useState(() => sidebarViewport().matchMedia("(min-width:1001px)").matches),
     [selectedArtifact, setSelectedArtifact] = useState(null),
     [menu, setMenu] = useState(null),
     [sessionContext, setSessionContext] = useState(null),
@@ -578,14 +627,14 @@ export default function App() {
     activeId: realChat.activeId,
     generation: realChat.generation,
   });
-  const conversationRuns = useConversationRuns(chat.session, runsRefresh);
+  const conversationRuns = useConversationRuns(chat.authPaused ? null : chat.session, runsRefresh, JSON.stringify([chat.user?.id, chat.user?.isPlatformAdmin]));
   // The workspace of this conversation (opened by workbench_workspace_open).
   // Its git state drives the "改动" view of the side panel.
   // Task conversations keep their workspace on the task run; ordinary
   // conversations bind the temporary workspace opened by Main Bot.
   const workspaceRunId =
     chat.session?.workspaceRunId || chat.session?.runId || "";
-  const workspaceChanges = useWorkspaceChanges(workspaceRunId, {
+  const workspaceChanges = useWorkspaceChanges(chat.authPaused ? "" : workspaceRunId, {
     active: panel && panelView === "changes",
   });
   // A finished turn has changed the workspace; refresh the badge and the diff
@@ -663,9 +712,9 @@ export default function App() {
     onRepositorySelection: (id, ids, projectId) =>
       setRepositorySelections((old) => ({ ...old, [id]: { ids, projectId } })),
   };
-  const pinned =
+  const pinned = useMemo(() =>
     pins[chat.user?.id] ||
-    readJSON(`agentflow.native-chat.pins.${chat.user?.id}`, []);
+    readJSON(`agentflow.native-chat.pins.${chat.user?.id}`, []), [pins, chat.user?.id]);
   const currentProject = chat.projects.find((p) => p.id === chat.projectId);
   const projectName =
     currentProject?.name ||
@@ -797,7 +846,10 @@ export default function App() {
   }, [layout]);
   useEffect(() => {
     const wide = sidebarViewport().matchMedia("(min-width:1001px)");
-    const apply = () => setSidebarWidth(readSidebarWidth());
+    const apply = () => {
+      setCanResizeSidebar(wide.matches);
+      setSidebarWidth(readSidebarWidth());
+    };
     const onStorage = (event) => {
       if (
         !event.key ||
@@ -1352,7 +1404,7 @@ export default function App() {
       chat.busy,
     ],
   );
-  const sidebarSections = splitSidebarSections(chat.sessions, chat.projects, {
+  const sidebarSections = useMemo(() => splitSidebarSections(chat.sessions, chat.projects, {
     archived,
     mineOnly,
     currentUserId: chat.user?.id,
@@ -1360,7 +1412,7 @@ export default function App() {
     activeId: chat.activeId,
     hideIdleRuns: true,
     bucket: sidebarTab === "scheduled" ? "scheduled" : "personal",
-  });
+  }), [chat.sessions, chat.projects, archived, mineOnly, chat.user?.id, pinned, chat.activeId, sidebarTab]);
   const scheduledTaskGroups = useMemo(
     () =>
       sidebarTab === "scheduled" && scheduledGroupMode === "task"
@@ -1706,6 +1758,7 @@ export default function App() {
           <HarnessIcon name="panel-left" size={16} />
         </IconButton>
       </header>
+      {sidebar && canResizeSidebar && <ConversationResize width={sidebarWidth} onChange={setSidebarWidth} />}
       <header className="conversation-header">
         <div className="conversation-title">
           {chat.session ? (
@@ -2270,14 +2323,10 @@ export default function App() {
                         stored === undefined
                           ? group.projectId === chat.projectId || !group.projectId
                           : !stored;
-                      const showAll = !!expandedProjects[group.projectId];
-                      const sessions = showAll
-                        ? group.sessions
-                        : previewSessions(
-                            group.sessions,
-                            PROJECT_PREVIEW_LIMIT,
-                            chat.activeId,
-                          );
+                      // Keep the active search result mounted even outside the current page.
+                      const limit = expandedProjects[group.projectId] || PROJECT_PREVIEW_LIMIT;
+                      const sessions = previewSessions(group.sessions, limit, chat.activeId);
+                      const showAll = limit > PROJECT_PREVIEW_LIMIT;
                       const hidden = group.sessions.length - sessions.length;
                       return (
                         <SidebarSection
@@ -2302,11 +2351,11 @@ export default function App() {
                               onClick={() =>
                                 setExpandedProjects((previous) => ({
                                   ...previous,
-                                  [group.projectId]: true,
+                                  [group.projectId]: limit + 60,
                                 }))
                               }
                             >
-                              {showMoreConversations(hidden)}
+                              {hidden > 60 ? uiText("再显示 60 条", "Show 60 more") : showMoreConversations(hidden)}
                             </button>
                           ) : null}
                           {showAll && group.sessions.length > PROJECT_PREVIEW_LIMIT ? (
@@ -2470,6 +2519,7 @@ export default function App() {
                         sessionId={chat.session?.id}
                         local={chat.local}
                         readOnly={chat.readOnly}
+                        canDiagnose={canDiagnose}
                         onCLIInstall={chat.adoptCLIInstall}
                       />
                     ) : null}
@@ -2603,7 +2653,7 @@ export default function App() {
                             label="复制回复"
                           />
                           <MessageInfo message={message} sessionExecutor={chat.session?.executor} />
-                          {!chat.local && !chat.readOnly && message.generationId && !message.failure ? <GenerationDiagnostics sessionId={chat.session.id} generationId={message.generationId} compact /> : null}
+                          {canDiagnose && message.generationId && !message.failure ? <GenerationDiagnostics canDiagnose={canDiagnose} sessionId={chat.session.id} generationId={message.generationId} compact /> : null}
                         </div>
                       </>
                     ) : null}
@@ -2614,7 +2664,7 @@ export default function App() {
               {/* The live reply belongs right under its question. Alerts stay
                   last, so a finished reply does not jump above them. */}
               {chat.busy ? (
-                <LiveMessage live={chat.live} generation={chat.generation} local={chat.local} readOnly={chat.readOnly} hasKnowledgeRefs={Boolean(chat.knowledgeRefs?.length || chat.session?.knowledgeRestricted)} approvals={approvals.items} />
+                <LiveMessage canDiagnose={canDiagnose} live={chat.live} generation={chat.generation} hasKnowledgeRefs={Boolean(chat.knowledgeRefs?.length || chat.session?.knowledgeRestricted)} approvals={approvals.items} />
               ) : chat.generation &&
                 !generationStored(messages, chat.generation) &&
                 !["completed", "running"].includes(chat.generation.status) &&
@@ -2624,8 +2674,6 @@ export default function App() {
                   live={chat.live}
                   generation={chat.generation}
                   finished
-                  local={chat.local}
-                  readOnly={chat.readOnly}
                   hasKnowledgeRefs={Boolean(chat.knowledgeRefs?.length || chat.session?.knowledgeRestricted)}
                 />
               ) : null}
@@ -2633,10 +2681,13 @@ export default function App() {
                 if (follow.current && scroll.current)
                   scroll.current.scrollTop = scroll.current.scrollHeight;
               }} />
-              {!chat.local && !chat.busy && chat.generation?.failure && !messages.some((m) => m.generationId === chat.generation.id && m.failure) ? <GenerationDiagnostics sessionId={chat.session?.id} generationId={chat.generation.id} failure={chat.generation.failure} onCLIInstall={chat.adoptCLIInstall} readOnly={chat.readOnly} /> : null}
-              {!chat.local && !chat.readOnly && !chat.busy && chat.generation?.id && chat.generation.status === "cancelled" && !chat.generation.failure && !messages.some((m) => m.generationId === chat.generation.id) ? <GenerationDiagnostics sessionId={chat.session?.id} generationId={chat.generation.id} compact /> : null}
+              {!chat.local && !chat.busy && chat.generation?.failure && !messages.some((m) => m.generationId === chat.generation.id && m.failure) ? <GenerationDiagnostics canDiagnose={canDiagnose} sessionId={chat.session?.id} generationId={chat.generation.id} failure={chat.generation.failure} onCLIInstall={chat.adoptCLIInstall} readOnly={chat.readOnly} /> : null}
+              {canDiagnose && !chat.busy && chat.generation?.id && chat.generation.status === "cancelled" && !chat.generation.failure && !messages.some((m) => m.generationId === chat.generation.id) ? <GenerationDiagnostics canDiagnose={canDiagnose} sessionId={chat.session?.id} generationId={chat.generation.id} compact /> : null}
               <RunAlerts
+                key={JSON.stringify([chat.user?.id, chat.session?.id])}
+                sessionId={chat.session?.id}
                 runs={conversationRuns}
+                onPreview={openArtifact}
                 user={chat.user}
                 users={chat.users}
                 readOnly={chat.readOnly}

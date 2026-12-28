@@ -196,7 +196,7 @@ func (p *conversationProcess) appendEvent(event domain.TelemetryEvent) {
 		p.events = append(p.events, event)
 		p.bytes += len(event.Message)
 	} else {
-		p.err = "原生进程输出超过缓冲限制"
+		p.err = fmt.Sprintf("原生进程输出超过缓冲限制 (queued_bytes=%d, frame_bytes=%d, events=%d)", p.bytes, len(event.Message), len(p.events))
 		p.cancel()
 	}
 	p.mu.Unlock()
@@ -1043,9 +1043,9 @@ func conversationBinary(provider string) string {
 }
 
 func startConversationRelay(ctx context.Context, token string, forward ConversationToolForward, docker bool) (string, func(), error) {
-	address := "127.0.0.1:0"
-	if docker {
-		address = "0.0.0.0:0"
+	address, err := conversationRelayAddress(docker)
+	if err != nil {
+		return "", nil, err
 	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {

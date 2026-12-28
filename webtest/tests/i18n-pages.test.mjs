@@ -129,14 +129,19 @@ test('English mode translates the queued run detail and its cancel confirmation'
   t.after(() => window.close());
   const runs = await readFile(path.join(WEB_ROOT, 'app', 'runs.js'), 'utf8');
   const callout = runs.match(/function queuedRunCalloutHTML[\s\S]*?\n}/)?.[0] || '';
-  const notes = [...callout.matchAll(/queue='([^']+)'/g)].map(m => m[1]);
-  const tail = callout.match(/\$\{queue\}([^<]+)<\/p>/)?.[1] || '';
-  const heading = callout.match(/<b>([^<]+)<\/b>/)?.[1] || '';
-  assert.equal(notes.length, 3);
-  assert.ok(tail && heading, 'queued run callout copy moved; update this test');
+  const runners = await readFile(path.join(WEB_ROOT, 'app', 'runners.js'), 'utf8');
+  const hint = runners.match(/function runnerSlotReleaseHint[\s\S]*?\n}/)?.[0] || '';
+  const render = vm.runInNewContext(hint + '\n' + callout + '\nqueuedRunCalloutHTML', {lfT: (_, en) => en});
+  const variants = [{}, {executionContext:{executionPool:'project-auto'}}, {concurrencyExempt:true}];
+  const notes = variants.map(run => render(run));
+  assert.equal(new Set(notes).size, 3);
+  for (const note of notes) {
+    assert.doesNotMatch(note, HAN);
+    assert.match(note, /Queued until a slot is available.*active tasks finish.*one idle hour.*restores the workspace/);
+  }
   const confirm = runs.match(/r\.status==='queued'\?'([^']+)'/)?.[1] || '';
   assert.ok(confirm.startsWith('确定取消排队'), 'queued cancel confirmation moved; update this test');
-  for (const text of ['取消排队', confirm, heading, ...notes.map(note => note + tail)]) {
+  for (const text of ['取消排队', confirm]) {
     const english = window.lfTranslate(text);
     assert.doesNotMatch(english, HAN, `${text} -> ${english}`);
   }

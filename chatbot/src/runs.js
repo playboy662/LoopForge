@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, parseReply } from "./api.js";
 import { isEnglishUI, uiText } from "./display-copy.js";
 
@@ -212,50 +212,88 @@ export function isConversationWorkspaceRun(run) {
   );
 }
 
-export function useConversationRuns(session, refreshKey = 0) {
-  const [state, setState] = useState({ sessionId: null, runs: [] });
+const terminal = new Set(["succeeded", "failed", "canceled", "cancelled"]);
+
+// Active runs update quickly. Revalidate settled results independently to
+// pick up external retries and permission changes, including on tab focus.
+export function useConversationRuns(session, refreshKey = 0, viewer = "") {
+  const scope = JSON.stringify([viewer, session?.id, session?.projectId]);
+  const cache = useRef(null);
+  const [state, setState] = useState({ scope: null, runs: [] });
   const ids = useMemo(() => conversationRunIDs(session), [session]);
   const key = ids.join(",");
   useEffect(() => {
-    let current = true,
-      timer;
-    setState((old) => ({
-      sessionId: session?.id,
-      runs:
-        old.sessionId === session?.id
-          ? old.runs.filter((r) => ids.includes(r.id))
-          : [],
-    }));
-    const load = async () => {
-      const rows = await Promise.allSettled(
-        ids.map((id) => api(`/api/runs/${encodeURIComponent(id)}`)),
-      );
-      if (!current) return;
-      const runs = rows
-        .filter((r) => r.status === "fulfilled")
-        .map((r) => r.value)
-        .filter(
-          (run) =>
-            (!session?.projectId ||
-              run.executionContext?.projectId === session.projectId) &&
-            !isConversationWorkspaceRun(run),
-        );
-      setState({ sessionId: session?.id, runs });
-      if (
-        runs.some(
-          (run) =>
-            !["succeeded", "failed", "canceled", "cancelled"].includes(
-              run.status,
-            ),
-        )
-      )
-        timer = setTimeout(load, 2500);
-    };
-    if (ids.length) void load();
-    return () => {
-      current = false;
+    if (cache.current?.scope !== scope || cache.current.refreshKey !== refreshKey)
+      cache.current = { scope, refreshKey, entries: new Map() };
+    const { entries } = cache.current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer, loading = false, pending = false;
+    for (const id of entries.keys()) if (!ids.includes(id)) entries.delete(id);
+    const load = async (force = false) => {
+      if (document.hidden) return;
+      if (loading) { pending ||= force; return; }
+      loading = true;
       clearTimeout(timer);
+      const now = Date.now();
+      await Promise.all(ids.map(async id => {
+        if (!force && entries.get(id)?.due > now) return;
+        try {
+          const run = await api(`/api/runs/${encodeURIComponent(id)}`, { signal, cache: "no-store" });
+          if (signal.aborted) return;
+          const visible = run?.id === id && (!session?.projectId ||
+            run.executionContext?.projectId === session.projectId) && !isConversationWorkspaceRun(run);
+          entries.set(id, { run: visible ? run : null,
+            due: Date.now() + (!visible || terminal.has(run.status) ? 60000 : 2500) });
+        } catch (err) {
+          if (!signal.aborted) entries.set(id, { run: null, due: Date.now() +
+            ([401,403,404].includes(err.status) ? 60000 : 10000) });
+        }
+      }));
+      if (signal.aborted) return;
+      loading = false;
+      setState({ scope, runs: ids.map(id => entries.get(id)?.run).filter(Boolean) });
+      if (pending) { pending = false; void load(true); return; }
+      if (ids.length) {
+        const due = Math.min(...ids.map(id => entries.get(id).due));
+        timer = setTimeout(() => load(), Math.max(0, due - Date.now()));
+      }
     };
-  }, [session?.id, session?.projectId, session?.updatedAt, key, refreshKey]);
-  return state.sessionId === session?.id ? state.runs : [];
+    const refresh = () => { if (!document.hidden) void load(true); };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [scope, key, refreshKey]);
+  return state.scope === scope ? state.runs : [];
+}
+
+export function runArtifact(run, artifact) {
+  const path = artifact.path || artifact.name || "";
+  const name = String(artifact.name || "").trim();
+  const title = name && !/^review-[a-f0-9]{64}$/.test(name) && !/[\\/]/.test(name) && !/^[a-f0-9]{12,}(?:\.[a-z]+)?$/i.test(name)
+    ? name : String(path || "").split(/[\\/]/).filter(Boolean).at(-1) || uiText("节点产物", "Step artifact");
+  const isHtml =
+    /^text\/html\b/i.test(artifact.mediaType || "") ||
+    /\.html?$/i.test(path);
+  const kind = isHtml
+    ? "html"
+    : /\.svg$/i.test(path)
+      ? "svg"
+      : /\.mmd$/i.test(path)
+        ? "mermaid"
+        : "attachment";
+  return {
+    ...artifact,
+    name: title,
+    kind,
+    url: `/api/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(artifact.id)}`,
+    mimeType: artifact.mediaType,
+    source: isHtml ? "HTML 原型" : "节点产物",
+  };
 }

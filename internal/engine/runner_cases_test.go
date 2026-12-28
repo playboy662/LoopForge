@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -270,7 +271,7 @@ func TestRunnerDispatchEarlyAndCanceledPaths(t *testing.T) {
 	}
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
-	if _, err := e.dispatchRunnerScript(ctx, r.ID, run, run.Generation, "script", "workspace", "python", "print('x')", "", nil, sb, "", "", "", domain.AgentAssetBundle{}, func(domain.TelemetryEvent) {}); !errors.Is(err, context.Canceled) {
+	if _, err := e.dispatchRunnerScript(ctx, r.ID, run, run.Generation, "script", "script-1-1", "workspace", "python", "print('x')", "", nil, sb, "", "", "", domain.AgentAssetBundle{}, func(domain.TelemetryEvent) {}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("script cancel = %v", err)
 	}
 	ctx, cancel = context.WithCancel(context.Background())
@@ -320,5 +321,126 @@ func TestWorkspaceCheckpointHandlerRunnerValidation(t *testing.T) {
 	e.WorkspaceCheckpointTransport = nil
 	if rec := call("secret", body); rec.Code != 503 {
 		t.Fatalf("missing transport = %d", rec.Code)
+	}
+}
+
+// This uses only synthetic bytes. Queue and re-read the actual runner payload
+// before materializing it, so a missing file in transit cannot pass the test.
+func TestDeliveryRunnerStandards(t *testing.T) {
+	e, s := cvEEngine(t)
+	runner := cvERunner(t, e, "stage-runner", domain.RunnerStatusOnline, "terminal", "codex")
+	p := domain.Project{ID: "clean-project", Name: "Test", OwnerID: 1, WorkflowID: repo.DeliveryTestingTemplateID}
+	const skillID = "delivery-std-pc-admin-ui"
+	files := []repo.SkillFileInput{}
+	for _, name := range []string{"SKILL.md", "references/components.md", "references/reference-workflow.md", "references/visual-layout.md", "assets/rbac-reference/index.html", "assets/rbac-reference/style.css", "assets/rbac-reference/app.js", "assets/rbac-reference/codicon.ttf", "assets/rbac-reference/CODICON-LICENSE.txt", "scripts/build-single-html.py"} {
+		body := []byte("synthetic " + name)
+		if strings.HasSuffix(name, ".ttf") {
+			body = []byte{0, 1, 2, 255}
+		}
+		files = append(files, repo.SkillFileInput{Path: name, Content: body})
+	}
+	if err := s.PutSkillSnapshot(domain.SkillDefinition{ID: skillID, Name: "shadow", ProjectID: "platform"}, files, true); err != nil {
+		t.Fatal(err)
+	}
+	skill := domain.SkillDefinition{ID: skillID, Name: "fixture", FileRefs: s.SkillFileRefs(skillID)}
+	const developmentID = "delivery-std-development-check"
+	const briefID = "delivery-std-brief"
+	rule := domain.RuleDefinition{ID: "delivery-std-boundaries", Name: "fixture", Content: "synthetic standard"}
+	for _, id := range []string{repo.DeliveryProductID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID} {
+		role := domain.AgentDefinition{ID: id + "-role", Name: "fixture", Rules: []string{rule.ID}, Skills: []string{skillID}}
+		nodeID := map[string]string{repo.DeliveryProductID: "prototype", repo.DeliveryDevelopmentID: "implement", repo.DeliveryTestingTemplateID: "test"}[id]
+		wf := domain.WorkflowDefinition{ID: id, Name: id, Generic: true, Status: "published", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{{ID: nodeID, Name: nodeID, Type: "agent", AgentID: role.ID}}}
+		row := repo.GenericTemplate{Workflow: wf, Agents: []domain.AgentDefinition{role}}
+		if id == repo.DeliveryProductID {
+			row.Skills = []domain.SkillDefinition{skill, {ID: briefID, Name: "brief", Content: "only the product manager"}}
+			manager := domain.AgentDefinition{ID: "product-manager", Name: "manager", Rules: []string{rule.ID}, Skills: []string{briefID}}
+			row.Agents = append(row.Agents, manager)
+			row.Workflow.Nodes = append(row.Workflow.Nodes, domain.WorkflowNode{ID: "design", Name: "design", Type: "agent", AgentID: manager.ID})
+			row.Rules = []domain.RuleDefinition{rule}
+		} else if id == repo.DeliveryDevelopmentID {
+			row.Agents[0].Skills = append(row.Agents[0].Skills, developmentID)
+			row.Skills = []domain.SkillDefinition{{ID: developmentID, Name: "development", Content: "only the developer"}}
+		}
+		if err := s.PutGenericTemplate(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.BindDeliveryProject(p, true, false); err != nil {
+		t.Fatal(err)
+	}
+	parentRun := cvERunnerRun("full", runner.ID)
+	parentRun.ExecutionContext.ProjectID = p.ID
+	parentRun.WorkflowID, parentRun.WorkflowSnapshot.ID = repo.GenericFullDeliveryWorkflowID, repo.GenericFullDeliveryWorkflowID
+	leaseRunnerDispatch(t, e, parentRun)
+	for _, id := range []string{repo.DeliveryProductID, repo.DeliveryDevelopmentID, repo.DeliveryTestingID(p.ID)} {
+		wf, ok := s.Workflow(id)
+		if !ok {
+			t.Fatal(id)
+		}
+		for _, node := range wf.Nodes {
+			role, ok := workflowAgent(s, wf, node.AgentID)
+			if !ok {
+				t.Fatal("stage role unavailable")
+			}
+			for _, parent := range []string{"", "full"} {
+				run := cvERunnerRun("fixture-"+id+parent+node.ID, runner.ID)
+				run.WorkflowID, run.WorkflowSnapshot = id, wf
+				run.ExecutionContext.ParentRunID, run.ExecutionContext.ProjectID = parent, p.ID
+				run = leaseRunnerDispatch(t, e, run)
+				assets, err := e.executionAssets(t.Context(), role, run, wf, node)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				sb := &runEnvironment{}
+				sb.credentials.Codex.APIKey = "fixture-only"
+				opts := runtime.InvocationOptions{DisableBrowser: true}
+				ex := domain.ExecutorDefinition{ID: "codex", Kind: "codex", Binary: "codex"}
+				if _, err := e.dispatchRunnerTask(ctx, runner.ID, run, run.Generation, node, sb, "workspace", ex, role, assets, "fixture", "inv", opts, nil); !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				var inv *domain.RunnerInvocation
+				for _, task := range s.RunnerTasks() {
+					if task.RunID == run.ID {
+						inv = task.Invocation
+					}
+				}
+				if inv == nil || len(inv.Agent.Skills) != len(role.Skills) || len(inv.Assets.Skills) != len(role.Skills) || len(inv.Assets.Rules) != 1 {
+					t.Fatal("missing runner standards")
+				}
+				dir := t.TempDir()
+				if _, err := e.runner.PrepareRemote(dir, runtime.RemoteInvocation{InvocationID: inv.InvocationID, Executor: inv.Executor, Agent: inv.Agent, Assets: inv.Assets, Options: opts, Prompt: "fixture"}); err != nil {
+					t.Fatal(err)
+				}
+				root := filepath.Join(dir, ".agentflow", role.ID)
+				prompt, err := os.ReadFile(filepath.Join(root, "agent-system.md"))
+				if err != nil || !strings.Contains(string(prompt), rule.Content) || strings.Contains(string(prompt), developmentID) != (node.ID == "implement") || strings.Contains(string(prompt), briefID) != (node.ID == "design") {
+					t.Fatal("role does not see standard")
+				}
+				if node.ID == "design" {
+					if strings.Contains(string(prompt), skillID) || len(inv.Assets.SkillFiles) != 0 {
+						t.Fatal("manager received design files")
+					}
+					continue
+				}
+				if !strings.Contains(string(prompt), skillID) || len(inv.Assets.SkillFiles[skillID]) != len(files) {
+					t.Fatal("missing PC samples")
+				}
+				for _, f := range files {
+					body, err := os.ReadFile(filepath.Join(root, "skills", skillID, f.Path))
+					if err != nil || !strings.Contains(string(body), string(f.Content)) {
+						t.Fatalf("missing %s: %v", f.Path, err)
+					}
+				}
+			}
+		}
+	}
+	if err := s.DeleteSkillFile(skillID, "assets/rbac-reference/style.css"); err != nil {
+		t.Fatal(err)
+	}
+	wf, _ := s.Workflow(repo.DeliveryDevelopmentID)
+	if err := ValidateWorkflowEnabledForProject(s, wf, p.ID, ""); err == nil || !strings.Contains(err.Error(), "style.css") {
+		t.Fatalf("missing sample not blocked: %v", err)
 	}
 }

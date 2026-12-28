@@ -121,6 +121,73 @@ func TestWorkflowRunPreflightIsReadOnly(t *testing.T) {
 	}
 }
 
+func TestWorkflowArchiveIssueBindings(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, runStatus string
+		direct, combo           bool
+		want                    int
+	}{
+		{"done-both", "done", "succeeded", true, true, http.StatusOK},
+		{"done-direct", "done", "succeeded", true, false, http.StatusOK},
+		{"done-combo", "done", "succeeded", false, true, http.StatusOK},
+		{"closed", "closed", "succeeded", true, true, http.StatusOK},
+		{"other-status", "completed", "succeeded", true, true, http.StatusConflict},
+		{"open-direct", "todo", "succeeded", true, false, http.StatusConflict},
+		{"open-combo", "in_progress", "succeeded", false, true, http.StatusConflict},
+		{"active", "done", "running", true, true, http.StatusConflict},
+		{"waiting", "done", "waiting", false, true, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := repo.OpenTest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.Close)
+			wf := domain.WorkflowDefinition{
+				ID: "archive-history", Name: "Archive history", ProjectID: "platform", Status: "published",
+				SandboxProfileID: repo.TestNativeSandboxID,
+				Nodes:            []domain.WorkflowNode{{ID: "gate", Name: "Confirm", Type: "approval"}},
+			}
+			if err := store.PutWorkflow(wf); err != nil {
+				t.Fatal(err)
+			}
+			wf, _ = store.Workflow(wf.ID)
+			issue := domain.Issue{ID: "history", ProjectID: wf.ProjectID, Title: "History", Status: tc.status}
+			if tc.direct {
+				issue.WorkflowID = wf.ID
+			}
+			if tc.combo {
+				issue.SOPBindings = []domain.IssueSOPBinding{{WorkflowID: wf.ID, Order: 1}}
+			}
+			if err := store.PutIssue(issue); err != nil {
+				t.Fatal(err)
+			}
+			issue, _ = store.Issue(issue.ID)
+			run := domain.Run{ID: "history-run", WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: tc.runStatus}
+			if err := store.PutRun(run); err != nil {
+				t.Fatal(err)
+			}
+			execution := engine.New(store, runtime.NewManager(t.TempDir()))
+			execution.ConfigureExecution("", "", 0, false)
+			handler := New(store, execution, tracker.NewService(), "", "")
+			wf.Status = "archived"
+			requestJSON[map[string]any](t, handler, http.MethodPut, "/api/workflows", wf, tc.want)
+			saved, ok := store.Workflow(wf.ID)
+			if !ok || (saved.Status == "archived") != (tc.want == http.StatusOK) {
+				t.Fatalf("unexpected workflow status %q", saved.Status)
+			}
+			got, ok := store.Issue(issue.ID)
+			if !ok || got.Status != issue.Status || got.WorkflowID != issue.WorkflowID || len(got.SOPBindings) != len(issue.SOPBindings) || (tc.combo && got.SOPBindings[0].WorkflowID != wf.ID) {
+				t.Fatal("archive changed requirement or bindings")
+			}
+			history, ok := store.Run(run.ID)
+			if !ok || history.Status != run.Status || history.WorkflowID != wf.ID || history.WorkflowSnapshot.Status != "published" || len(store.Runs()) != 1 {
+				t.Fatal("archive changed run history")
+			}
+		})
+	}
+}
+
 func TestWorkflowArchiveRetainsDefinitionAndBlocksNewRuns(t *testing.T) {
 	store, err := repo.OpenTest()
 	if err != nil {

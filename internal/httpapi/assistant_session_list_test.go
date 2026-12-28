@@ -111,7 +111,7 @@ func TestAssistantSessionListPreservesVisibilityAndMetadata(t *testing.T) {
 		{ID: prefix + "owned", OwnerID: viewer.ID},
 		{ID: prefix + "member", OwnerID: owner.ID, Members: []domain.ProjectMember{{UserID: viewer.ID, Role: "member"}}},
 		{ID: prefix + "private", OwnerID: owner.ID},
-		{ID: prefix + "open"},
+		{ID: prefix + "open"}, // No owner or members does not imply public access.
 		{ID: prefix + "members-only", Members: []domain.ProjectMember{{UserID: owner.ID, Role: "member"}}},
 	}
 	ids := map[string]string{}
@@ -157,9 +157,9 @@ func TestAssistantSessionListPreservesVisibilityAndMetadata(t *testing.T) {
 		user domain.User
 		keys []string
 	}{
-		{"member", viewer, []string{"owned", "member", "open", "branch", "personal"}},
-		{"owner", owner, []string{"member", "private", "open", "members-only", "branch", "foreign"}},
-		{"outsider", domain.User{ID: 103, LoginName: "session-list-outsider"}, []string{"open"}},
+		{"member", viewer, []string{"owned", "member", "branch", "personal"}},
+		{"owner", owner, []string{"member", "private", "members-only", "branch", "foreign"}},
+		{"outsider", domain.User{ID: 103, LoginName: "session-list-outsider"}, nil},
 		{"admin", domain.User{ID: 104, LoginName: "example-maintainer"}, []string{"owned", "member", "private", "open", "members-only", "branch"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

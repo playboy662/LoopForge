@@ -499,3 +499,33 @@ test('the token list is only fetched once 访问密钥 is opened', async (t) => 
   await settle(4);
   assert.equal(tokenCalls(), 1, 'repaints reuse the loaded list');
 });
+
+test('personal access keys open from the rail and on reload without granting management access', async (t) => {
+  for (const role of ['member', 'admin', 'guest']) {
+    const user = { id: 7, loginName: 'reviewer', isGuest: role === 'guest', isPlatformAdmin: role === 'admin' };
+    const routes = [{ path: '/api/auth/current', body: { user, authRequired: false } }, { path: '/api/auth/tokens', body: [] }];
+    const app = await loadApp({ routes, hash: '#/settings' });
+    t.after(app.close);
+    const button = app.document.querySelector('#platformRail [data-view="guide"]');
+    assert.equal(button.hidden, false);
+    assert.equal(button.querySelector('.rail-label').textContent, '访问密钥');
+    const machine = app.document.querySelector('#platformRail [data-view="runners"]');
+    assert.deepEqual([machine.textContent.trim(), machine.getAttribute('aria-label'), machine.dataset.tooltip], Array(3).fill('配置机器'));
+    button.click();
+    await settle();
+    assert.equal(app.window.location.hash, '#/guide');
+    const reload = await loadApp({ routes, hash: app.window.location.hash });
+    t.after(reload.close);
+    for (const page of [app, reload]) {
+      assert.equal(page.evaluate('activeViewName()'), 'guide');
+      assert.equal(page.document.body.classList.contains('management-mode'), false);
+      assert.equal(page.document.querySelector('#configurationNav').hidden, !user.isPlatformAdmin);
+      for (const name of ['platform', 'assistant', 'management']) {
+        assert.equal(page.evaluate(`canOpenView('${name}')`), user.isPlatformAdmin, name);
+      }
+      const calls = page.router.calls.filter(c => c.path === '/api/auth/tokens');
+      assert.deepEqual(calls.map(c => c.method), user.isGuest ? [] : ['GET']);
+      assert.ok(page.document.querySelector(user.isGuest ? '[data-access-login]' : '#accessTokenForm'));
+    }
+  }
+});

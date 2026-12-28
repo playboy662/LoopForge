@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -265,7 +266,7 @@ func TestSOPNodeReattachesChildAfterDrain(t *testing.T) {
 		if nr := got.Nodes["sub"]; nr != nil && nr.ChildRunID != "" {
 			childID = nr.ChildRunID
 			c, _ := s.RunState(childID)
-			return c.Nodes["wait"] != nil && c.Nodes["wait"].Status == "running"
+			return c.Nodes["wait"] != nil && c.Nodes["wait"].Status == "running" && c.Nodes["wait"].LocalDispatch == "started"
 		}
 		return false
 	})
@@ -283,10 +284,23 @@ func TestSOPNodeReattachesChildAfterDrain(t *testing.T) {
 	if claimed := b.ResumeInterruptedRuns(); len(claimed) != 2 {
 		t.Fatalf("claimed %v", claimed)
 	}
+	// The old worker had dispatched a command. A takeover may reattach
+	// the child, but must not execute that command again without a decision.
+	stopped := waitRun(t, s, run.ID, 5*time.Second, func(got domain.Run) bool { return got.Status == "failed" })
+	c, _ := s.RunState(childID)
+	if stopped.Nodes["sub"].ChildRunID != childID || c.Status != "failed" || c.Nodes["wait"].Attempt != 1 || !strings.Contains(c.Nodes["wait"].Error, "停止自动重放") {
+		t.Fatalf("unexpected takeover: %s %+v", c.Status, c.Nodes["wait"])
+	}
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := b.Retry(childID, "wait", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	got := waitRun(t, s, run.ID, 5*time.Second, func(got domain.Run) bool { return got.Status == "succeeded" })
+	if retried, _ := s.RunState(childID); retried.Nodes["wait"].Attempt != 2 {
+		t.Fatal("explicit retry must execute exactly once")
+	}
 	if got.Nodes["sub"].ChildRunID != childID {
 		t.Fatalf("parent started a new child %s instead of %s", got.Nodes["sub"].ChildRunID, childID)
 	}
@@ -569,9 +583,27 @@ func TestSOPChildRetryResumesFailedParent(t *testing.T) {
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A failed parent has released its slot. Fill the pool before retrying
+	// the child and verify that neither node runs ahead of admission.
+	for i := range repo.ProjectRunLimit {
+		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("block-%d", i), Status: "waiting"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := e.Retry(childID, "check", "", ""); err != nil {
 		t.Fatal(err)
 	}
+	queued, _ := s.RunState(run.ID)
+	parked, _ := s.RunState(childID)
+	if queued.Status != "queued" || queued.OwnerInstanceID != "" || parked.Status != "waiting" || parked.AdmissionState != repo.AwaitingParentAdmission || parked.OwnerInstanceID != "" || parked.Nodes["check"].Attempt != 1 {
+		t.Fatalf("unexpected queued parent/child: %s %s %s", queued.Status, parked.Status, parked.AdmissionState)
+	}
+	blocker, _ := s.RunState("block-0")
+	blocker.Status = "succeeded"
+	if err := s.PutRun(blocker); err != nil {
+		t.Fatal(err)
+	}
+	e.ResumeInterruptedRuns()
 	got := waitRun(t, s, run.ID, 5*time.Second, func(got domain.Run) bool { return got.Status == "succeeded" })
 	if got.Nodes["sub"].ChildRunID != childID || childRunsOf(s, run.ID) != 1 {
 		t.Fatalf("child=%s runs=%d", got.Nodes["sub"].ChildRunID, childRunsOf(s, run.ID))

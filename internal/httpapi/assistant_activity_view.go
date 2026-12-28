@@ -42,6 +42,14 @@ func previewAssistantActivity(message *domain.AssistantMessage) {
 func restoreAssistantActivities(messages, stored []domain.AssistantMessage) bool {
 	for i := range messages {
 		message := &messages[i]
+		// A non-admin can send back only the public failure summary. Preserve
+		// the original classification when appending to the same saved turn.
+		if i < len(stored) && message.Role == "assistant" && stored[i].Role == "assistant" &&
+			message.GenerationID != "" && message.GenerationID == stored[i].GenerationID &&
+			message.Failure != nil && stored[i].Failure != nil && message.Content == stored[i].Content {
+			message.Failure = stored[i].Failure
+			message.Unfinished = stored[i].Unfinished
+		}
 		if i < len(stored) && message.Role == "assistant" && stored[i].Role == "assistant" && stored[i].ActivityRef != "" {
 			if message.ActivityRef != "" && message.ActivityRef != stored[i].ActivityRef {
 				return false

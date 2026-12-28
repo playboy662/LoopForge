@@ -92,6 +92,7 @@ type AgentToolSession struct {
 	workspaceTurn  *assistantWorkspaceTurn
 	// The rest of this turn stays in platform mode after a startup failure.
 	workspaceStartFailed atomic.Bool
+	nonTerminalCalled    atomic.Bool
 
 	SpaceID string
 	Surface string // entry of the turn; see sopDesigner

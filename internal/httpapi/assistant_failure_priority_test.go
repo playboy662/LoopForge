@@ -54,6 +54,7 @@ func TestAssistantFailureClassifiesErrorBeforeStderrNoise(t *testing.T) {
 		// OpenAI reports an exhausted quota as HTTP 429 insufficient_quota:
 		// the quota wording outranks the rate-limit status it arrives with.
 		{"openai 429 insufficient quota", errors.New(`unexpected status 429 Too Many Requests: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}`), "QUOTA_EXCEEDED"},
+		{"workspace credits exhausted", errors.New("turn.failed: workspace out of credits"), "QUOTA_EXCEEDED"},
 		{"429 with quota code", errors.New("429 Too Many Requests: insufficient_quota"), "QUOTA_EXCEEDED"},
 		{"429 quota in stderr", errors.New("exit status 1; stderr=429 Too Many Requests: insufficient_quota"), "QUOTA_EXCEEDED"},
 		{"401 billing account", errors.New("401 Unauthorized: billing account disabled"), "QUOTA_EXCEEDED"},

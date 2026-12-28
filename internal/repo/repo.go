@@ -147,6 +147,7 @@ type RunsRepo struct {
 
 // RunnersRepo owns the CLI runner registry, runner tasks and runner events.
 type RunnersRepo struct {
+	scope *executionScope
 	*deps
 	projects *ProjectsRepo
 }
@@ -234,7 +235,7 @@ func newStore(db *gorm.DB) *Store {
 	s.SpacesRepo = &SpacesRepo{deps: d}
 	s.KnowledgeRepo = &KnowledgeRepo{deps: d}
 	s.EvolutionRepo = &EvolutionRepo{deps: d, catalog: s.CatalogRepo}
-	s.PlatformSettingsRepo = &PlatformSettingsRepo{deps: d}
+	s.PlatformSettingsRepo = &PlatformSettingsRepo{deps: d, users: s.UsersRepo}
 	s.SSHHostTrustRepo = &SSHHostTrustRepo{deps: d}
 	s.HTTPSHostTrustRepo = &HTTPSHostTrustRepo{deps: d}
 	return s
@@ -243,6 +244,10 @@ func newStore(db *gorm.DB) *Store {
 // Open connects the store to MySQL, which is where all state lives. An empty
 // DSN is a configuration error, not a reason to invent state somewhere else.
 func Open(dsn string) (*Store, error) {
+	scope, err := readExecutionScope()
+	if err != nil {
+		return nil, err
+	}
 	dsn = strings.TrimSpace(dsn)
 	if dsn == "" {
 		dsn = strings.TrimSpace(os.Getenv("AGENTFLOW_MYSQL_DSN"))
@@ -273,6 +278,7 @@ func Open(dsn string) (*Store, error) {
 		}
 	}
 	s := newStore(db)
+	s.RunnersRepo.scope = scope
 	// Incremental DDL only (missing columns/tables/indexes) via gorm's
 	// migrator. Schema baselines, data migrations and seed data are NOT run
 	// from code: they are plain SQL scripts under migrations/, applied

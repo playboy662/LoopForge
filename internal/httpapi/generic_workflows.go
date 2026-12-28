@@ -8,6 +8,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
+	"agentflow/internal/repo"
 )
 
 // adoptGenericWorkflow clones a built-in generic template into a project: the
@@ -34,10 +35,18 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 			return domain.WorkflowDefinition{}, fmt.Errorf("沙箱 %q 已禁用，请先启用或更换沙箱", p.ID)
 		}
 	}
-	if err := ensureDefaultProjectMCPs(h.repo, projectID); err != nil {
-		return domain.WorkflowDefinition{}, fmt.Errorf("安装默认 MCP: %w", err)
+	if repo.IsDeliveryStage(template.ID) {
+		return domain.WorkflowDefinition{}, errors.New("该阶段可直接从需求运行，无需复制。要复制组合请选 00 完整交付")
 	}
-	h.configureSync(h.repo.SyncConfig())
+	save := h.repo.PutWorkflow
+	if template.ID == repo.GenericFullDeliveryWorkflowID {
+		save = func(w domain.WorkflowDefinition) error { return h.repo.CopyDeliveryWorkflow(w, "") }
+	} else {
+		if err := ensureDefaultProjectMCPs(h.repo, projectID); err != nil {
+			return domain.WorkflowDefinition{}, fmt.Errorf("安装默认 MCP: %w", err)
+		}
+		h.configureSync(h.repo.SyncConfig())
+	}
 	agents, err := h.cloneGenericTemplateAgents(template.ID, projectID, lang)
 	if err != nil {
 		return domain.WorkflowDefinition{}, err
@@ -66,7 +75,7 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 			adopted.Nodes[index].AgentID = target
 		}
 	}
-	if err := h.repo.PutWorkflow(adopted); err != nil {
+	if err := save(adopted); err != nil {
 		// Deliberately no compensation deletes here. The cloned roles, rules
 		// and skills may already be referenced by a concurrent adoption that
 		// succeeded (or is still running), and deleting them would break that

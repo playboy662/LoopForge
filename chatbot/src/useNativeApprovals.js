@@ -34,7 +34,7 @@ export function useNativeApprovals(chat) {
   const id = chat?.session?.id;
   const userId = chat?.user?.id;
   const generationId = chat?.generation?.id;
-  const enabled = Boolean(id) && !chat?.local && !chat?.readOnly && Boolean(chat?.busy);
+  const enabled = !chat?.authPaused && Boolean(id) && !chat?.local && !chat?.readOnly && Boolean(chat?.busy);
   const [items, setItems] = useState([]);
   const [saving, setSaving] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -53,7 +53,10 @@ export function useNativeApprovals(chat) {
     // A poll started before a decision must not bring its card back.
     const turn = { decidedAt: new Map() };
     activeTurn.current = turn;
+    let pending = false;
     async function refresh() {
+      if (pending || document.hidden) return;
+      pending = true;
       const startedAt = Date.now();
       try {
         const result = await api(`${sessionPath(id)}/native-approvals`);
@@ -67,11 +70,13 @@ export function useNativeApprovals(chat) {
         setLoadError("");
       } catch (e) {
         if (activeTurn.current === turn) setLoadError(e.message || "获取待审批操作失败");
-      }
+      } finally { pending = false; }
     }
     void refresh();
+    document.addEventListener("visibilitychange", refresh);
     const timer = setInterval(refresh, APPROVAL_POLL_MS);
     return () => {
+      document.removeEventListener("visibilitychange", refresh);
       activeTurn.current = null;
       clearInterval(timer);
     };

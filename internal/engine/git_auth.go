@@ -241,3 +241,67 @@ func applyWorkspaceGitAuth(ctx context.Context, workspace string) error {
 	}
 	return nil
 }
+
+// Require a token only for workflows declaring authenticated delivery.
+// Unrelated credentials must not turn the target green.
+func (e *Engine) requiresGitDelivery(wf domain.WorkflowDefinition) bool {
+	if wf.Generic && (wf.ID == repo.DeliveryDevelopmentID || wf.ID == repo.DeliveryAcceptanceID) {
+		return true
+	}
+	for _, req := range wf.Requirements {
+		if req.Key == repo.RequirementGongfengGitToken {
+			return true
+		}
+	}
+	for _, node := range wf.Nodes {
+		if node.AgentID == "" {
+			continue
+		}
+		agent, ok := workflowAgent(e.repo, wf, node.AgentID)
+		if !ok {
+			continue
+		}
+		for _, gate := range agent.Verification {
+			if gate.Required && strings.EqualFold(gate.Mode, domain.VerificationModeMR) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *Engine) checkGitDelivery(ctx context.Context, uid int64, rc domain.RepositoryContext, snapshot map[string]domain.GitHTTPExecutionCredential, checkSnapshot bool) error {
+	if rc.ReadOnly || rc.AlignOnly {
+		return nil
+	}
+	remote := repositoryCheckoutRemote(rc)
+	ep, ok := gitwork.GitHTTPRemoteEndpoint(remote)
+	if !ok {
+		return gitwork.RequireHTTPDelivery(remote, nil)
+	}
+	secret, err := e.repo.RequireGitHTTPCredential(ctx, uid, ep.Scope())
+	if err != nil {
+		return fmt.Errorf("%s: %w", rc.Name, err)
+	}
+	if checkSnapshot {
+		if err := gitwork.RequireHTTPDelivery(remote, snapshot); err != nil {
+			return fmt.Errorf("%s: %w", rc.Name, err)
+		}
+		if snapshot[ep.Scope()].Token != secret.Token {
+			return fmt.Errorf("%s 的 Git 访问令牌已变更，请刷新运行凭据后重试，已保留工作区改动", rc.Name)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) preflightGitDelivery(ctx context.Context, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext) error {
+	if ec.IsEvolutionReplay() || len(repositories) == 0 || !e.requiresGitDelivery(wf) {
+		return nil
+	}
+	for _, rc := range repositories {
+		if err := e.checkGitDelivery(ctx, ec.ResponsibleUserID, rc, nil, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}

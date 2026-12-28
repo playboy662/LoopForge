@@ -499,6 +499,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	lang := locale.Language(currentLease.ExecutionContext.Language)
 	executionGeneration := currentLease.Generation
 	executionAttempt := 0
+	var interrupted, localOutcomeUnknown bool
+	localExecution := (isScriptNode(node) || node.Type == "agent") && e.defaultExecutionRunner(currentLease) == ""
+	var originalStart time.Time
 	var checkedRole *domain.AgentDefinition
 	started := false
 	stored := e.updateRunAt(runID, false, func(r *domain.Run) {
@@ -542,14 +545,27 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		r.Status = "running"
 		nr.Status = "running"
 		nr.RecoveryState = ""
-		if !continuingInterruptedAttempt(nr) {
+		interrupted = continuingInterruptedAttempt(nr)
+		originalStart = nr.StartedAt
+		if interrupted {
+			localOutcomeUnknown = nr.LocalDispatch == "started" || (localExecution && nr.LocalDispatch != "pending")
+			nr.Activity = ""
+		}
+		if !interrupted {
 			nr.Attempt++
+			nr.LocalDispatch = ""
+			if localExecution {
+				nr.LocalDispatch = "pending"
+			}
+			nr.TestedCases, nr.TotalCases = 0, 0
 			// A fresh attempt must not show the previous attempt's output next
 			// to its own error; failure paths only fill an empty Output.
 			nr.Output = ""
 		}
 		executionAttempt = nr.Attempt
-		nr.StartedAt = time.Now().UTC()
+		if !interrupted || nr.StartedAt.IsZero() {
+			nr.StartedAt = time.Now().UTC()
+		}
 		nr.GateResult = nil
 		nr.RouteDecision = nil
 		nr.SkipReason = ""
@@ -561,6 +577,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	ctx, cancelNode := context.WithCancel(ctx)
 	defer cancelNode()
 	defer e.registerNodeExecution(runID, node.ID, executionAttempt, cancelNode)()
+	dispatched := false
 	failNode := func(err error, allowReject bool) {
 		if err == nil {
 			return
@@ -568,11 +585,72 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		if ctx.Err() != nil {
 			return
 		}
-		if runtime.IsSandboxInterrupt(err) {
+		if !dispatched && runtime.IsSandboxInterrupt(err) {
 			e.requeueInterruptedNode(runID, node.ID, executionAttempt, executionGeneration)
 			return
 		}
 		e.nodeFailedAt(runID, node, executionAttempt, executionGeneration, err, allowReject)
+	}
+	if localOutcomeUnknown {
+		failNode(errors.New("无法确认本地执行结果，已停止自动重放，请核对工作区后决定是否重试"), false)
+		return
+	}
+	if interrupted {
+		// Keep the original start across repeated crashes. Do not let an
+		// interrupted dispatch migrate to another machine or a local CLI.
+		receipts, err := e.repo.InterruptedRunnerReceipts(runID, node.ID, originalStart, nodeControlKey(currentLease, node.ID), executionAttempt)
+		if err != nil {
+			failNode(errors.New("无法核对上一执行回执，请人工确认"), false)
+			return
+		}
+		if len(receipts) > 0 {
+			prior := receipts[0]
+			if len(receipts) != 1 || prior.CreatedAt.Before(originalStart.Truncate(time.Millisecond)) || prior.RunnerID == "" || prior.RunnerID != e.defaultExecutionRunner(currentLease) || originalStart.IsZero() || prior.Attempt != 1 || prior.CompletedAt == nil || prior.StartedAt == nil || prior.StartedAt.Before(prior.CreatedAt) || prior.CompletedAt.Before(*prior.StartedAt) || prior.Status != domain.RunnerTaskSuccess || prior.Error != "" || prior.ExitCode != nil && *prior.ExitCode != 0 || prior.DesiredState != "" || prior.ExitUnconfirmed() {
+				reason := "上轮任务结果无法确认，停止重派，请人工核对"
+				if strings.Contains(strings.ToLower(prior.Error), "credit") || strings.Contains(strings.ToLower(prior.Error), "quota") || strings.Contains(prior.Error, "额度") {
+					reason = "上轮任务额度不足，停止重派"
+				}
+				failNode(fmt.Errorf("%s (task=%s)", reason, prior.ID), false)
+				return
+			}
+			if prior.Invocation == nil || prior.Invocation.InvocationID == "" {
+				// Legacy completions cannot authorize success. A retry decision is
+				// not an approval and cannot advance the graph.
+				if err := e.updateRunErr(runID, func(r *domain.Run) {
+					n := r.Nodes[node.ID]
+					if !shouldCommitNodeOutcome(*r, n, executionGeneration, executionAttempt, false) {
+						return
+					}
+					n.Status = "waiting_approval"
+					n.RecoveryState = domain.RunRecoveryRetryDecision
+					n.Error = "历史回执缺少调用标识，请核对现场后决定是否重试"
+					n.Activity = n.Error
+					n.FinishedAt = time.Now().UTC()
+					e.event(r, node.ID, "node.interrupted", n.Error)
+				}); err != nil {
+					failNode(err, false)
+				}
+				return
+			}
+			ctx = context.WithValue(ctx, runnerReceiptKey{}, &runnerReceipt{task: prior})
+		}
+	}
+	// Persist before the first local effect. A crash in the narrow gap before
+	// process start must stop for inspection rather than guess that nothing ran.
+	markLocalDispatch := func() error {
+		marked := false
+		stored := e.updateRunAt(runID, false, func(r *domain.Run) {
+			n := r.Nodes[node.ID]
+			if ctx.Err() != nil || n == nil || n.Status != "running" || n.Attempt != executionAttempt || r.Generation != executionGeneration || !e.ownsRun(*r) || r.CancelRequested || r.PauseRequested {
+				return
+			}
+			n.LocalDispatch = "started"
+			marked = true
+		})
+		if !stored || !marked {
+			return errors.New("无法记录本地派发，未执行")
+		}
+		return ctx.Err()
 	}
 	if currentLease.ExecutionContext.SharedScheduleID != "" {
 		version, err := e.repo.SharedScheduleVersion(currentLease.ExecutionContext.SharedScheduleID, currentLease.ExecutionContext.SharedScheduleVersion)
@@ -605,6 +683,17 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		return
 	}
 	if node.Type == "approval" {
+		if node.ReviewSource != "" {
+			stored, ok := e.repo.RunState(runID)
+			if !ok {
+				failNode(fmt.Errorf("无法读取本轮原件"), false)
+				return
+			}
+			if _, err := checkReviewReceipt(stored, node.ReviewSource); err != nil {
+				failNode(err, false)
+				return
+			}
+		}
 		auto := false
 		e.updateRun(runID, func(r *domain.Run) {
 			if r.SandboxID != "" {
@@ -679,7 +768,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			failNode(err, false)
 			return
 		}
-		ctx = runtime.WithProjectCredentialEnv(ctx, env)
+		if !current.IsWorkspace() && !current.ExecutionContext.IsEvolutionReplay() {
+			ctx = runtime.WithLoopProjectCredentials(ctx, current.ExecutionContext.ProjectID, env)
+		} else {
+			ctx = runtime.WithProjectCredentialEnv(ctx, env)
+		}
 	}
 	requirements, err := workflowSandboxRequirements(e.repo, wf)
 	if err != nil {
@@ -750,17 +843,44 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	runnerID := e.defaultExecutionRunner(current)
 	runner, runnerFound := e.repo.Runner(runnerID)
 	legacyRunner := runnerID != "" && !runner.SupportsArtifactTransfer()
-	if legacyRunner {
+	// Review receipts require the original bytes, including chunked members.
+	// Progress is intentionally metadata-only.
+	fullInputs := legacyRunner || managedDelivery(wf)
+	if fullInputs {
 		var ok bool
 		current, ok = e.repo.RunState(runID)
-		if !ok {
-			failNode(errors.New(lang.Text("读取旧版执行机器所需的产物归档失败", "Could not read the artifact archive required by the legacy runner.")), false)
+		if !ok || current.Generation != executionGeneration {
+			failNode(errors.New(lang.Text("读取本轮产物归档失败", "Could not read the current artifact archive.")), false)
 			return
 		}
 	} else {
 		e.loadHandoffText(&current, wf, node.ID)
 	}
+	if managedDelivery(wf) {
+		if err := validateConfirmedInputs(current); err != nil {
+			failNode(err, false)
+			return
+		}
+		if legacyRunner {
+			failNode(errors.New("执行机器不支持已确认原件传输，请升级后再执行"), false)
+			return
+		}
+	}
 	gitCredentials := sb.credentialSnapshot()
+	if !current.IsWorkspace() && !current.ExecutionContext.IsEvolutionReplay() && e.requiresGitDelivery(wf) {
+		for _, rc := range current.RepositoryContexts() {
+			if err := e.checkGitDelivery(ctx, current.ExecutionContext.ResponsibleUserID, rc, gitCredentials.GitHTTPCredentials, runnerID == ""); err != nil {
+				failNode(err, false)
+				return
+			}
+			if runnerID == "" && !rc.ReadOnly && !rc.AlignOnly {
+				if err := gitwork.ProbeHTTPDelivery(ctx, "", rc.CloneURL, gitCredentials.GitHTTPCredentials); err != nil {
+					failNode(fmt.Errorf("%s: %w", rc.Name, err), false)
+					return
+				}
+			}
+		}
+	}
 	gitTok := gitCredentials.GitHTTPCredentials["github.com"].Token
 	ctx = withRunGitCredentials(ctx, sb.credentialSnapshot())
 	ctx = gitwork.WithSSHKeys(e.withSSHKnownHosts(ctx), gitCredentials.GitSSHKeys)
@@ -958,10 +1078,58 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	}
 	gates := make([]verificationRun, 0)
 	effectiveNode := node
+	if node.ReviewKind != "" {
+		if !managedDelivery(wf) || len(node.ArtifactOutputs) != 1 || node.Type != "script" {
+			failNode(fmt.Errorf("审核收件节点配置错误"), false)
+			return
+		}
+		effectiveNode.ArtifactOutputs = append([]domain.ArtifactContract(nil), node.ArtifactOutputs...)
+		effectiveNode.ArtifactOutputs[0].Path = reviewPackagePath(runID, node.ReviewKind)
+	}
+	testing := managedDelivery(wf) && (repo.IsProjectTestingStage(wf) || wf.ID == repo.DeliveryTestingTemplateID)
+	accepting := managedDelivery(wf) && wf.ID == repo.DeliveryAcceptanceID
+	if accepting {
+		if _, err := e.deliveryReceipt(current, runnerID, nil); err != nil {
+			failNode(err, false)
+			return
+		}
+	}
+	if accepting && (node.ID == "mr" || node.ID == "deliver" || node.ID == "finish" || node.ID == "handoff") {
+		if gate := current.Nodes["accept"]; gate == nil || gate.Status != "succeeded" || gate.Attempt <= 0 {
+			failNode(errors.New("验收未通过，未交付。请处理退回意见后重新送审"), false)
+			return
+		}
+	}
+	if accepting && node.ID == "deliver" {
+		if err := e.verifyDeliveryMerge(current, gitTok); err != nil {
+			failNode(err, false)
+			return
+		}
+	}
+	inspectCheckout := func(evidence []domain.Artifact) error {
+		command, err := deliveryCheckoutCommand(current, node.ID, evidence...)
+		if err != nil {
+			return err
+		}
+		target := executionTarget{Scope: domain.ExecutionScopeRun, Repositories: current.RepositoryContexts()}
+		if runnerID != "" {
+			_, err = e.dispatchWorkspaceCommand(ctx, runnerID, runID, executionGeneration, node.ID, runnerWorkspaceRel(current, node.ID), bindExecutionTarget(command, target), nil, false)
+		} else {
+			_, err = gateExec(command, target, func(domain.TelemetryEvent) {})
+		}
+		if err != nil {
+			return fmt.Errorf("受测工作区核验失败: %w", err)
+		}
+		return nil
+	}
 	maxIterations := 1
 	loopOnExhausted := "fail"
 	loopFeedback := ""
 	invocationSeq := 0
+	nextInvocationID := func() string {
+		invocationSeq++
+		return fmt.Sprintf("%s-%d-%d", nodeControlKey(currentLease, node.ID), executionAttempt, invocationSeq)
+	}
 	requiresSubmit := false
 	var runOnce func(string) (string, error)
 	switch node.Type {
@@ -972,6 +1140,24 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				reported.reset()
 			}
 			script := node.Script
+			if node.ReviewCleanup != "" {
+				state, ok := e.repo.RunState(runID)
+				if !ok {
+					return "", fmt.Errorf("送审文件尚未完整接收")
+				}
+				if _, err := checkReviewReceipt(state, node.ReviewCleanup); err != nil {
+					return "", err
+				}
+				script = "expected=" + shellSingleQuote(state.Nodes[node.ReviewCleanup].ReviewBatch.Digest) + "\n" + script
+			}
+			if accepting && node.ID == "environment" {
+				if runnerID == "" || node.ScriptLanguage != "python" {
+					return "", errors.New("验收必须回到原实测执行端")
+				}
+				// The application is intentionally absent from the checkout container.
+				// The Runner verifies its isolated service and binds the authenticated preview.
+				script = strings.Replace(script, ` with socket.create_connection(("127.0.0.1",port),timeout=5): pass`, ` print("Runner 将核验隔离应用",port)`, 1)
+			}
 			language := node.ScriptLanguage
 			if node.Type == "command" {
 				script = node.Command
@@ -1001,19 +1187,33 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				command = "mkdir -p " + shellSingleQuote(filepath.Dir(routeFile)) + " && rm -f " + shellSingleQuote(routeFile) + " && export LOOPFORGE_ROUTE_FILE=\"$PWD/" + routeFile + "\"\n" + command
 				outputContracts = append(append([]domain.ArtifactContract{}, outputContracts...), domain.ArtifactContract{Name: "__loopforge_route", Path: routeFile})
 			}
+			if testing || accepting || (node.ID == "receive" && current.ExecutionContext.ParentRunID == "" && (repo.IsProjectTestingStage(wf) || wf.ID == repo.DeliveryAcceptanceID)) {
+				check, err := deliveryCheckoutCommand(current, node.ID)
+				if err != nil {
+					return "", err
+				}
+				if testing || accepting {
+					command = check + " || exit 1\n" + command
+				} else {
+					command = check + " && " + command
+				}
+			}
 			rawOutput, runErr := executeForTargets(current, node.ExecutionScope, func(target executionTarget) (string, error) {
 				bound := e.bindScriptContext(current, node.ID, bindExecutionTarget(command, target))
 				targetSink := executionTargetSink(sink, target)
 				scriptAssets := e.resolveRunScriptMCPAssets(current)
 				if execMachine := e.defaultExecutionRunner(current); execMachine != "" {
 					workspace := runnerWorkspaceRel(current, node.ID)
-					return e.dispatchRunnerScript(ctx, execMachine, current, executionGeneration, node.ID, workspace, "shell", bound, target.directory(), outputContracts, sb, sb.credentialSnapshot().GitHTTPCredentials["github.com"].Token, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail, scriptAssets, targetSink)
+					return e.dispatchRunnerScript(ctx, execMachine, current, executionGeneration, node.ID, nextInvocationID(), workspace, "shell", bound, target.directory(), outputContracts, sb, sb.credentialSnapshot().GitHTTPCredentials["github.com"].Token, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail, scriptAssets, targetSink)
 				}
 				if err := runtime.ProvisionMCPAssets(ctx, sb, sb.Workspace(), scriptAssets, targetSink); err != nil {
 					return "", err
 				}
 				scriptSpec, err := runtime.CommandSpecWithCredentialEnv(runtime.CommandSpec{Argv: []string{"sh", "-lc", bound}, Provider: "script", OwnProcessGroup: true, CredentialBindings: []runtime.CredentialBinding{runtime.BindGit, runtime.BindMCP}}, effectiveNode.CredentialEnv, sb.credentialSnapshot())
 				if err != nil {
+					return "", err
+				}
+				if err := markLocalDispatch(); err != nil {
 					return "", err
 				}
 				return sb.Exec(ctx, scriptSpec, targetSink)
@@ -1098,10 +1298,18 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				reported.reset()
 			}
 			current, _ := e.repo.RunProgress(runID)
-			if legacyRunner {
-				current, _ = e.repo.RunState(runID)
+			if fullInputs {
+				var ok bool
+				current, ok = e.repo.RunState(runID)
+				if !ok || current.Generation != executionGeneration {
+					return "", repo.ErrRunDecisionStale
+				}
 			}
-			invocationSeq++
+			if (testing && node.ID == "test") || (accepting && node.ID == "mr") {
+				if err := inspectCheckout(nil); err != nil {
+					return "", err
+				}
+			}
 			attempt := 1
 			resumeSessionID := ""
 			resumeFeedback := ""
@@ -1111,21 +1319,34 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 				resumeSessionID = strings.TrimSpace(nr.ResumeSessionID)
 				resumeFeedback = strings.TrimSpace(nr.Feedback)
-				if feedback == gateMissingRetryMarker {
-					resumeSessionID = strings.TrimSpace(nr.SessionID)
+			}
+			invocationID := nextInvocationID()
+			rendered := applyPromptPlaceholders(e.repo, wf, effectiveNode, &agent, current)
+			if accepting && node.ID == "mr" {
+				if invocationSeq != 1 || attempt != 1 || ctx.Value(runnerReceiptKey{}) != nil {
+					return "", errors.New("合并请求已尝试，请核对原回执，禁止重发")
+				}
+				receipt, err := e.mergeDeliveryProject(ctx, current, runnerID)
+				if err != nil {
+					return "", err
+				}
+				if receipt != "" {
+					rendered = receipt
 				}
 			}
-			invocationID := fmt.Sprintf("%s-%d-%d", nodeControlKey(current, node.ID), attempt, invocationSeq)
-			rendered := applyPromptPlaceholders(e.repo, wf, effectiveNode, &agent, current)
 			hadCatalog := strings.Contains(rendered, "{{artifacts}}")
 			prompt := strings.ReplaceAll(rendered, "{{artifacts}}", artifactContext)
 			if !hadCatalog && artifactContext != "" {
 				prompt += "\n\n# Upstream artifacts\n\n" + artifactContext
 			}
 			if repositoryPreview == nil {
-				prompt = appendArtifactContract(prompt, effectiveNode, current.RepositoryContexts())
+				checkouts := current.RepositoryContexts()
+				if managedDelivery(wf) && !(wf.ID == repo.DeliveryDevelopmentID && node.ID == "implement") {
+					checkouts = nil
+				}
+				prompt = appendArtifactContract(prompt, effectiveNode, checkouts)
 			}
-			if feedback != "" && feedback != gateMissingRetryMarker {
+			if feedback != "" {
 				template := agent.Loop.FeedbackPrompt
 				if template == "" {
 					template = lang.Text("上一轮未通过 Agent 门禁。请根据以下反馈在同一工作区内修正，只重做失败部分：\n{{feedback}}",
@@ -1140,7 +1361,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 			if requiresSubmit {
-				prompt = appendSubmitGateInstruction(lang, prompt, node.RejectTo, feedback == gateMissingRetryMarker)
+				prompt = appendSubmitGateInstruction(lang, prompt, node.RejectTo, false)
 				if labels := routeLabels(wf, node.ID); len(labels) > 0 {
 					prompt += fmt.Sprintf(lang.Text("\n\n本节点负责选择下游分支。提交 pass 或 human 时，可在 route 中提交一个或多个路由标签，可选值：%s。human 的 route 会在人工批准后生效；如果打回上游则会丢弃并重新计算。",
 						"\n\nThis node selects the downstream path. With pass or human, use one or more labels in route. Allowed labels: %s. A human route takes effect after approval. Rework discards it and recalculates the route."), strings.Join(labels, ", "))
@@ -1159,7 +1380,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					return "", assetErr
 				}
 			}
-			assets := e.resolveNodeAssets(ctx, agent, current, wf.ID, effectiveNode)
+			assets, assetErr := e.executionAssets(ctx, agent, current, wf, effectiveNode)
+			if assetErr != nil {
+				return "", assetErr
+			}
 			applyReplayAssets(e.repo, &assets, current)
 			warnMCPSkipped := func(message string) {
 				sink(domain.TelemetryEvent{Category: "mcp", Name: "mcp.skipped", Phase: "start", Level: "warn", Message: message})
@@ -1199,12 +1423,32 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			options := runtime.InvocationOptions{Language: current.ExecutionContext.Language, LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
 			if ex.Kind == "codex" {
+				if !current.IsWorkspace() && !current.ExecutionContext.IsEvolutionReplay() {
+					policy, policyErr := runtime.ResolveCodexLoopPolicy(current.ExecutionContext.ProjectID, wf, node, agent, assets.MCPServers)
+					if policyErr != nil {
+						return "", policyErr
+					}
+					options.CodexMCPPolicy = policy
+				}
 				model := runtime.CodexInvocationModel(ex.Model, ex.Args)
 				options.CodexContextWindow = domain.CLIContextWindow(sb.credentialSnapshot().Codex.Models, model)
 			}
 			options.DisableBrowser = current.ExecutionContext.IsEvolutionReplay() || (!current.IsWorkspace() && !wf.BrowserVerification)
+			if options.CodexMCPPolicy != nil {
+				options.DisableBrowser = !options.CodexMCPPolicy.BrowserVerification
+			}
 			if requiresSubmit {
 				options.GateResultPath = gateResultPath(nodeControlKey(current, node.ID), attempt)
+				if managedDelivery(wf) {
+					switch {
+					case wf.ID == repo.DeliveryArchitectureID && (node.ID == "architecture" || node.ID == "database"):
+						options.ReviewDraftKind = "technical"
+					case wf.ID == repo.DeliveryArchitectureID && node.ID == "cases":
+						options.ReviewDraftKind = "cases"
+					case wf.ID == repo.DeliveryProductID && (node.ID == "design" || node.ID == "prototype"):
+						options.ReviewDraftKind = "product"
+					}
+				}
 			}
 			ex := ex
 			if cb := sb.credentialSnapshot().CodeBuddy; ex.Kind == "codebuddy" && cb.Sponsored {
@@ -1245,6 +1489,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if bindErr != nil {
 				return "", bindErr
 			}
+			if err := markLocalDispatch(); err != nil {
+				return "", err
+			}
 			result, runErr := e.runner.Run(ctx, sb, invocationID, ex, agent, boundAssets, prompt, options, sink)
 			if ex.Kind == "codebuddy" && ctx.Err() == nil {
 				runErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, runErr)
@@ -1262,6 +1509,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	gateRejected := false
 	failedAction := ""
 	lastIteration := 0
+	observeValidated := func() {
+		e.observe(runID, node.ID, domain.TelemetryEvent{Category: "artifact", Name: "artifact.contract.validated", Phase: "finish", Message: lang.Text("产物契约校验通过", "Artifact verification passed."), Attributes: map[string]any{"contracts": len(effectiveNode.ArtifactOutputs), "iteration": lastIteration}})
+	}
 	submitPath := ""
 	if requiresSubmit {
 		submitPath = gateResultPath(nodeControlKey(current, node.ID), executionAttempt)
@@ -1282,17 +1532,13 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 		}
+		// A session error or missing gate is not proof the CLI did nothing.
+		failedAction, gateRejected = "", false
+		dispatched = true
 		output, err = runOnce(loopFeedback)
-		if e.dropLostCLISession(lang, runID, node.ID, output, err) {
-			output, err = runOnce("")
-		}
 		if errors.Is(err, preview.ErrNoFrontendRepositories) {
 			e.completeSkippedPreviewBuild(runID, node, executionGeneration, executionAttempt, current, err.Error())
 			return
-		}
-		if err != nil && strings.Contains(err.Error(), "without a terminal result") {
-			e.observe(runID, node.ID, domain.TelemetryEvent{Category: "orchestration", Name: "agent.loop", Phase: "finish", Message: lang.Text("执行器未返回 result，按工作区产物继续门禁，不再重跑 Agent", "The executor returned no result. Continuing verification using workspace artifacts."), Attributes: map[string]any{"iteration": iteration}})
-			err = nil
 		}
 		var submitted *domain.GateResult
 		if err == nil && requiresSubmit {
@@ -1305,33 +1551,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 						_ = clearGateResult(sb.Workspace(), submitPath)
 					}
 				}
-				e.flushAllObservations()
-				resumable, _ := e.repo.RunProgress(runID)
-				sessionID := ""
-				if nr := resumable.Nodes[node.ID]; nr != nil {
-					sessionID = strings.TrimSpace(nr.SessionID)
-				}
-				if sessionID == "" {
-					err = domain.WithRunRecovery(fmt.Errorf(lang.Text("%s，且执行器没有返回可恢复的 CLI session ID", "%s, and the executor returned no resumable CLI session ID."), firstProblem), domain.RunRecoveryMissingResult)
-				} else {
-					e.observe(runID, node.ID, domain.TelemetryEvent{Category: "verification", Name: "gate.submit.missing", Phase: "progress", Level: "warn", Message: firstProblem + lang.Text("，恢复同一 CLI session 要求重新提交", ". Resuming the same CLI session to request a submission."), Attributes: map[string]any{"iteration": iteration, "sessionId": sessionID}})
-					prevOutput := output
-					output, err = runOnce(gateMissingRetryMarker)
-					if e.dropLostCLISession(lang, runID, node.ID, output, err) {
-						output, err = runOnce("")
-					} else if err == nil && domain.HasKnowledgeCitationMarkers(prevOutput) && !domain.HasKnowledgeCitationMarkers(output) {
-						output = prevOutput
-					}
-					if err == nil {
-						submitted, err = readGateResultFrom(outputs, submitPath)
-						if err != nil {
-							err = domain.WithRunRecovery(err, domain.RunRecoveryMissingResult)
-						}
-					}
-				}
-			}
-			if err == nil && submitted == nil {
-				err = domain.WithRunRecovery(errors.New(lang.Text("未收到 submit_gate_result，恢复 CLI session 后仍未提交", "The agent did not submit a result after resuming its CLI session.")), domain.RunRecoveryMissingResult)
+				err = domain.WithRunRecovery(errors.New(firstProblem), domain.RunRecoveryMissingResult)
 			}
 			if err != nil {
 				failedAction = "human"
@@ -1383,7 +1603,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		if err == nil {
 			live, _ := e.repo.RunProgress(runID)
 			var recovered []string
-			if reported != nil || repositoryPreview == nil {
+			if !managedDelivery(wf) && (reported != nil || repositoryPreview == nil) {
 				recovered = recoverNodeOutputs(outputs, sb.Workspace(), live.Repository.LocalPath, effectiveNode)
 			}
 			if len(recovered) > 0 {
@@ -1391,8 +1611,8 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			if validateErr := validateArtifactOutputs(outputs, live, effectiveNode); validateErr != nil {
 				err = fmt.Errorf("artifact contract: %w", validateErr)
-			} else if len(effectiveNode.ArtifactOutputs) > 0 {
-				e.observe(runID, node.ID, domain.TelemetryEvent{Category: "artifact", Name: "artifact.contract.validated", Phase: "finish", Message: lang.Text("产物契约校验通过", "Artifact verification passed."), Attributes: map[string]any{"contracts": len(effectiveNode.ArtifactOutputs), "iteration": iteration}})
+			} else if len(effectiveNode.ArtifactOutputs) > 0 && node.ReviewKind == "" {
+				observeValidated()
 			}
 		}
 		if err == nil {
@@ -1404,6 +1624,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				if strings.EqualFold(gate.Mode, domain.VerificationModeMR) {
 					live, _ := e.repo.RunProgress(runID)
 					mrErr := e.verifyRunMRs(live, gitTok, func(rc domain.RepositoryContext) (pushedWork, error) {
+						if err := e.checkGitDelivery(ctx, live.ExecutionContext.ResponsibleUserID, rc, gitCredentials.GitHTTPCredentials, runnerID == ""); err != nil {
+							return pushedWork{}, err
+						}
 						target := executionTarget{Scope: domain.ExecutionScopeRepositories, Repository: &rc}
 						out, execErr := gateExec(mrPendingCommand, target, executionTargetSink(func(event domain.TelemetryEvent) {
 							event.Category = "verification"
@@ -1472,6 +1695,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 		}
+		if err != nil && failedAction != "human" && unsafeNodeOutcome(err) {
+			failedAction = "fail"
+			gateRejected = false
+		}
 		if errors.Is(err, errRunnerExitUnconfirmed) {
 			// Do not self-correct, reject upstream or start another writer.
 			failNode(err, false)
@@ -1493,10 +1720,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	e.attachLoopRetro(runID, node.ID, retroWorkspace, lastIteration, err, failedAction)
 	if err != nil {
 		frozen := e.freezeAvailableArtifacts(runID, effectiveNode, executionAttempt, executionGeneration, sb.Workspace(), outputs, output)
-		if ctx.Err() != nil || runtime.IsSandboxInterrupt(err) {
-			if ctx.Err() == nil {
-				e.requeueInterruptedNode(runID, node.ID, executionAttempt, executionGeneration)
-			}
+		if ctx.Err() != nil {
 			return
 		}
 		if isArtifactHandoffFailure(err) {
@@ -1551,7 +1775,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			e.persistCitedKnowledgeReads(runID, node.ID, executionAttempt)
 			return
 		}
-		if maxIterations > 1 && loopOnExhausted == "human" {
+		if maxIterations > 1 && loopOnExhausted == "human" && failedAction == "loop" {
 			if !commitWaiting(func(r *domain.Run) {
 				nr := r.Nodes[node.ID]
 				if !shouldCommitNodeOutcome(*r, nr, executionGeneration, executionAttempt, false) {
@@ -1581,14 +1805,66 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			continue
 		}
 	}
-	current, _ = e.repo.RunProgress(runID)
-	artifacts, err := collectArtifactsMode(outputs, current, effectiveNode, output, false, func(warning string) {
-		sink(domain.TelemetryEvent{Category: "artifact", Name: "artifact.optional.skipped", Phase: "finish", Level: "warn", Message: warning})
-	})
+	if fullInputs {
+		var ok bool
+		current, ok = e.repo.RunState(runID)
+		if !ok || current.Generation != executionGeneration {
+			return
+		}
+	} else {
+		current, _ = e.repo.RunProgress(runID)
+	}
+	var artifacts []domain.Artifact
+	var batch *domain.ReviewBatch
+	var transfer string
+	if node.ReviewKind != "" {
+		// A review package existing does not establish that its members are valid.
+		artifacts, batch, transfer, err = readReviewBatch(current, effectiveNode, outputs)
+		if err == nil {
+			observeValidated()
+		}
+	} else if managedDelivery(wf) && len(effectiveNode.ArtifactOutputs) == 0 {
+		// Intermediate script output and role traces are not deliverables.
+		err = nil
+	} else {
+		artifacts, err = collectArtifactsMode(outputs, current, effectiveNode, output, false, func(warning string) {
+			sink(domain.TelemetryEvent{Category: "artifact", Name: "artifact.optional.skipped", Phase: "finish", Level: "warn", Message: warning})
+		})
+	}
 	if err != nil {
 		e.markNodeKnowledgeReads(runID, node.ID, executionGeneration, executionAttempt, output, nil)
 		failNode(fmt.Errorf("artifact contract: %w", err), nodeRejects(node) && !isArtifactHandoffFailure(err))
 		return
+	}
+	if accepting && node.ID == "handoff" {
+		var result struct{ Delivered bool }
+		body, readErr := outputs.readFile("delivery/delivery.json")
+		archived := false
+		for _, a := range artifacts {
+			if a.Path == "delivery/delivery.json" && a.RepositoryDir == "" && a.SHA256 == sha256Hex(body) {
+				archived = true
+			}
+		}
+		if readErr != nil || !archived || json.Unmarshal(body, &result) != nil || !result.Delivered {
+			failNode(errors.New("交付回执未确认成功，未交付"), false)
+			return
+		}
+	}
+	if testing && node.ID == "test" || (testing || accepting) && node.ID == "handoff" {
+		if node.ID == "test" && len(artifacts) == 0 {
+			failNode(errors.New("缺少本轮实测报告"), false)
+			return
+		}
+		if testing {
+			if _, err := e.deliveryReceipt(current, runnerID, artifacts); err != nil {
+				failNode(err, false)
+				return
+			}
+		}
+		if err := inspectCheckout(artifacts); err != nil {
+			failNode(err, false)
+			return
+		}
 	}
 	var route domain.RouteValues
 	if nr := current.Nodes[node.ID]; nr != nil && nr.GateResult != nil {
@@ -1619,6 +1895,20 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	if !shouldCommitNodeOutcome(current, current.Nodes[node.ID], executionGeneration, executionAttempt, true) {
 		return
 	}
+	var counts struct{ Executed, Total int }
+	if managedDelivery(wf) && repo.IsProjectTestingStage(wf) && node.ID == "test" {
+		for _, a := range artifacts {
+			if a.Path != "delivery/results.json" {
+				continue
+			}
+			if raw, readErr := outputs.readFile(a.Path); readErr == nil && sha256Hex(raw) == a.SHA256 {
+				var c struct{ Executed, Total int }
+				if json.Unmarshal(raw, &c) == nil && c.Executed > 0 && c.Total >= c.Executed {
+					counts = c
+				}
+			}
+		}
+	}
 	var outcomeNode *domain.NodeRun
 	commit := func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
@@ -1626,6 +1916,12 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			return
 		}
 		outcomeNode = nr
+		nr.TestedCases, nr.TotalCases = counts.Executed, counts.Total
+		if batch != nil {
+			nr.ReviewRetryTask = ""
+			nr.ReviewBatch = batch
+			r.DiscardTransfer = transfer
+		}
 		r.Artifacts = append(r.Artifacts, artifacts...)
 		nr.RouteDecision = decision
 		nr.Output = output
@@ -1645,7 +1941,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	commitErr := e.updateRunErr(runID, commit)
 	if commitErr != nil && outcomeNode != nil && ctx.Err() == nil && !errors.Is(commitErr, repo.ErrRunLeaseLost) {
 		required := requiredNodeArtifacts(wf, effectiveNode, artifacts)
-		if len(required) < len(artifacts) {
+		if batch == nil && len(required) < len(artifacts) {
 			cause := commitErr
 			artifacts = required
 			outcomeNode = nil
@@ -1742,46 +2038,6 @@ func scriptLanguageLabel(language string) string {
 		return "Python"
 	}
 	return "Shell"
-}
-
-// dropLostCLISession forgets a resume target the executor can no longer
-// open. Deploy and a move onto another machine both leave the previous
-// session id behind. The CLI then exits with "No conversation found", which
-// has no terminal result, and the missing submit_gate_result path would
-// otherwise park the node on an empty human confirmation.
-func (e *Engine) dropLostCLISession(lang locale.Language, runID, nodeID, output string, err error) bool {
-	if !lostCLISession(output, err) {
-		return false
-	}
-	dropped := false
-	e.updateRun(runID, func(r *domain.Run) {
-		nr := r.Nodes[nodeID]
-		if nr == nil || (strings.TrimSpace(nr.SessionID) == "" && strings.TrimSpace(nr.ResumeSessionID) == "") {
-			return
-		}
-		nr.SessionID = ""
-		nr.ResumeSessionID = ""
-		dropped = true
-		e.event(r, nodeID, "agent.session.dropped", lang.Text("原来的 CLI 会话已不在这台执行机器上，本节点将重新开始", "The original CLI session is unavailable on this machine. Restarting the node."))
-	})
-	if dropped {
-		e.observe(runID, nodeID, domain.TelemetryEvent{
-			Category: "lifecycle", Name: "agent.session.dropped", Phase: "progress", Level: "warn",
-			Message: lang.Text("CLI 会话不存在，已放弃续跑并重新开始本节点", "The CLI session is missing. The node will run from the start."),
-		})
-	}
-	return dropped
-}
-
-func lostCLISession(output string, err error) bool {
-	msg := strings.ToLower(output)
-	if err != nil {
-		msg += "\n" + strings.ToLower(err.Error())
-	}
-	return strings.Contains(msg, "no conversation found") ||
-		strings.Contains(msg, "session not found") ||
-		strings.Contains(msg, "no such session") ||
-		strings.Contains(msg, "conversation does not exist")
 }
 
 func (e *Engine) markNodeKnowledgeReads(runID, nodeID string, generation, attempt int, output string, artifacts []domain.Artifact) {

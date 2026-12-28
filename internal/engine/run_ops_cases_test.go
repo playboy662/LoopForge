@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 )
 
 func cvEPutRun(t *testing.T, e *Engine, run domain.Run) {
@@ -99,11 +100,12 @@ func TestRunOpsApproveRejectRetryDecline(t *testing.T) {
 
 	decline := base
 	decline.ID, decline.Status = "ops-decline", "waiting"
+	decline.Nodes["gate"].RecoveryState = domain.RunRecoveryRetryDecision
 	cvEPutRun(t, e, decline)
 	if err := e.DeclineRetry(decline.ID, "missing"); err == nil {
 		t.Fatal("missing decline node accepted")
 	}
-	if err := e.DeclineRetry(decline.ID, "gate"); err != nil {
+	if err := e.DeclineRetry(decline.ID, "gate", NodeExpectation{NodeID: "gate", Status: "waiting_approval", Attempt: 1}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = e.repo.RunState(decline.ID)
@@ -206,5 +208,58 @@ func TestRunOpsPassResumePausedRefreshAndHelpers(t *testing.T) {
 	cvEPutRun(t, e, active)
 	if err := e.RefreshRunSOP(active.ID); err == nil {
 		t.Fatal("active refresh accepted")
+	}
+}
+
+func TestRetryDecisionFence(t *testing.T) {
+	e, _ := cvEEngine(t)
+	e.executeRuns = false
+	r := domain.Run{ID: "decision", Status: "waiting", WorkflowSnapshot: domain.WorkflowDefinition{Nodes: []domain.WorkflowNode{{ID: "work", Type: "script", Script: "true"}}}, Nodes: map[string]*domain.NodeRun{"work": {NodeID: "work", Status: "waiting_approval", Attempt: 1, RecoveryState: domain.RunRecoveryRetryDecision}}}
+	cvEPutRun(t, e, r)
+	want := NodeExpectation{NodeID: "work", Status: "waiting_approval", Attempt: 1, RetryDecision: true}
+	if err := e.DeclineRetry(r.ID, "other", want); err == nil {
+		t.Fatal("target changed")
+	}
+	if err := e.DeclineRetry(r.ID, "work"); err == nil {
+		t.Fatal("missing expectation")
+	}
+	cleanup := domain.RunnerTask{ID: "rt-cleanup-decision", Provider: "terminal", Action: domain.RunnerTaskActionCleanupRun, RunID: r.ID, RunnerID: "other", Status: domain.RunnerTaskQueued}
+	if err := e.repo.PutRunnerTask(cleanup); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Retry(r.ID, "work", "", "", want); err != repo.ErrWorkspaceInUse {
+		t.Fatalf("pending cleanup: %v", err)
+	}
+	old, _ := e.repo.RunState(r.ID)
+	old.Status = "failed"
+	old.Nodes["work"].Status = "failed"
+	denied := want
+	checked := false
+	denied.VerifyRetry = func(*repo.Store, domain.Run) bool { checked = true; return false }
+	if err := e.DeclineRetry(r.ID, "work", denied); err == nil || !checked {
+		t.Fatal("missing final authorization")
+	}
+	r.Nodes["work"].Attempt = 2
+	cvEPutRun(t, e, r)
+	if err := e.commitRetryDecision(old, "work", []NodeExpectation{want}); err == nil {
+		t.Fatal("stale write")
+	}
+	if err := e.Retry(r.ID, "work", "", "", want); err == nil {
+		t.Fatal("stale retry")
+	}
+	current, _ := e.repo.RunState(r.ID)
+	if current.Status != "waiting" || current.Nodes["work"].Attempt != 2 || !current.Nodes["work"].AwaitingRetryDecision() {
+		t.Fatal(current.Status)
+	}
+
+	if task, ok := e.repo.RunnerTask(cleanup.ID); !ok || task.Status != domain.RunnerTaskQueued || task.Attempt != 0 {
+		t.Fatal("cleanup changed")
+	}
+	want.Attempt = 2
+	if err := e.DeclineRetry(r.ID, "work", want); err != nil {
+		t.Fatal(err)
+	}
+	if task, ok := e.repo.RunnerTask(cleanup.ID); !ok || task.Status != domain.RunnerTaskQueued || task.Attempt != 0 {
+		t.Fatal("decline touched cleanup")
 	}
 }

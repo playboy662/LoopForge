@@ -55,3 +55,5 @@ body{display:flex;flex-direction:column}#workbench{position:relative;flex:1;min-
 .vscode-location-copy-status{flex:none;color:#b6b6b6}
 
 .vscode-environment{display:flex;align-items:center;gap:14px;flex:none;padding:10px 14px;background:#362624;border-bottom:1px solid #573b37;color:#ddd;font:12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.vscode-environment[hidden]{display:none}.vscode-environment>div{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.vscode-environment b{font-weight:600}.vscode-environment span{color:#c9afaa;overflow-wrap:anywhere}.vscode-environment button{border:1px solid #80615b;border-radius:5px;background:#49332f;color:#fff;padding:5px 10px;font:inherit;flex:none;cursor:pointer}.vscode-environment button:disabled{opacity:.5;cursor:default}
+
+.vscode-environment.is-pending{background:#212932;border-color:#394854;color:#deebf8}

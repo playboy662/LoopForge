@@ -40,7 +40,7 @@ function showRevisionDiff(id){
   else current=(state.data.agents||[]).find(a=>a.id===state.revisionEntity)||{};
   const prev=revisionPayload(rev);
   $('#revisionDiff').textContent=lineDiff(JSON.stringify(prev,null,2),JSON.stringify(current,null,2));
-  $('#revisionRestore').disabled=false;
+  $('#revisionRestore').disabled=state.revisionKind==='workflow'&&flowReadOnly();
 }
 function lineDiff(oldText,newText){
   const oldLines=oldText.split('\n'),newLines=newText.split('\n'),oldSet=new Set(oldLines),newSet=new Set(newLines),out=[];
@@ -50,9 +50,11 @@ function lineDiff(oldText,newText){
 }
 async function restoreSelectedRevision(){
   const id=state.revisionSelected;if(!id)return;
+  if(state.revisionKind==='workflow'&&flowReadOnly())return;
   if(!await afConfirm({title:'版本回退确认',message:'回退会把当前定义换成这一版，并再记一条新历史。已经跑完的 LOOP 不受影响。继续？',confirmText:'确认回退',isDanger:true}))return;
   try{
     const kind=state.revisionKind,entity=state.revisionEntity;
+    if(kind==='workflow'&&(flowReadOnly()||state.workflow?.id!==entity))return;
     const saved=await api(kind==='workflow'?`/api/workflows/${encodeURIComponent(entity)}/revisions/${encodeURIComponent(id)}/restore`:`/api/agents/${encodeURIComponent(entity)}/revisions/${encodeURIComponent(id)}/restore`,{method:'POST',body:'{}'});
     if(kind==='workflow'){state.workflow=clone(saved);const i=state.data.workflows.findIndex(w=>w.id===saved.id);if(i>=0)state.data.workflows[i]=clone(saved);markWorkflowClean();renderAll()}
     else{const i=state.data.agents.findIndex(a=>a.id===saved.id);if(i>=0)state.data.agents[i]=saved;else state.data.agents.push(saved);selectAgent(saved,true)}

@@ -133,13 +133,13 @@ func TestExistingWorkBranchPushAndPull(t *testing.T) {
 	}
 }
 
-func TestPullWorkBranchKeepsShallowCheckoutWithKnownHistory(t *testing.T) {
+func TestPullWorkBranchPreservesKnownFullHistory(t *testing.T) {
 	const branch = "feature/existing"
 	remote, peer := workBranchFixture(t)
 	cacheTestCommit(t, peer, "shared.txt")
 	workBranchGit(t, peer, "push", "-q", "origin", branch)
 	checkout := t.TempDir()
-	workBranchGit(t, checkout, "clone", "-q", "--no-local", "--depth=1", "--branch", branch, remote, ".")
+	workBranchGit(t, checkout, "clone", "-q", "--no-local", "--branch", branch, remote, ".")
 
 	pull := func() string {
 		t.Helper()
@@ -147,8 +147,8 @@ func TestPullWorkBranchKeepsShallowCheckoutWithKnownHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if shallow := workBranchGit(t, checkout, "rev-parse", "--is-shallow-repository"); shallow != "true" {
-			t.Fatal("pull fetched older history despite having the commits it needed")
+		if shallow := workBranchGit(t, checkout, "rev-parse", "--is-shallow-repository"); shallow != "false" {
+			t.Fatal("existing full checkout was truncated")
 		}
 		return head
 	}
@@ -178,7 +178,7 @@ func TestPullWorkBranchKeepsShallowCheckoutWithKnownHistory(t *testing.T) {
 	}
 }
 
-func TestPullWorkBranchRestoresHistoryForAnOlderFork(t *testing.T) {
+func TestPullWorkBranchStopsUntilHistoryIsAvailable(t *testing.T) {
 	const branch = "feature/existing"
 	remote, peer := workBranchFixture(t)
 	remoteHead := cacheTestCommit(t, peer, "peer.txt")
@@ -191,6 +191,14 @@ func TestPullWorkBranchRestoresHistoryForAnOlderFork(t *testing.T) {
 	workBranchGit(t, checkout, "checkout", "-qb", branch)
 	cacheTestCommit(t, checkout, "local.txt")
 
+	before := workBranchGit(t, checkout, "rev-parse", "HEAD")
+	if _, err := PullExistingWorkBranch(t.Context(), checkout, branch); err == nil || !strings.Contains(err.Error(), "历史不足") {
+		t.Fatalf("expected missing history: %v", err)
+	}
+	if workBranchGit(t, checkout, "rev-parse", "HEAD") != before || workBranchGit(t, checkout, "rev-parse", "--is-shallow-repository") != "true" {
+		t.Fatal("checkout changed")
+	}
+	workBranchGit(t, checkout, "fetch", "--unshallow", "origin", "main", branch)
 	if head, err := PullExistingWorkBranch(t.Context(), checkout, branch); err != nil || head == "" {
 		t.Fatalf("pull against older fork: head=%q err=%v", head, err)
 	}

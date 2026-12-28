@@ -6,6 +6,8 @@ import (
 	"agentflow/internal/repo"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -357,13 +359,22 @@ func workflowAgent(st *repo.Store, wf domain.WorkflowDefinition, id string) (dom
 	if domain.IsPreviewBuildAgent(id) {
 		return domain.PreviewBuildAgent(wf.Preview), true
 	}
-	if wf.Generic {
-		if template, ok := st.GenericTemplateByWorkflow(wf.ID); ok {
+	if wf.Generic || repo.IsProjectTestingStage(wf) {
+		templateID := wf.ID
+		if repo.IsProjectTestingStage(wf) {
+			templateID = repo.DeliveryTestingTemplateID
+		}
+		if template, ok := st.GenericTemplateByWorkflow(templateID); ok {
 			for _, role := range template.Agents {
 				if role.ID == id {
 					return role, true
 				}
 			}
+		}
+		if repo.IsDeliveryStage(templateID) {
+			// Stage roles are local to the stage. Never substitute a
+			// project role when the installation is incomplete.
+			return domain.AgentDefinition{}, false
 		}
 	}
 	if agent, ok := st.Agent(id); ok {
@@ -443,4 +454,108 @@ func (e *Engine) loadMCPFiles(bundle *domain.AgentAssetBundle, server domain.MCP
 		}
 		bundle.MCPFiles[server.ID] = contents
 	}
+}
+
+// Stage roles share template-owned standards across the delivery catalog.
+// Resolve only the explicit bindings. A same-named project skill must never
+// replace them, and unlisted files from skill_files must never travel.
+func deliveryStandards(st *repo.Store, wf domain.WorkflowDefinition, agent *domain.AgentDefinition) (domain.AgentAssetBundle, error) {
+	var out domain.AgentAssetBundle
+	if !(wf.Generic && repo.IsDeliveryStage(wf.ID) || repo.IsProjectTestingStage(wf)) {
+		return out, nil
+	}
+	standard := func(id string) bool { return strings.HasPrefix(id, "delivery-std-") }
+	if !slices.ContainsFunc(agent.Rules, standard) && !slices.ContainsFunc(agent.Skills, standard) {
+		return out, nil
+	}
+	rules := map[string]domain.RuleDefinition{}
+	skills := map[string]domain.SkillDefinition{}
+	for _, t := range st.GenericTemplates() {
+		if !repo.IsDeliveryStage(t.Workflow.ID) {
+			continue
+		}
+		for _, r := range t.Rules {
+			if standard(r.ID) && slices.Contains(agent.Rules, r.ID) {
+				if _, dup := rules[r.ID]; dup {
+					return out, fmt.Errorf("内置规则 %s 重复", r.ID)
+				}
+				rules[r.ID] = r
+			}
+		}
+		for _, s := range t.Skills {
+			if standard(s.ID) && slices.Contains(agent.Skills, s.ID) {
+				if _, dup := skills[s.ID]; dup {
+					return out, fmt.Errorf("内置技能 %s 重复", s.ID)
+				}
+				skills[s.ID] = s
+			}
+		}
+	}
+	for _, id := range agent.Rules {
+		if !standard(id) {
+			continue
+		}
+		r, ok := rules[id]
+		if !ok || r.ProjectID != "" || r.Disabled || strings.TrimSpace(r.Content) == "" {
+			return out, fmt.Errorf("内置规则 %s 缺失、已停用或正文为空", id)
+		}
+		out.Rules = append(out.Rules, r)
+	}
+	for _, id := range agent.Skills {
+		if !standard(id) {
+			continue
+		}
+		skill, ok := skills[id]
+		if !ok || skill.Disabled || skill.ProjectID != "" {
+			return out, fmt.Errorf("内置技能 %s 缺失或已停用", id)
+		}
+		if err := domain.ValidateSkillFileRefs(skill.FileRefs); err != nil {
+			return out, fmt.Errorf("内置技能 %s: %w", id, err)
+		}
+		if len(skill.FileRefs) > 0 {
+			rows := st.SkillFileContents(id)
+			files := map[string][]byte{}
+			for _, ref := range skill.FileRefs {
+				data, ok := rows[ref.Path]
+				if !ok || int64(len(data)) != ref.Size || sha256Hex(data) != ref.SHA256 {
+					return out, fmt.Errorf("内置技能 %s 的附件 %s 缺失或摘要不匹配，请修复技能安装", id, ref.Path)
+				}
+				files[ref.Path] = data
+			}
+			if out.SkillFiles == nil {
+				out.SkillFiles = map[string]map[string][]byte{}
+			}
+			out.SkillFiles[id] = files
+		}
+		if strings.TrimSpace(skill.Content) == "" && len(out.SkillFiles[id]["SKILL.md"]) == 0 {
+			return out, fmt.Errorf("内置技能 %s 缺少 SKILL.md 正文", id)
+		}
+		if id == "delivery-std-pc-admin-ui" {
+			for _, name := range []string{"SKILL.md", "references/components.md", "references/reference-workflow.md", "references/visual-layout.md", "assets/rbac-reference/index.html", "assets/rbac-reference/style.css", "assets/rbac-reference/app.js", "assets/rbac-reference/codicon.ttf", "assets/rbac-reference/CODICON-LICENSE.txt", "scripts/build-single-html.py"} {
+				if len(out.SkillFiles[id][name]) == 0 {
+					return out, fmt.Errorf("PC 管理后台 UI 缺少必需样板 %s，请重新安装完整技能包", name)
+				}
+			}
+		}
+		out.Skills = append(out.Skills, skill)
+	}
+	agent.Rules = slices.DeleteFunc(slices.Clone(agent.Rules), standard)
+	agent.Skills = slices.DeleteFunc(slices.Clone(agent.Skills), standard)
+	return out, nil
+}
+
+func (e *Engine) executionAssets(ctx context.Context, agent domain.AgentDefinition, run domain.Run, wf domain.WorkflowDefinition, node domain.WorkflowNode) (domain.AgentAssetBundle, error) {
+	required, err := deliveryStandards(e.repo, wf, &agent)
+	if err != nil {
+		return required, err
+	}
+	assets := e.resolveNodeAssets(ctx, agent, run, wf.ID, node)
+	assets.Rules = append(required.Rules, assets.Rules...)
+	assets.Skills = append(required.Skills, assets.Skills...)
+	if assets.SkillFiles == nil {
+		assets.SkillFiles = required.SkillFiles
+	} else {
+		maps.Copy(assets.SkillFiles, required.SkillFiles)
+	}
+	return assets, nil
 }

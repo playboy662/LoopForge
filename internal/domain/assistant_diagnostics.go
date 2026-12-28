@@ -5,8 +5,8 @@ import "time"
 // AssistantFailure is safe to show beside a reply. Native request/trace IDs
 // belong to the diagnostic report; a generation ID is never called a trace ID.
 type AssistantFailure struct {
-	Code       string `json:"code"`
-	Phase      string `json:"phase"`
+	Code       string `json:"code,omitempty"`
+	Phase      string `json:"phase,omitempty"`
 	Message    string `json:"message"`
 	StatusCode int    `json:"statusCode,omitempty"` // HTTP status observed from the provider
 	Suggestion string `json:"suggestion,omitempty"`

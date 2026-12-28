@@ -28,7 +28,7 @@ func TestReleasedOutcomesFreeSlotsAndRejoinTheQueue(t *testing.T) {
 		if err := s.PutRun(run); err != nil {
 			t.Fatal(err)
 		}
-		if released, err := s.ReleaseCleanedRunAdmission(run.ID, ""); err != nil || !released {
+		if released, err := s.ReleaseCleanedRunAdmission(run.ID, ""); err != nil || released != (status == "waiting") {
 			t.Fatalf("release %s: %v, %v", status, released, err)
 		}
 	}
@@ -185,7 +185,7 @@ func TestPlatformRunAdmissionConcurrentAcrossProjects(t *testing.T) {
 	}
 }
 
-func TestProjectRunAdmissionRetainsAllStartedOutcomes(t *testing.T) {
+func TestProjectRunAdmissionRetainsWaitingRuns(t *testing.T) {
 	s, _ := OpenTest()
 	defer s.Close()
 	for i := 0; i < 10; i++ {
@@ -194,7 +194,7 @@ func TestProjectRunAdmissionRetainsAllStartedOutcomes(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, _ = s.RunState(r.ID)
-		r.Status = []string{"failed", "waiting", "cancelled"}[i%3]
+		r.Status = "waiting"
 		if err := s.PutRun(r); err != nil {
 			t.Fatal(err)
 		}
@@ -287,7 +287,7 @@ func TestProjectRunAdmissionLegacyOverLimitAndSuccessfulReplay(t *testing.T) {
 	defer s.Close()
 	for i := 0; i < 12; i++ {
 		r := admissionRun(fmt.Sprintf("legacy-%d", i), "p")
-		r.Status = "failed"
+		r.Status = "waiting"
 		if err := s.DB.Create(&runRow{ID: r.ID, Status: r.Status, ExecutionContext: jsonBytes(r.ExecutionContext)}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -406,17 +406,9 @@ func TestPersonalRunnerRunLimit(t *testing.T) {
 	if promoted, err := s.PromoteQueuedRuns(); err != nil || len(promoted) != 1 || promoted[0] != "cloud-extra" {
 		t.Fatalf("platform release must promote only the cloud queue: %v %v", promoted, err)
 	}
-	// Failed personal runs keep their slot; success releases it in FIFO order.
+	// Failure releases a personal slot in FIFO order. Waiting does not.
 	lap, _ := s.RunState("lap-1")
 	lap.Status = "failed"
-	if err := s.PutRun(lap); err != nil {
-		t.Fatal(err)
-	}
-	if promoted, _ := s.PromoteQueuedRuns(); len(promoted) != 0 {
-		t.Fatalf("failed run released a machine slot: %v", promoted)
-	}
-	lap, _ = s.RunState("lap-2")
-	lap.Status = "succeeded"
 	if err := s.PutRun(lap); err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +547,7 @@ func TestPlatformAdmissionSettingsLegacyFIFOAndLoads(t *testing.T) {
 		}
 	}
 	idle, _ := s.RunState("idle")
-	idle.Status = "failed"
+	idle.Status = "waiting"
 	if err := s.PutRun(idle); err != nil {
 		t.Fatal(err)
 	}
@@ -836,4 +828,64 @@ func checkConversationWorkspaces(t *testing.T, s *Store, project, prefix string)
 		t.Fatalf("finished child must release the slot: %v %v", promoted, err)
 	}
 	return ids
+}
+
+func TestAdmissionCancelParkedChildren(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, v := range []struct{ id, parent, status, state string }{
+		{"root", "", "queued", "queued"}, {"child", "root", "waiting", AwaitingParentAdmission}, {"grand", "child", "waiting", AwaitingParentAdmission}, {"review", "root", "waiting", "held"},
+	} {
+		if err := s.DB.Create(&runRow{ID: v.id, Status: v.status, QuotaParentRunID: &v.parent, AdmissionState: v.state}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := s.CancelQueuedRun("root"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	for _, id := range []string{"root", "child", "grand"} {
+		if r, ok := s.RunState(id); !ok || r.Status != "cancelled" || r.AdmissionState != "unstarted" {
+			t.Fatal(id, r.Status, r.AdmissionState)
+		}
+	}
+	if r, _ := s.RunState("review"); r.Status != "waiting" {
+		t.Fatal("changed regular approval")
+	}
+}
+
+func TestAdmissionActiveGrandchildUsesRootNotCheckout(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	parent := ""
+	for _, id := range []string{"root", "child", "grand"} {
+		r := admissionRun(id, "p")
+		r.Status = "failed"
+		r.ExecutionContext.ParentRunID = parent
+		r.ExecutionContext.WorkspaceRunID = "conversation"
+		if err := s.PutRun(r); err != nil {
+			t.Fatal(err)
+		}
+		parent = id
+	}
+	until := time.Now().Add(time.Minute)
+	task := domain.RunnerTask{ID: "active", Provider: "terminal", NodeID: "work", RunnerID: "lab", RunID: "grand", Status: "running", LeaseUntil: &until, LeaseOwner: "lab"}
+	if err := s.PutRunnerTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newAdmissionScope(s.DB).occupied(PlatformAdmissionBucketKey, ""); err != nil || got != 1 {
+		t.Fatal(got, err)
+	}
+	task.Status = "failed"
+	if err := s.PutRunnerTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newAdmissionScope(s.DB).occupied(PlatformAdmissionBucketKey, ""); err != nil || got != 0 {
+		t.Fatal(got, err)
+	}
 }

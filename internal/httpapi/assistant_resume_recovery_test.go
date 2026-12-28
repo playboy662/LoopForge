@@ -98,19 +98,19 @@ func TestResumeRecoverableOnlyForUnusableJournals(t *testing.T) {
 	ctx := context.Background()
 	for _, err := range []error{
 		errAssistantSessionMissing,
-		errors.New("exit status 1; stderr=API Error: 400 the request parameters were rejected by the model provider"),
-		errors.New("API Error: 400 {\"error\":\"the conversation must end with a user message\"}"),
-		errors.New("API Error: 400 tool_use ids were found without tool_result blocks immediately after"),
 		errors.New("API Error: 400 prompt is too long: 210000 tokens > 200000 maximum"),
 		errors.New("exit status 1; stderr=maximum context length exceeded"),
-		errAssistantMissingResult,
-		errors.New("exit status 1"),
 	} {
 		if !assistantResumeRecoverable(ctx, err) {
 			t.Fatalf("unusable journal not recovered: %v", err)
 		}
 	}
 	for _, err := range []error{
+		errors.New("exit status 1; stderr=API Error: 400 the request parameters were rejected by the model provider"),
+		errors.New("API Error: 400 {\"error\":\"the conversation must end with a user message\"}"),
+		errors.New("API Error: 400 tool_use ids were found without tool_result blocks immediately after"),
+		errAssistantMissingResult,
+		errors.New("exit status 1"),
 		nil,
 		errors.New("exit status 1; stderr=network interrupted"),
 		errors.New("status code 429: rate limit exceeded"),

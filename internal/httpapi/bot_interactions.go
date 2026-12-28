@@ -17,7 +17,7 @@ import (
 // removing project access applies to the next turn.
 func (h *assistantHandlers) botExecutionUser(bot domain.NotificationBot, senderID string) (domain.User, error) {
 	current, err := h.repo.NotificationBot(bot.ID)
-	if err != nil || !current.Enabled || !current.InteractionEnabled || current.BotID != bot.BotID || current.ChannelKind() != bot.ChannelKind() {
+	if err != nil || current.ProjectID != bot.ProjectID || !current.Enabled || !current.InteractionEnabled || current.BotID != bot.BotID || current.ChannelKind() != bot.ChannelKind() {
 		return domain.User{}, errors.New("Bot 对话已停用")
 	}
 	binding, err := h.repo.BotUserBinding(current.IdentityScope(), senderID)
@@ -197,6 +197,9 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 		}
 	}
 	for attempt := 0; attempt <= nativeTerminalMaxRetries; attempt++ {
+		if modelCtx.Err() != nil {
+			return "", modelCtx.Err()
+		}
 		prompt := full
 		if attempt > 0 {
 			prompt = lang.Text(assistantNativeRetryPrompt()+"只提交上一轮已经形成的答案，不要重新查询、读取文件或重做操作。", "Submit the answer from the previous attempt. Do not repeat queries, file reads, or operations.")
@@ -217,6 +220,9 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 		}
 		if ok && final.Assistant != nil {
 			reply := *final.Assistant
+			if len(reply.Drafts) > 0 && attempt > 0 && !readOnly && !confirmWrites {
+				return "", errors.New("补交不能自动执行写入，请核对后手动确认")
+			}
 			if len(reply.Drafts) > 0 && readOnly {
 				// Read-only Bots never execute drafts; the user confirms
 				// writes on the platform page.
@@ -243,7 +249,7 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if cliErr != nil && !nativeShouldRetryTerminal(ctx, cliErr) {
+		if cliErr != nil {
 			return "", cliErr
 		}
 	}
@@ -295,6 +301,27 @@ func (h *assistantHandlers) handleBotCardAction(ctx context.Context, bot domain.
 		return h.nodeApproverDenied(run, delivery.NodeID) + "。", nil
 	}
 	expected := engine.NodeExpectation{NodeID: delivery.NodeID, Status: node.Status, Attempt: delivery.Attempt, ReworkCount: delivery.ReworkCount}
+	if item.Action == "decline" || item.Action == "retry" {
+		expected.RetryDecision = node.AwaitingRetryDecision()
+		switch delivery.EventType {
+		case "waiting":
+			expected.Status = "waiting_approval"
+		case "failed":
+			expected.Status = "failed"
+		default:
+			return "提醒已过期，请刷新后重新确认。", nil
+		}
+		expected.VerifyRetry = func(tx *repo.Store, current domain.Run) bool {
+			handler := assistantHandlers{deps: &deps{repo: tx}}
+			actor, err := handler.botExecutionUser(bot, item.SenderID)
+			if err != nil || actor.ID != user.ID || current.ExecutionContext.ProjectID != bot.ProjectID || !handler.nodeApproverAllowed(current, delivery.NodeID, actor.ID, actor.LoginName) {
+				return false
+			}
+			service := botinteraction.Service{Store: tx}
+			original, err := service.NotificationCardTask(bot, item, conv)
+			return err == nil && original.RunID == delivery.RunID && original.NodeID == delivery.NodeID && original.EventType == delivery.EventType && original.Attempt == delivery.Attempt && original.ReworkCount == delivery.ReworkCount
+		}
+	}
 	note := botChannelName(bot) + "操作，平台账号：" + user.LoginName + "，发送者：" + h.botSenderNote(bot, item)
 	switch item.Action {
 	case "approve":

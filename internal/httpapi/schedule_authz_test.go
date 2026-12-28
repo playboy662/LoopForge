@@ -124,9 +124,12 @@ func TestScheduleJobsRequireProjectAccess(t *testing.T) {
 	if code := scheduleAuthzStatus(t, server, outsider, http.MethodPost, "/api/schedule-jobs", aiJob("", "sched-gone", "planted")); code != http.StatusForbidden {
 		t.Fatalf("outsider created a job in a missing project: %d", code)
 	}
-	edited := requestJSONAuthed[domain.ScheduleJob](t, server, member, http.MethodPut, "/api/schedule-jobs", orphan, 200)
-	if edited.AssistantPrompt != "orphan edit" || edited.OwnerUserID != member.ID {
-		t.Fatalf("orphan edit must keep the stored owner, not the requested one: %+v", edited)
+	// The project writer guard requires a live project even for the previous owner.
+	if code := scheduleAuthzStatus(t, server, member, http.MethodPut, "/api/schedule-jobs", orphan); code != http.StatusForbidden {
+		t.Fatalf("orphan write accepted: %d", code)
+	}
+	if unchanged, ok := st.ScheduleJob("orphan-job"); !ok || unchanged.AssistantPrompt != "orphan prompt" || unchanged.OwnerUserID != member.ID {
+		t.Fatal("orphan job changed")
 	}
 	if err := st.PutProject(domain.Project{ID: "sched-ownerless", Name: "No owner", Members: []domain.ProjectMember{{UserID: outsider.ID, Role: "member"}}}); err != nil {
 		t.Fatal(err)

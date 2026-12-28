@@ -12,6 +12,27 @@ import (
 	"time"
 )
 
+// The listen address is independent of the host advertised to the container.
+// Preserve docker.sock deployments unless the operator requests loopback.
+// An invalid explicit setting (including an empty one) never widens the bind.
+func conversationRelayAddress(docker bool) (string, error) {
+	if !docker {
+		return "127.0.0.1:0", nil
+	}
+	bind, explicit := os.LookupEnv("AGENTFLOW_CONVERSATION_RELAY_BIND")
+	_, pinned := os.LookupEnv("LOOPFORGE_DELIVERY_DOCKER_IP")
+	if !explicit && !pinned {
+		return "0.0.0.0:0", nil
+	}
+	if pinned && os.Getenv("AGENTFLOW_CONVERSATION_RELAY_HOST") != "host.docker.internal" {
+		return "", fmt.Errorf("dedicated Docker relay requires host.docker.internal")
+	}
+	if bind != "127.0.0.1" {
+		return "", fmt.Errorf("Docker relay requires AGENTFLOW_CONVERSATION_RELAY_BIND=127.0.0.1")
+	}
+	return "127.0.0.1:0", nil
+}
+
 // Daemons using docker.sock listen in their own network namespace. Join
 // native workspaces to that same network and advertise its reachable IP.
 func conversationDockerAccess(ctx context.Context) (string, string, error) {

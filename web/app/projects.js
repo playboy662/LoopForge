@@ -111,9 +111,8 @@ function projectAdminHash(id,tab){return id?`#/projects/${encodeURIComponent(id)
 function projectPeopleIds(p){return [...new Set([p?.ownerId,...(p?.members||[]).map(m=>m.userId)].map(Number).filter(Boolean))]}
 function defaultNewProjectWorkflowId(){
   const workflows=state.data?.workflows||[];
-  const eligible=workflows.filter(w=>w.status!=='archived'&&!w.disabled&&(w.generic||!w.projectId||w.shared));
-  if(eligible.some(w=>w.id==='generic-backend-delivery'))return 'generic-backend-delivery';
-  return (eligible.find(w=>w.generic)||eligible[0])?.id||'';
+  const templates=workflows.filter(w=>w.generic&&!w.disabled&&(!w.status||w.status==='published'));
+  return (templates.find(w=>w.id==='generic-full-delivery')||templates.find(w=>w.id==='generic-backend-delivery')||templates.find(w=>!w.id.startsWith('generic-full-delivery-')))?.id||'';
 }
 function blankProjectDraft(){return {id:'',key:'',name:'',description:'',color:PROJECT_SWATCHES[0],ownerId:Number(state.currentUser?.id)||'',workflowId:defaultNewProjectWorkflowId(),defaultRepositoryId:'',businessDomainId:'',members:[],runEval:defaultRunEval(),tapdWorkspaceId:'',tapdIterationId:'',tapdClear:false}}
 const PROJECT_MEMBER_ROLES=[{id:'maintainer',label:'维护者'},{id:'member',label:'成员'},{id:'viewer',label:'只读'}];
@@ -121,7 +120,7 @@ function projectMemberRole(role){const r=String(role||'').trim().toLowerCase();r
 function projectDraftFrom(project){const d=clone(project)||{};d.members=(d.members||[]).filter(m=>Number(m.userId)!==Number(d.ownerId)).map(m=>({userId:Number(m.userId)||0,role:projectMemberRole(m.role)}));d.tapdClear=false;return d}
 function projectDraftSignature(d){
   d=d||{};
-  return JSON.stringify({businessModules:d.businessModules||[],id:String(d.id||''),key:String(d.key||'').trim().toUpperCase(),name:String(d.name||'').trim(),description:String(d.description||''),color:String(d.color||'').toLowerCase(),ownerId:Number(d.ownerId)||0,workflowId:String(d.workflowId||''),defaultRepositoryId:String(d.defaultRepositoryId||''),businessDomainId:String(d.businessDomainId||''),tapdWorkspaceId:String(d.tapdWorkspaceId||'').trim(),tapdIterationId:String(d.tapdIterationId||'').trim(),tapdClear:!!d.tapdClear,members:(d.members||[]).map(m=>[Number(m.userId)||0,projectMemberRole(m.role)])});
+  return JSON.stringify({businessModules:d.businessModules||[],id:String(d.id||''),key:String(d.key||'').trim().toUpperCase(),name:String(d.name||'').trim(),description:String(d.description||''),color:String(safeColor(d.color)).toLowerCase(),ownerId:Number(d.ownerId)||0,workflowId:String(d.workflowId||''),defaultRepositoryId:String(d.defaultRepositoryId||''),businessDomainId:String(d.businessDomainId||''),tapdWorkspaceId:String(d.tapdWorkspaceId||'').trim(),tapdIterationId:String(d.tapdIterationId||'').trim(),tapdClear:!!d.tapdClear,members:(d.members||[]).map(m=>[Number(m.userId)||0,projectMemberRole(m.role)])});
 }
 function projectDraftDirty(draft,base){return !!draft&&!!base&&projectDraftSignature(draft)!==projectDraftSignature(base)}
 function projectAdminDirty(){return !!state.projectAdminDetailId&&state.projectDraftFor===state.projectAdminDetailId&&projectDraftDirty(state.projectDraft,state.projectDraftBase)}
@@ -189,9 +188,9 @@ function defaultProjectAdminFilter(){
 function renderProjectList(){
   const host=$('#projectAdminList');if(!host)return;
   const filter=state.projectAdminFilter||defaultProjectAdminFilter(),query=state.projectAdminQuery||'';
-  const projects=(state.data.projects||[]).filter(p=>!p.restricted);
+  const projects=(state.data.projects||[]).filter(canManageProjectSettings);
   const repos=state.data.repositories||[];
-  const current=(state.data.projects||[]).find(project=>project.id===state.projectFilter&&!project.restricted);
+  const current=projects.find(project=>project.id===state.projectFilter);
   const shortcut=$('#currentProjectSettings');
   if(shortcut){
     shortcut.hidden=!current;
@@ -459,7 +458,7 @@ function protectProjectSettings(form,writable){
 function renderProjectDetail(opt={}){
   const form=$('#projectAdminForm');if(!form)return;
   const id=state.projectAdminDetailId,creating=id==='new',projects=state.data.projects||[],saved=creating?null:projects.find(p=>p.id===id);
-  if(!creating&&!saved){
+  if(!creating&&!canManageProjectSettings(saved)){
     toast('项目不存在或无权访问，已返回项目列表','warn');
     resetProjectAdminDetail();
     if(activeViewName()==='projects'&&parseProjectAdminRoute(location.hash)?.id)history.replaceState(null,'',projectAdminHash(''));
@@ -499,6 +498,7 @@ function resetProjectAdminDetail(){
   if(typeof closeRepoDrawer==='function')closeRepoDrawer();
 }
 function syncProjectAdminRouteState(){
+  if(!canOpenView('projects')){resetProjectAdminDetail();return}
   const route=parseProjectAdminRoute(location.hash);
   if(!route||!route.id){if(state.projectAdminDetailId)resetProjectAdminDetail();return}
   if(route.id==='new'){if(state.projectAdminDetailId)resetProjectAdminDetail();openProjectWizard();return}
@@ -512,6 +512,7 @@ async function confirmDiscardProjectDraft(){
 }
 let projectAdminListScroll=0;
 function openProjectAdminDetail(id,tab='basic'){
+  if(id!=='new'&&!(state.data.projects||[]).some(p=>p.id===id&&canManageProjectSettings(p)))return;
   if(id==='new')return openProjectWizard();
   if(!state.projectAdminDetailId)projectAdminListScroll=$('#projectsView')?.scrollTop||0;
   resetProjectAdminDetail();
@@ -721,7 +722,8 @@ async function reviewProjectJoin(id,approve,role){
 }
 function canManageProjectSettings(project){
   if(!project?.id)return false;
-  if(!state.authRequired||isPlatformAdmin())return true;
+  if(isPlatformAdmin())return true;
+  if(project.restricted||state.currentUser?.isGuest)return false;
   return Number(project.ownerId)>0&&Number(project.ownerId)===Number(state.currentUser?.id);
 }
 function canDeleteProject(project){return canManageProjectSettings(project)}
@@ -795,7 +797,9 @@ function projectDefaultSOPField(project){
   const choices=visible.filter(w=>w.status!=='archived'&&!w.disabled);
   const currentDef=current?visible.find(w=>w.id===current):null;
   const staleCurrent=current&&!choices.some(w=>w.id===current);
-  const staleOption=!staleCurrent?'':currentDef?.disabled&&project.id
+  const staleOption=!staleCurrent?'':project.id&&retainedTemplate(current)
+    ?`<option value="${escapeHTML(current)}" selected data-i18n-skip>${escapeHTML(current)}${lfT('（原绑定）',' (existing binding)')}</option>`
+    :currentDef?.disabled&&project.id
     ?`<option value="${escapeHTML(current)}" selected data-i18n-skip>${currentDef.generic?lfT('通用 · ','General · '):''}${escapeHTML(workflowDisplayName(currentDef))}${lfT('（已禁用，请启用或重新选择）',' (disabled — enable or choose another)')}</option>`
     :`<option value="${escapeHTML(current)}" selected disabled>${currentDef?.disabled?lfT(`已禁用：${workflowDisplayName(currentDef)}（请重新选择）`,`Disabled: ${workflowDisplayName(currentDef)} (choose another)`):`已失效：${escapeHTML(current)}（请重新选择）`}</option>`;
   const options=choices.map(w=>{
@@ -837,8 +841,8 @@ function validateProjectPayload(value,{creating,projects=[],workflows=[],saved}=
   if(creating&&(value.id.toLowerCase()==='new'||projects.some(p=>String(p.id).toLowerCase()===value.id.toLowerCase())))return {field:'id',message:lfT(`项目标识「${value.id}」已被占用，请换一个`,`Project ID “${value.id}” is already in use. Choose another.`)};
   if(!creating&&!saved)return {field:'',message:'项目不存在或无权访问'};
   const selectedWf=workflows.find(w=>w.id===value.workflowId);
-  if(!value.workflowId||!selectedWf)return {field:'workflowId',message:'请选择有效的默认 LOOP'};
-  if(selectedWf.disabled&&(creating||value.workflowId!==saved?.workflowId))return {field:'workflowId',message:lfT(`LOOP「${workflowDisplayName(selectedWf)}」已禁用，请先启用或选择其他默认 LOOP`,`LOOP “${workflowDisplayName(selectedWf)}” is disabled. Enable it or choose another default LOOP.`)};
+  if(!value.workflowId||(!selectedWf&&(creating||value.workflowId!==saved?.workflowId||!retainedTemplate(value.workflowId))))return {field:'workflowId',message:'请选择有效的默认 LOOP'};
+  if(selectedWf?.disabled&&(creating||value.workflowId!==saved?.workflowId))return {field:'workflowId',message:lfT(`LOOP「${workflowDisplayName(selectedWf)}」已禁用，请先启用或选择其他默认 LOOP`,`LOOP “${workflowDisplayName(selectedWf)}” is disabled. Enable it or choose another default LOOP.`)};
   if(!value.ownerId)return {field:'ownerId',message:'请选择项目 Owner'};
   if(value.members.some(m=>!m.userId))return {field:'members',message:'请选择有效的项目成员'};
   if(new Set(value.members.map(m=>m.userId)).size!==value.members.length)return {field:'members',message:'项目成员不能重复'};

@@ -45,6 +45,9 @@ func recordHumanContext(r *domain.Run, nodeID, reason, context string) string {
 	} else {
 		r.HumanContext = ctx
 	}
+	if managedDelivery(r.WorkflowSnapshot) {
+		return note
+	}
 	attempt := 0
 	if nr := r.Nodes[nodeID]; nr != nil {
 		attempt = nr.Attempt

@@ -134,3 +134,23 @@ func TestWebhookTestMessage(t *testing.T) {
 		t.Fatal("disabled webhook sent a test")
 	}
 }
+
+func TestAutomaticApprovalWebhookRotation(t *testing.T) {
+	svc, fake, bot := webhookFixture(t)
+	bot.ApprovalNotices = true
+	if err := svc.Store.SaveNotificationBot(bot, ""); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: "rotation", Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: bot.ProjectID}, Nodes: map[string]*domain.NodeRun{"n": {NodeID: "n", Status: "waiting_approval", Attempt: 1}}, Events: []domain.RunEvent{{ID: "e", NodeID: "n", Type: "gate.waiting", Timestamp: time.Now().UTC()}}}
+	if err := svc.Store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Store.SaveNotificationBot(bot, "replacement"); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, svc)
+	items := deliveries(t, svc)
+	if len(fake.sent) != 0 || items["waiting"].Status != "cancelled" || items[domain.NotificationEventWaitingReminder].Status != "cancelled" {
+		t.Fatalf("queued notices followed a rotated webhook: %+v", items)
+	}
+}

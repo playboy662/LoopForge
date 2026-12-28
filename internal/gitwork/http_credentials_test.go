@@ -2,6 +2,11 @@ package gitwork
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"agentflow/internal/domain"
 	"os/exec"
 	"strings"
 	"testing"
@@ -154,5 +159,68 @@ func TestPlainHTTPCredentialMatchesOnlyItsEndpoint(t *testing.T) {
 				t.Fatal("credential escaped its approved endpoint")
 			}
 		})
+	}
+}
+
+func TestHTTPDeliveryTarget(t *testing.T) {
+	ctx := t.Context()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Query().Get("service") != "git-upload-pack" || r.URL.Path != "/group/backend.git/info/refs" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(400)
+			return
+		}
+		_, password, ok := r.BasicAuth()
+		if !ok || password != "fixture-ok" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="fixture"`)
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		_, _ = w.Write([]byte("001e# service=git-upload-pack\n00000000"))
+	}))
+	defer server.Close()
+	remote := server.URL + "/group/backend.git"
+	ep, ok := GitHTTPRemoteEndpoint(remote)
+	if !ok {
+		t.Fatal("test endpoint")
+	}
+	host := ep.Scope()
+	grant := domain.GitHTTPExecutionCredential{GitHTTPCredential: domain.GitHTTPCredential{Host: host}, Token: "fixture-bad"}
+	snapshot := map[string]domain.GitHTTPExecutionCredential{host: grant}
+	if err := RequireHTTPDelivery(strings.Replace(remote, "http:", "https:", 1), snapshot); err == nil {
+		t.Fatal("wrong scheme")
+	}
+	if err := ProbeHTTPDelivery(ctx, "", remote, snapshot); err == nil || !strings.Contains(err.Error(), "失效") || strings.Contains(err.Error(), "fixture-bad") {
+		t.Fatalf("auth: %v", err)
+	}
+	grant.Token = "fixture-ok"
+	snapshot[host] = grant
+	if err := ProbeHTTPDelivery(ctx, "", remote, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := exec.Command("git", "init", "-q", dir).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", dir, "remote", "add", "origin", remote).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeHTTPDelivery(ctx, dir, remote, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", dir, "remote", "set-url", "--push", "origin", server.URL+"/group/other.git").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProbeHTTPDelivery(ctx, dir, remote, snapshot); err == nil || !strings.Contains(err.Error(), "不一致") {
+		t.Fatalf("mismatched push URL: %v", err)
+	}
+	grant.ExpiresAt = time.Now().Add(-time.Minute)
+	snapshot[host] = grant
+	if err := RequireHTTPDelivery(remote, snapshot); err == nil || !strings.Contains(err.Error(), "失效") {
+		t.Fatal("expiry", err)
+	}
+	if err := RequireHTTPDelivery("git@fixture:project/demo", nil); err != nil {
+		t.Fatal(err)
 	}
 }

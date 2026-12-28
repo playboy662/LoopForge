@@ -94,12 +94,16 @@ type ProviderCredential struct {
 }
 
 type InvocationOptions struct {
+	CodexMCPPolicy        *domain.CodexMCPPolicy
+	stdioBindings         map[string]map[string]string
+	projectEnvNames       []string
 	Language              string
 	LocalizeBuiltinAssets bool
 	RunID                 string
 	NodeID                string
 	ResumeSessionID       string
 	GateResultPath        string
+	ReviewDraftKind       string
 	Repositories          []domain.RepositoryContext
 	RunnerLogin           bool
 	CodexContextWindow    int64
@@ -113,6 +117,7 @@ type InvocationOptions struct {
 // and a sandbox. Callers can request known credential bindings and runtime
 // features, but cannot supply arbitrary environment variables.
 type CommandSpec struct {
+	checkCodexTools bool
 	// Conversations and remote Runner tasks own their process groups.
 	// The cwd is mounted at the same absolute path in host and Docker modes.
 	WorkingDir      string

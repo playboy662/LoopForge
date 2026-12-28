@@ -12,7 +12,7 @@ import {
   confirmationCaption,
   parseReply,
 } from "./api";
-import { reviewedOperation, operationError, sameDraftHistory } from "./operations.js";
+import { reviewedOperation, operationError, sameDraftHistory, preflightDelivery } from "./operations.js";
 import { displayProjectName, uiText } from "./display-copy.js";
 import { credentialHint, credentialFieldConfigured } from "./credentials.js";
 import { cliFailureSettles, isCLIInstallNotice } from "./cli-install.jsx";
@@ -231,20 +231,68 @@ export function useChat() {
     activityRequests.current.set(path, request);
     return request;
   }, []);
-  const refreshSessions = useCallback(async () => {
-    const titlesAtRequest = renamedTitles.current;
-    const rows = (await api("/api/assistant/sessions") || [])
-      .map((row) => mergeRenamedTitle(row, titlesAtRequest));
-    setSessions(rows);
-    const row = rows.find((item) => item.id === currentId.current);
-    if (row?.title) {
-      setSession((prev) =>
-        prev?.id === row.id && (!prev.titleEdited || row.titleEdited)
-          ? withSessionTitle(prev, row)
-          : prev,
-      );
-    }
+  const refreshSessions = useCallback(() => {
+    if (sessionRequest.current) return sessionRequest.current;
+    const request = async () => {
+      const titlesAtRequest = renamedTitles.current;
+      const rows = (await api("/api/assistant/sessions") || [])
+        .map((row) => mergeRenamedTitle(row, titlesAtRequest));
+      setSessions(rows);
+      const row = rows.find((item) => item.id === currentId.current);
+      if (row?.title) {
+        setSession((prev) =>
+          prev?.id === row.id && (!prev.titleEdited || row.titleEdited)
+            ? withSessionTitle(prev, row)
+            : prev,
+        );
+      }
+    };
+    sessionRequest.current = request().finally(() => { sessionRequest.current = null; });
+    return sessionRequest.current;
   }, [mergeRenamedTitle]);
+  const [authPaused, setAuthPaused] = useState(false);
+  const sessionRequest = useRef(null);
+  const wakeGeneration = useRef(null);
+  useEffect(() => {
+    const expire = () => {
+      setAuthPaused(true);
+      setGenerationKnown(null);
+      setError("登录已过期，请重新登录");
+    };
+    window.addEventListener("chat-auth-expired", expire);
+    return () => window.removeEventListener("chat-auth-expired", expire);
+  }, [setGenerationKnown]);
+  useEffect(() => {
+    if (!authPaused) return;
+    let checking = false, disposed = false;
+    const resume = async () => {
+      if (document.hidden || checking) return;
+      checking = true;
+      try {
+        const auth = await api("/api/auth/current", { cache: "no-store" });
+        if (disposed || !auth?.user?.id) return;
+        if (identity && auth.user.id !== identity.id) {
+          setError("登录账号已变化，请刷新页面");
+          return;
+        }
+        if (!ready) {
+          window.location.reload();
+          return;
+        }
+        setError(old => old === "登录已过期，请重新登录" ? "" : old);
+        setAuthPaused(false);
+        void refreshSessions().catch(() => {});
+      } catch { /* Stay suspended until the next explicit foreground event. */ }
+      finally { checking = false; }
+    };
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [authPaused, identity, ready, refreshSessions]);
   const changeURL = useCallback((id) => {
     const url = new URL(location.href);
     url.searchParams.delete("issueId");
@@ -338,7 +386,7 @@ export function useChat() {
     setSponsoredModels(sponsoredModelList(catalog));
   }, []);
   useEffect(() => {
-    if (!user?.id || user.isGuest) {
+    if (authPaused || !user?.id || user.isGuest) {
       setSteerOnSend(false);
       return;
     }
@@ -367,7 +415,7 @@ export function useChat() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("message", onMessage);
     };
-  }, [user?.id, user?.isGuest]);
+  }, [authPaused, user?.id, user?.isGuest]);
   useEffect(() => {
     let current = true,
       timer,
@@ -401,6 +449,7 @@ export function useChat() {
         const retry = !e.status || e.status >= 500;
         connectionError = retry ? "连接暂时中断，正在重连…" : e.message;
         setError(connectionError);
+        if (e.status === 401) setAuthPaused(true);
         if (retry) timer = setTimeout(load, 2000);
       }
     }
@@ -466,19 +515,26 @@ export function useChat() {
     };
   }, [activeId, identityKnown, readSession, syncProject]);
   useEffect(() => {
-    if (!ready) return;
-    const timer = setInterval(
-      () => void refreshSessions().catch(() => {}),
-      10000,
-    );
-    return () => clearInterval(timer);
-  }, [ready, refreshSessions]);
+    if (!ready || authPaused) return;
+    const refresh = () => {
+      if (!document.hidden) void refreshSessions().catch(() => {});
+    };
+    const timer = setInterval(refresh, 10000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [ready, authPaused, refreshSessions]);
   const titlePrompt = (session?.messages || []).find((message) => message.role === "user")?.content || "";
   useEffect(() => {
-    if (!ready || !session?.id || session.titleEdited || session.titleGenerated) return;
+    if (authPaused || !ready || !session?.id || session.titleEdited || session.titleGenerated) return;
     if (!titlePrompt.trim()) return;
     let cancelled = false;
     const timer = setInterval(async () => {
+      if (document.hidden) return;
       try {
         const stored = await readSession(session.id, { view: "title" });
         if (cancelled || currentId.current !== session.id || !stored?.title) return;
@@ -505,10 +561,10 @@ export function useChat() {
       clearInterval(timer);
       clearTimeout(stop);
     };
-  }, [readSession, ready, session?.id, session?.title, session?.titleEdited, session?.titleGenerated, titlePrompt]);
+  }, [authPaused, readSession, ready, session?.id, session?.title, session?.titleEdited, session?.titleGenerated, titlePrompt]);
   const openedId = session?.id;
   useEffect(() => {
-    if (!ready || !activeId || openedId !== activeId) return;
+    if (authPaused || !ready || !activeId || openedId !== activeId) return;
     let cancelled = false,
       timer,
       source,
@@ -519,6 +575,8 @@ export function useChat() {
     let accumulated = { answer: "", thinking: "", tools: [] };
     const isCurrent = (revision) =>
       !cancelled && currentId.current === activeId && generationRevision.current === revision;
+    let pending = false, wakePending = false, idleCount = 0;
+    const idleDelay = () => document.hidden ? 60000 : Math.min(10000, 2000 * ++idleCount);
     const schedulePoll = (delay) => {
       if (cancelled || currentId.current !== activeId) return;
       clearTimeout(timer);
@@ -606,13 +664,13 @@ export function useChat() {
             if (!isCurrent(revision)) {
               close();
               schedulePoll(200);
-            } else if (g.status !== "running") schedulePoll(2000);
+            } else if (g.status !== "running") schedulePoll(idleDelay());
           })
           .catch((error) => {
             if (cancelled || (source && source !== stream)) return;
             close();
             if (isCurrent(revision)) setError(error.message);
-            schedulePoll(2000);
+            schedulePoll(idleDelay());
           });
       });
       stream.onerror = () => {
@@ -626,6 +684,9 @@ export function useChat() {
       return true;
     };
     const poll = async () => {
+      if (cancelled || source) return;
+      if (pending) { wakePending = true; return; }
+      pending = true;
       let generationFound = false;
       const revision = generationRevision.current;
       try {
@@ -646,26 +707,52 @@ export function useChat() {
         generationFound = true;
         await consume(g, revision);
         if (!isCurrent(revision)) return schedulePoll(200);
+        if (g.status === "running") idleCount = 0;
         if (g.status === "running" && connect(revision)) return;
-        schedulePoll(g.status === "running" ? 200 : 2000);
+        schedulePoll(g.status === "running" ? 200 : idleDelay());
       } catch (e) {
         if (!isCurrent(revision)) return schedulePoll(200);
+        if (e.status === 401) { setAuthPaused(true); return; }
+        if (e.status === 403) {
+          setGenerationKnown(null);
+          setError(e.message);
+          setSessions(rows => rows.filter(row => row.id !== activeId));
+          setSession(null);
+          return;
+        }
         // No reply was ever started here: nothing can be running.
         if (e.status === 404 && !generationFound) setGenerationKnown(activeId);
         else {
           connectionError = e.status ? e.message : "连接暂时中断，正在重连…";
           setError(connectionError);
         }
-        schedulePoll(2000);
+        schedulePoll(idleDelay());
+      } finally {
+        pending = false;
+        if (wakePending && !source) schedulePoll(0);
+        wakePending = false;
       }
     };
+    const wake = () => {
+      if (source || cancelled) return;
+      idleCount = 0;
+      if (pending) wakePending = true;
+      else schedulePoll(0);
+    };
+    const foreground = () => { if (!document.hidden) wake(); };
+    wakeGeneration.current = wake;
+    document.addEventListener("visibilitychange", foreground);
+    window.addEventListener("focus", foreground);
     void poll();
     return () => {
       cancelled = true;
+      wakeGeneration.current = null;
+      document.removeEventListener("visibilitychange", foreground);
+      window.removeEventListener("focus", foreground);
       clearTimeout(timer);
       source?.close();
     };
-  }, [activeId, openedId, readSession, ready, refreshSessions, setGenerationKnown]);
+  }, [authPaused, activeId, openedId, readSession, ready, refreshSessions, setGenerationKnown]);
   const selectProject = useCallback(
     async (id, { external = false } = {}) => {
       const current = sessionRef.current;
@@ -1065,14 +1152,14 @@ export function useChat() {
     };
     const onFocus = () => requestModelCatalogRefresh(revision => revision + 1);
     window.addEventListener("message", onMessage);
-    if (ready && !user?.isGuest) window.addEventListener("focus", onFocus);
+    if (!authPaused && ready && !user?.isGuest) window.addEventListener("focus", onFocus);
     return () => {
       window.removeEventListener("message", onMessage);
       window.removeEventListener("focus", onFocus);
     };
-  }, [ready, user?.isGuest, refreshCredentials]);
+  }, [authPaused, ready, user?.isGuest, refreshCredentials]);
   useEffect(() => {
-    if (!ready || !modelCatalogRefresh) return;
+    if (authPaused || !ready || !modelCatalogRefresh) return;
     void refreshUser();
     const request = new AbortController();
     // Cursor discovery can run for up to 30 seconds in the background.
@@ -1094,7 +1181,7 @@ export function useChat() {
       request.abort();
       clearTimeout(timer);
     };
-  }, [ready, modelCatalogRefresh, refreshUser, applyModelCatalog]);
+  }, [authPaused, ready, modelCatalogRefresh, refreshUser, applyModelCatalog]);
   useEffect(() => writeQueues(queues), [queues]);
   useEffect(() => {
     const s = steeringRef.current;
@@ -1412,6 +1499,7 @@ export function useChat() {
       if (savingDraft.current === draft) savingDraft.current = null;
       submittingRef.current = false;
       setSubmitting(false);
+      wakeGeneration.current?.();
     }
   }
   async function stop() {
@@ -1520,6 +1608,7 @@ export function useChat() {
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
+      wakeGeneration.current?.();
     }
   }
   async function applyDraft(messageIndex, draftIndex, review = {}) {
@@ -1577,9 +1666,12 @@ export function useChat() {
       }
       // The session header lets a confirmed LOOP continue in this
       // conversation's workspace.
+      const headers = { "x-agentflow-chat-session": id };
+      if (draft.tool === "issues_dispatch")
+        await preflightDelivery(draft.path?.id, draft.body, headers);
       const result = await api("/mcp", {
         method: "POST",
-        headers: { "x-agentflow-chat-session": id },
+        headers,
         body: JSON.stringify({
           jsonrpc: "2.0",
           id: Date.now(),
@@ -1882,6 +1974,7 @@ export function useChat() {
     live,
     error,
     ready,
+    authPaused,
     replyStatePending: replyStatePending(),
     submitting,
     busy: submitting || generation?.status === "running",

@@ -203,6 +203,9 @@ func (s *processSandbox) Exec(ctx context.Context, command CommandSpec, sink Eve
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
 	}
+	if err := checkNativeCodexTools(ctx, s, command); err != nil {
+		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
+	}
 	command = prepareNativeOpenCodeCommand(ctx, s, s.workspace, command, s.profile.Environment)
 	cmd, err := s.command(ctx, command, controlledBaseEnvironment(os.Environ()))
 	if err != nil {
