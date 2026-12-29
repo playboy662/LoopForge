@@ -385,13 +385,20 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 	ownerUser, _ := s.UserByLoginName("owner")
 	viewerUser, _ := s.UserByLoginName("viewer")
 
+	if err := s.PutProject(domain.Project{ID: "p1", Name: "Private Project", OwnerID: ownerUser.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "p1-private", Name: "Private", ProjectID: "p1", Status: "published", AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.PutProject(domain.Project{
+		MembersVersion:  func() string { p, _ := s.Project("p1"); return p.MembersVersion }(),
 		ID:              "p1",
 		Key:             "P1",
 		Name:            "Private Project",
 		Description:     "Internal work",
 		OwnerID:         ownerUser.ID,
-		WorkflowID:      "generic-backend-delivery",
+		WorkflowID:      "p1-private",
 		TAPDWorkspaceID: "998877",
 		Members:         []domain.ProjectMember{{UserID: viewerUser.ID, Role: "viewer"}},
 	}); err != nil {
@@ -517,7 +524,7 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("%s: %d", path, w.Code)
 		}
-		for _, secret := range []string{"Private Project", "Shared Project", `"p1"`, `"id":"shared"`, "wf-shared"} {
+		for _, secret := range []string{"Private Project", "Shared Project", `"id":"shared"`, "wf-priv", "p1-private", "Secret steps", "secret-repo"} {
 			if bytes.Contains(w.Body.Bytes(), []byte(secret)) {
 				t.Fatalf("%s leaked %s", path, secret)
 			}
@@ -602,9 +609,9 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 			t.Fatalf("non-member GET %s: want 403, got %d %s", path, w.Code, w.Body.String())
 		}
 	}
-	// Project-owned shared workflows remain scoped; orphaned runs/tasks stay hidden from non-owners.
-	if w := request(other, "GET", "/api/workflows/wf-shared"); w.Code != 403 {
-		t.Fatalf("non-member GET shared workflow: want 403, got %d", w.Code)
+	// Shared originals can be read for explicit copying; orphaned runs/tasks remain private.
+	if w := request(other, "GET", "/api/workflows/wf-shared"); w.Code != 200 {
+		t.Fatalf("read shared original for copying: want 200, got %d", w.Code)
 	}
 	for _, path := range []string{"/api/runs/r-orphan", "/api/tasks/t-orphan"} {
 		if w := request(other, "GET", path); w.Code != 403 {

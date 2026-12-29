@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -192,7 +191,7 @@ func TestExecuteClarifyRebuildsSessionFromHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("AGENTFLOW_CLARIFY_SESSION_DIR", filepath.Join(root, "sessions"))
-			s, err := repo.OpenTest()
+			s, err := openPrivateHTTPTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}

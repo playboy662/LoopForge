@@ -1,0 +1,59 @@
+# Java 包名与目录结构
+
+从目标服务根 `pom.xml` 确认 Maven 模块，再找一个同类功能对照包名、资源和测试位置。下面用 c12-agent 的敏感词模块说明典型布局，参考提交 `dbd5e41`。其他 C12 服务沿用自身的模块、包和迁移工具。只创建本次实现需要的目录。
+
+## Java 包名对照
+
+在目标模块内，把 `package` 声明中的点换成目录分隔符，从对应 Java 源码根定位类文件。例如 `package com.chinaservices.agent.core.sensitiveword.mapper;` 对应 biz 的 `src/main/java/com/chinaservices/agent/core/sensitiveword/mapper/AgentSensitiveWordMapper.java`。
+
+| Maven 模块 | 类或职责 | c12-agent 中的完整包名 |
+|---|---|---|
+| `c12-agent-api` | `AgentSensitiveWordSaveRequest`、`AgentSensitiveWordPageCondition`、`AgentSensitiveWordView` | `com.chinaservices.agent.data.sensitive.dto` |
+| `c12-agent-biz` | `AgentSensitiveWordController` | `com.chinaservices.agent.adapter.web.sensitive` |
+| `c12-agent-biz` | `AgentSensitiveWordApplicationService` | `com.chinaservices.agent.core.sensitiveword.repository` |
+| `c12-agent-biz` | `AgentSensitiveWordEntity` | `com.chinaservices.agent.core.sensitiveword.entity` |
+| `c12-agent-biz` | `AgentSensitiveWordMapper` | `com.chinaservices.agent.core.sensitiveword.mapper` |
+| `c12-agent-biz` | `AgentSensitiveWordCacheRefreshListener` | `com.chinaservices.agent.adapter.event.sensitiveword` |
+| `c12-agent-biz` | `AgentSensitiveExceptionEnum` | `com.chinaservices.agent.common.exception.sensitive` |
+
+沿用各层已有的业务包名。这个实例在 HTTP 和 DTO 层使用 `sensitive`，在表模块使用 `sensitiveword`。新增业务 Feign 时，从被调用方项目的 `*-api` 中找已有 `Remote*Service` 所在包。测试放在被测 Maven 模块的 `src/test/java/` 下，沿用同类测试的包名及组织方式。
+
+## 文件目录树
+
+```text
+c12-agent/
+├── pom.xml
+├── c12-agent-api/
+│   ├── pom.xml
+│   └── src/main/java/com/chinaservices/agent/
+│       └── data/sensitive/dto/
+│           ├── AgentSensitiveWordSaveRequest.java
+│           ├── AgentSensitiveWordPageCondition.java
+│           └── AgentSensitiveWordView.java
+└── c12-agent-biz/
+    ├── pom.xml
+    ├── src/main/java/com/chinaservices/agent/
+    │   ├── adapter/
+    │   │   ├── web/sensitive/AgentSensitiveWordController.java
+    │   │   └── event/sensitiveword/AgentSensitiveWordCacheRefreshListener.java
+    │   ├── core/sensitiveword/
+    │   │   ├── repository/AgentSensitiveWordApplicationService.java
+    │   │   ├── entity/AgentSensitiveWordEntity.java
+    │   │   └── mapper/AgentSensitiveWordMapper.java
+    │   └── common/exception/sensitive/AgentSensitiveExceptionEnum.java
+    ├── src/main/resources/
+    │   └── db/migration/V6__add_agent_sensitive_word_filter.sql
+    └── src/test/java/
+```
+
+| 需要放置的内容 | 位置与职责 |
+|---|---|
+| 跨模块契约 | `*-api` 放共享请求、响应 DTO、公开枚举、事件及对外接口契约。新增 Feign 接口由被调用方的 `*-api` 定义，调用方依赖该模块。 |
+| HTTP 入口 | `*-biz` 的 `adapter/web/<业务>/` 放 Controller，负责路由、输入校验、入口权限和响应包装，再调用应用服务。 |
+| 业务编排 | c12-agent 的 `core/<表模块>/repository/` 放应用服务，处理业务校验、数据归属、状态转换和事务。服务内部 BO、QO、VO 按同模块惯例放入 `model/`。 |
+| 持久化 | 同一表模块的 `entity/` 放实体映射，`mapper/` 放数据访问接口。需要 Mapper XML 时沿用目标服务配置的资源路径及命名。 |
+| 外部集成 | 按现有适配层组织客户端和监听器。c12-agent 用 `adapter/client/` 放外部服务适配，用 `adapter/event/` 放事件接入。 |
+| 共用配置与异常 | c12-agent 用 `common/config/` 放 Bean 装配，`common/properties/` 放类型化配置，`common/exception/<业务>/` 放业务错误定义。 |
+| 迁移与测试 | Flyway 示例位于 biz 的 `src/main/resources/db/migration/`。测试放到被测模块的 `src/test/java/`，沿同类测试的包结构补入口契约、应用服务或架构边界测试。 |
+
+技术设计用「相对路径、职责、新增或修改」列出计划。实现后将实际改动与计划逐项核对。若要新建模块或改变已有边界，在方案里说明原因和依赖方向。按 [管理接口示例](c12-crud-demo.md) 对照具体类，按 [验收清单](validation-checklist.md) 检查目录和编译结果。

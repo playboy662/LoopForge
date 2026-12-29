@@ -1221,14 +1221,29 @@ func (r *RunsRepo) PutRetryDecision(v domain.Run, cleanupID string, verify func(
 	return r.putGuardedRun(v, runWriteGuard{revision: v.Revision, clearControls: v.Status == "running", verify: verify, retryCleanupID: cleanupID})
 }
 
+func firstNonEmptyParentWorkspace(run domain.Run) string {
+	if id := strings.TrimSpace(run.ExecutionContext.WorkspaceRunID); id != "" {
+		return id
+	}
+	return run.ID
+}
+
 // PutRecoveredRun atomically parks already validated child retries with
 // their parent. Only the outer LOOP competes for a slot. The admitted
 // parent's SOP node starts each parked child after restoring the checkout.
 func (r *RunsRepo) PutRecoveredRun(parent domain.Run, children []domain.Run) error {
-	return r.putGuardedRun(parent, runWriteGuard{revision: parent.Revision, clearControls: true, recoverChildren: children})
+	return r.putGuardedRun(parent, runWriteGuard{revision: parent.Revision, clearControls: parent.AdmissionState != "held", recoverChildren: children})
+}
+
+// ResumeParkedChild rechecks the parent under its row lock before the
+// parked child can dispatch. Never let a superseded waiter consume it.
+func (r *RunsRepo) ResumeParkedChild(child, parent domain.Run, attempt int) error {
+	return r.putGuardedRun(child, runWriteGuard{revision: child.Revision, parkedParent: &parent, parentAttempt: attempt})
 }
 
 type runWriteGuard struct {
+	parkedParent    *domain.Run
+	parentAttempt   int
 	recoverChildren []domain.Run
 	retryCleanupID  string
 	verify          func(*Store, domain.Run) error
@@ -1306,6 +1321,35 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 			if err != nil {
 				return ErrRunDecisionStale
 			}
+			if p := guard[0].parkedParent; p != nil {
+				if run.Status != "running" || current.Status != "waiting" || current.AdmissionState != AwaitingParentAdmission || current.PauseRequested || current.CancelRequested || current.WorkspaceCleaned != nil || current.OwnerInstanceID != run.OwnerInstanceID || run.OwnerInstanceID == "" {
+					return ErrRunDecisionStale
+				}
+				row, err := r.takeRunForUpdate(tx, p.ID)
+				if err != nil {
+					return err
+				}
+				if row.Generation != p.Generation || row.OwnerInstanceID != p.OwnerInstanceID || row.LeaseUntil == nil || !row.LeaseUntil.After(time.Now().UTC()) || row.Status != "running" || row.PauseRequested || row.CancelRequested || row.WorkspaceCleaned != nil {
+					return ErrRunLeaseLost
+				}
+				parent := runFromRow(row)
+				if err := r.loadRunNodesFrom(tx, &parent); err != nil {
+					return err
+				}
+				ec := run.ExecutionContext
+				n := parent.Nodes[ec.ParentNodeID]
+				var workflow string
+				for _, definition := range parent.WorkflowSnapshot.Nodes {
+					if definition.ID == ec.ParentNodeID && definition.Type == "sop" {
+						workflow = definition.SOPWorkflowID
+					}
+				}
+				original := runFromRow(current)
+				previous := original.ExecutionContext
+				if previous.ParentRunID != ec.ParentRunID || previous.ParentNodeID != ec.ParentNodeID || previous.ProjectID != ec.ProjectID || previous.IssueID != ec.IssueID || previous.WorkspaceRunID != ec.WorkspaceRunID || workflow != run.WorkflowID || current.WorkflowID != run.WorkflowID || ec.ParentRunID != parent.ID || ec.ProjectID != parent.ExecutionContext.ProjectID || ec.IssueID != parent.ExecutionContext.IssueID || ec.WorkspaceRunID != firstNonEmptyParentWorkspace(parent) || n == nil || n.Status != "running" || n.ChildRunID != run.ID || n.Attempt != guard[0].parentAttempt {
+					return ErrRunDecisionStale
+				}
+			}
 			if guard[0].verify != nil {
 				if run.Status == "running" {
 					var task runnerTaskRow
@@ -1341,15 +1385,30 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 			return err
 		}
 		if len(guard) > 0 && len(guard[0].recoverChildren) > 0 {
-			if current.Status != "failed" || current.WorkspaceCleaned != nil {
+			live := current.Status == "running" && current.AdmissionState == "held"
+			if (!live && current.Status != "failed") || current.PauseRequested || current.CancelRequested || current.WorkspaceCleaned != nil || live && current.OwnerInstanceID != run.OwnerInstanceID {
 				return ErrWorkspaceInUse
 			}
 			ancestor := run
+			storedAncestor := runFromRow(current)
+			if err := r.loadRunNodesFrom(tx, &storedAncestor); err != nil {
+				return err
+			}
 			for i := len(guard[0].recoverChildren) - 1; i >= 0; i-- {
 				child := guard[0].recoverChildren[i]
 				ec := child.ExecutionContext
 				n := ancestor.Nodes[ec.ParentNodeID]
-				if ec.ParentRunID != ancestor.ID || n == nil || n.ChildRunID != child.ID || ec.ProjectID != ancestor.ExecutionContext.ProjectID {
+				oldNode := storedAncestor.Nodes[ec.ParentNodeID]
+				var workflow string
+				for _, definition := range storedAncestor.WorkflowSnapshot.Nodes {
+					if definition.ID == ec.ParentNodeID && definition.Type == "sop" {
+						workflow = definition.SOPWorkflowID
+					}
+				}
+				if oldNode == nil || oldNode.Status != "failed" || oldNode.ChildRunID != child.ID || workflow != child.WorkflowID || n == nil || oldNode.Attempt != n.Attempt || oldNode.ReworkCount != n.ReworkCount {
+					return ErrRunDecisionStale
+				}
+				if ec.ParentRunID != ancestor.ID || n == nil || n.Status != "pending" || n.ChildRunID != child.ID || ec.ProjectID != ancestor.ExecutionContext.ProjectID || ec.IssueID != ancestor.ExecutionContext.IssueID || ec.WorkspaceRunID != firstNonEmptyParentWorkspace(ancestor) {
 					return ErrRunDecisionStale
 				}
 				original, err := r.takeRunForUpdate(tx, child.ID)
@@ -1357,14 +1416,18 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 					return err
 				}
 				previous := runFromRow(original).ExecutionContext
-				if previous.ParentRunID != ancestor.ID || previous.ParentNodeID != ec.ParentNodeID || original.WorkflowID != child.WorkflowID || original.CancelRequested || original.PauseRequested {
+				if previous.ParentRunID != ancestor.ID || previous.ParentNodeID != ec.ParentNodeID || previous.ProjectID != ec.ProjectID || previous.IssueID != ec.IssueID || previous.WorkspaceRunID != ec.WorkspaceRunID || original.WorkflowID != child.WorkflowID || original.CancelRequested || original.PauseRequested || original.OwnerInstanceID != child.OwnerInstanceID || original.OwnerInstanceID != "" && (original.LeaseUntil == nil || !original.LeaseUntil.After(time.Now().UTC())) {
 					return ErrRunDecisionStale
 				}
-				if original.Revision != child.Revision || original.Generation != child.Generation || !domain.TerminalRunStatus(original.Status) || original.WorkspaceCleaned != nil || original.AdmissionState == "unstarted" {
+				if original.Revision != child.Revision || original.Generation != child.Generation || original.Status != "failed" || original.WorkspaceCleaned != nil || original.AdmissionState == "unstarted" {
 					return ErrRunDecisionStale
 				}
 				if !r.runners.scopedRun(tx, child, true) {
 					return ErrRunnerProjectDenied
+				}
+				storedAncestor = runFromRow(original)
+				if err := r.loadRunNodesFrom(tx, &storedAncestor); err != nil {
+					return err
 				}
 				child.Status, child.AdmissionState = "waiting", AwaitingParentAdmission
 				child.Revision++

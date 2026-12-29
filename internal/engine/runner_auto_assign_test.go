@@ -63,7 +63,7 @@ func newAutoAssignFixture(t *testing.T) autoAssignFixture {
 	e.ConfigureExecution("auto-api", "auto-host", time.Minute, false)
 	e.ConfigureCloudRunnerPool(CloudRunnerPool{Label: "auto-pool", Projects: []string{"*"}, Required: true})
 	f := autoAssignFixture{t: t, e: e, s: s, ec: domain.TelemetryContext{ProjectID: "auto-project", ResponsibleUserID: 1},
-		wf: domain.WorkflowDefinition{ID: "auto-work", Name: "Auto work", SandboxProfileID: repo.DefaultSandboxProfileID,
+		wf: domain.WorkflowDefinition{ID: "auto-work", Name: "Auto work", ProjectID: "auto-project", SandboxProfileID: "auto-project-docker",
 			Nodes: []domain.WorkflowNode{{ID: "work", Name: "Work", Type: "script", Script: "printf test"}}}}
 	f.project(f.ec.ProjectID)
 	f.putWorkflow(f.wf)
@@ -74,6 +74,14 @@ func (f autoAssignFixture) project(id string) {
 	f.t.Helper()
 	if err := f.s.PutProject(domain.Project{ID: id, Name: id, OwnerID: 1,
 		Members: []domain.ProjectMember{{UserID: 2, Role: domain.ProjectRoleMember}}}); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.s.PutSandbox(domain.SandboxProfile{ID: id + "-native", Name: "Auto project sandbox", ProjectID: id, Driver: domain.SandboxDriverNative}); err != nil {
+		f.t.Fatal(err)
+	}
+	box := repo.GenericDockerSandbox()
+	box.ID, box.ProjectID, box.Shared = id+"-docker", id, false
+	if err := f.s.PutSandbox(box); err != nil {
 		f.t.Fatal(err)
 	}
 	if err := f.s.SetProjectRunnerPreference(1, id, "", domain.RunnerSelectionModeAuto); err != nil {
@@ -190,12 +198,19 @@ func TestAutoAssignUnlimitedPlatformAndScope(t *testing.T) {
 		t.Fatal("platform cloud pool should be online")
 	}
 	f.project("another")
+	other := f.wf
+	other.ID, other.ProjectID, other.SandboxProfileID = "another-work", "another", "another-docker"
+	f.putWorkflow(other)
 	for i := range 12 {
 		ec := f.ec
 		if i%2 == 0 {
 			ec.ProjectID = "another"
 		}
-		run := f.start(f.wf.ID, ec)
+		workflowID := f.wf.ID
+		if ec.ProjectID == "another" {
+			workflowID = other.ID
+		}
+		run := f.start(workflowID, ec)
 		if run.Status != "running" || run.ConcurrencyExempt || run.ExecutionContext.ExecutionRunnerID != pool.ID ||
 			run.ExecutionContext.ExecutionPool != domain.ExecutionPoolProjectAuto || run.AdmissionState != "held" {
 			t.Fatalf("unexpected platform assignment: %s %+v", run.Status, run.ExecutionContext)
@@ -203,7 +218,7 @@ func TestAutoAssignUnlimitedPlatformAndScope(t *testing.T) {
 	}
 	conversationEC := f.ec
 	conversationEC.ExecutionPinned = true
-	workspace, err := f.e.StartConversationWorkspace("Borrow a workspace", conversationEC, repo.TestNativeSandboxID)
+	workspace, err := f.e.StartConversationWorkspace("Borrow a workspace", conversationEC, "auto-project-native")
 	if err != nil || !workspace.IsWorkspace() || workspace.ExecutionContext.ExecutionPool == domain.ExecutionPoolProjectAuto {
 		t.Fatalf("project auto mode changed conversations: %+v, %v", workspace, err)
 	}
@@ -216,7 +231,13 @@ func TestAutoAssignUnlimitedPlatformAndScope(t *testing.T) {
 	}
 	ec = f.ec
 	ec.ProjectID = ""
-	if personal := f.start(f.wf.ID, ec); personal.ExecutionContext.ExecutionPool == domain.ExecutionPoolProjectAuto {
+	personalWF := f.wf
+	personalWF.ID, personalWF.ProjectID, personalWF.SandboxProfileID = "personal-work", "platform", "personal-native"
+	if err := f.s.PutSandbox(domain.SandboxProfile{ID: "personal-native", Name: "Personal sandbox", ProjectID: "platform", Driver: domain.SandboxDriverNative}); err != nil {
+		t.Fatal(err)
+	}
+	f.putWorkflow(personalWF)
+	if personal := f.start(personalWF.ID, ec); personal.ExecutionContext.ExecutionPool == domain.ExecutionPoolProjectAuto {
 		t.Fatalf("unscoped SOP was auto-assigned: %+v", personal.ExecutionContext)
 	}
 	loads, err := f.s.LoadSnapshots(nil)
@@ -283,15 +304,15 @@ func TestAutoAssignFreezesAutomaticSandboxAndSkipsIncompatibleHead(t *testing.T)
 		has := func(id string) bool {
 			return slices.ContainsFunc(sel.Candidates, func(c SOPSandboxCandidate) bool { return c.ID == id })
 		}
-		if !has(repo.TestNativeSandboxID) || !has(repo.DefaultSandboxProfileID) {
+		if !has("auto-project-native") || !has("auto-project-docker") {
 			t.Fatalf("selector did not see the union of supported drivers: %+v", sel.Candidates)
 		}
-		return repo.TestNativeSandboxID
+		return "auto-project-native"
 	}
 	head := f.start(wf.ID, f.ec)
 	tail := f.start(f.wf.ID, f.ec)
 	if head.Status != "queued" || tail.Status != "queued" || calls != 1 ||
-		head.WorkflowSnapshot.SandboxProfileID != repo.TestNativeSandboxID ||
+		head.WorkflowSnapshot.SandboxProfileID != "auto-project-native" ||
 		!slices.ContainsFunc(head.Events, func(e domain.RunEvent) bool { return e.Type == domain.RunEventSandboxSelected }) {
 		t.Fatalf("no frozen automatic selection: head=%+v, tail=%s, calls=%d", head, tail.Status, calls)
 	}
@@ -522,7 +543,7 @@ func TestAutoAssignCanRunOnLocalPlatform(t *testing.T) {
 	f.e.ConfigureExecution("auto-worker", "auto-host", time.Minute, true)
 	t.Cleanup(func() { _ = f.e.Drain(context.Background()) })
 	wf := f.wf
-	wf.ID, wf.SandboxProfileID = "local-auto", repo.TestNativeSandboxID
+	wf.ID, wf.SandboxProfileID = "local-auto", "auto-project-native"
 	wf.Nodes = []domain.WorkflowNode{{ID: "gate", Name: "Gate", Type: "approval"}}
 	f.putWorkflow(wf)
 	run := f.start(wf.ID, f.ec)

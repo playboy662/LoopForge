@@ -198,6 +198,11 @@ func discardReviewDrafts(r *domain.Run, affected map[string]bool) error {
 		if n == nil || n.ReviewBatch == nil || !affected[id] {
 			continue
 		}
+		if n.ReviewBatch.Kind == productOriginals || n.ReviewBatch.Kind == caseKind || n.ReviewBatch.Kind == technicalKind || n.ReviewBatch.Kind == caseOriginalKind {
+			// A new attempt invalidates the receipt, never the original run history.
+			n.ReviewBatch = nil
+			continue
+		}
 		if n.ReviewBatch.Accepted {
 			return errors.New("已确认原件不能覆盖，请发起新的审核版本")
 		}

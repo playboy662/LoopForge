@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -37,7 +36,7 @@ func TestRepositoryScopedRoleGateAndScriptArtifacts(t *testing.T) {
 			RepositoryID: name, Name: name, CloneURL: source, BaseBranch: "master", WorkBranch: "feature/scoped-execution",
 		})
 	}
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +46,7 @@ func TestRepositoryScopedRoleGateAndScriptArtifacts(t *testing.T) {
 		ExecutionScope: domain.ExecutionScopeRepositories,
 		Commands:       []string{`test -s scope.txt && test "$AGENTFLOW_EXECUTION_SCOPE" = repositories`},
 	}})
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "repository-scope", Name: "Repository scope", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{

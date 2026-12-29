@@ -23,10 +23,12 @@ func TestEvolutionCanarySplitsNewRuns(t *testing.T) {
 	developer, _ := s.Agent("developer")
 	developer.ExecutorID, developer.Prompt = "mock", "LIVE {{input}}"
 	developer.ProjectID, developer.Shared = "welcome", false
+	developer.Rules, developer.Skills, developer.MCPServers = nil, nil, nil
+	if err := s.PutSandbox(domain.SandboxProfile{ID: "welcome-native", Name: "Canary sandbox", ProjectID: "welcome", Driver: domain.SandboxDriverNative}); err != nil { t.Fatal(err) }
 	if err := s.PutAgent(developer); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "evo-canary", Name: "evo canary", SandboxProfileID: repo.TestNativeSandboxID,
+	wf := domain.WorkflowDefinition{ID: "evo-canary", ProjectID: "welcome", Name: "evo canary", SandboxProfileID: "welcome-native",
 		Nodes: []domain.WorkflowNode{{ID: "work", Name: "work", Type: "agent", AgentID: "developer", ExecutorID: "mock", MaxAttempts: 1}}}
 	if err := s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)

@@ -118,10 +118,7 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 		// Only choose a default on creation. Before the explicit catalog
 		// upgrade, older installations still have their original template.
 		if isNew && strings.TrimSpace(v.WorkflowID) == "" {
-			v.WorkflowID = repo.GenericBackendDeliveryWorkflowID
-			if _, installed := h.repo.GenericWorkflowByID(repo.GenericFullDeliveryWorkflowID); installed {
-				v.WorkflowID = repo.GenericFullDeliveryWorkflowID
-			}
+			v.WorkflowID = h.repo.AvailableDefaultWorkflowID(v.ID, repo.GenericFullDeliveryWorkflowID, repo.GenericBackendDeliveryWorkflowID)
 		}
 		if err := h.validateProjectEnabledWorkflows(v, existing, exists); err != nil {
 			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -275,6 +272,14 @@ func projectWorkflowIDSet(p domain.Project) map[string]bool {
 }
 
 func (h *projectsHandlers) validateProjectEnabledWorkflows(v, existing domain.Project, exists bool) error {
+	// Keep historical defaults editable and removable, but a newly selected
+	// default must already be usable by the issue dispatcher.
+	if id := strings.TrimSpace(v.WorkflowID); id != "" && (!exists || id != strings.TrimSpace(existing.WorkflowID)) {
+		wf, ok := h.repo.Workflow(id)
+		if !ok || wf.Status != "published" || h.repo.AvailableDefaultWorkflowID(v.ID, id) != id {
+			return HTTPError{Status: http.StatusBadRequest, Message: "项目默认流程必须为本项目已发布且启用的私有流程"}
+		}
+	}
 	var prev map[string]bool
 	if exists {
 		prev = projectWorkflowIDSet(existing)

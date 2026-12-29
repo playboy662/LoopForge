@@ -266,28 +266,11 @@ func (h *assistantHandlers) mainBotSkills(project string, selected map[string]bo
 	out := []domain.SkillDefinition{}
 	seen := map[string]bool{}
 	for _, skill := range h.repo.Skills() {
-		if !domain.CatalogVisible(skill.ProjectID, skill.Shared, project) && !selected[skill.ID] {
+		if !domain.CatalogPrivate(skill.ProjectID, skill.Shared, project) {
 			continue
 		}
 		seen[skill.ID] = true // 停用的同 ID 记录不能从模板恢复。
 		if !skill.Disabled {
-			out = append(out, skill)
-		}
-	}
-	for _, template := range h.repo.GenericTemplates() {
-		if template.Workflow.Disabled || template.Workflow.Status == "archived" {
-			continue
-		}
-		for _, skill := range template.Skills {
-			if skill.Disabled || skill.ID == "" || seen[skill.ID] || skill.ProjectID != "" && skill.ProjectID != project {
-				continue
-			}
-			// 模板只使用内嵌内容，不能按模板 ID 读取同名私有技能的文件表。
-			skill.FileRefs = nil
-			if skill.Content == "" {
-				skill.Content = skill.Files["SKILL.md"]
-			}
-			seen[skill.ID] = true
 			out = append(out, skill)
 		}
 	}
@@ -381,10 +364,9 @@ func (h *assistantHandlers) writeConversationAssets(root string, req assistantRe
 				continue
 			}
 			switch {
-			case project != "" && skill.ProjectID == project:
+			case domain.CatalogPrivate(skill.ProjectID, skill.Shared, project):
 				load(skill)
-			case skill.Shared:
-				shared = append(shared, skill)
+
 			}
 		}
 		for _, role := range req.roles {

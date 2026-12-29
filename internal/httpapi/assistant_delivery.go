@@ -12,7 +12,7 @@ import (
 
 const deliveryGuidance = `结合本轮用户原话、已确认的上下文、手选 LOOP 和需求绑定判断目的，不根据文中出现的名词派发。陈述、疑问、否定、梳理需求只对话；不明确、缺少真实材料或与既有选项冲突就先问。
 用户只要求保存时，只提 issues_save 待确认草稿，body.autoDispatch 设为 false。普通新建用 body.sopMode=none，省略 workflowId。编辑旧单保留原绑定。
-明确要交付时核对 workflows_list 和项目权限，按目的选唯一实际 workflowId。generic-full-delivery 是 00 完整实现；在该 ID 后追加 -product 是 01 产品方案与原型，-architecture 是 02 技术方案与用例，-development 是 03 仅开发构建，-testing 是 04 仅测试与缺陷，-delivery 是 05 验收与交付。单阶段到此结束，不能改走 00。
+明确要交付时核对 workflows_list 和项目权限，按目的选本项目已启用私有副本的唯一实际 workflowId。内置或共享原件只能查看、先明确复制，不能直接派发；不得根据模板 ID 拼接猜测副本 ID。按真实流程定义区分 00 完整交付与单阶段，单阶段到此结束，不能改走 00。
 为交付新建需求时，先提 issues_save 待确认草稿。即使项目有默认流程，也必须在 body.workflowId 填写当前项目已核对可用、与用户确认范围一致的真实流程 ID，不能用 sopMode=none。body.title 和 body.description 使用用户已确认的标题和说明，缺少就先问，不能编造。新需求 ID 由平台生成，不适用新建 ID 前缀规则，不传 body.id 或 path.id。body.autoDispatch 必须为 false。
 一次只提一张卡，保存确认不授权派发。用户确认保存后，核对真实需求和绑定，再按用户要求另提 issues_dispatch 待确认卡，填写 path.id 和 body.workflowId。已有需求不重复新建。不得自行确认、启动或绕过评审。
 `

@@ -275,7 +275,7 @@ test("shared subscriptions display pinned references without allowing replacemen
 test("scheduled picker exposes the same six categories as the homepage", async () => {
   const fetch = mockReferences([
     skill,
-    { type: "issue", id: "i1", name: "测试需求" },
+    { type: "issue", id: "i1", name: "测试需求", projectId: "project-a" },
     { type: "repository", id: "r1", name: "测试仓库" },
   ]);
   const host = document.createElement("div");

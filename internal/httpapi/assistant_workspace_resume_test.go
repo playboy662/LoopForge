@@ -225,7 +225,7 @@ func TestWorkspaceOpenBindsSOPChildAndPreservesAcrossConversationDelete(t *testi
 	}
 
 	// Switching to a sandbox creates an own workspace, leaving sopDone borrowed history out of OwnWorkspaceRunIDs.
-	raw, err = gateway.openConversationWorkspace(context.Background(), s, map[string]any{"sandboxProfileId": "shared"})
+	raw, err = gateway.openConversationWorkspace(context.Background(), s, map[string]any{"sandboxProfileId": "shared-copy"})
 	if err != nil {
 		t.Fatalf("switch to own sandbox failed: %v", err)
 	}

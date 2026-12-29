@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -22,12 +23,12 @@ import (
 )
 
 func TestScheduleJobCRUD(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ProjectID: "platform", ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
 		t.Fatal(err)
 	}
 	h := New(st, engine.New(st, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
@@ -200,7 +201,7 @@ func TestAIScheduleReferencesPersistIdentityAndRefreshDisplayData(t *testing.T) 
 }
 
 func TestScheduledDispatchUsesIntegrationBranchAndManualDispatchDoesNot(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +213,7 @@ func TestScheduledDispatchUsesIntegrationBranchAndManualDispatchDoesNot(t *testi
 	if err := st.PutRepository(domain.Repository{ID: "repo", ProjectID: project.ID, Name: "Repo", Provider: "gongfeng", DefaultBranch: "master", IntegrateBranch: "agentflow/integration"}); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
 	if err := st.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +268,7 @@ func TestScheduledDispatchUsesIntegrationBranchAndManualDispatchDoesNot(t *testi
 }
 
 func TestSingleSOPDispatchReplacesStaleBinding(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +278,8 @@ func TestSingleSOPDispatchReplacesStaleBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTestDispatchRepository(t, st, project.ID)
-	bound := domain.WorkflowDefinition{ID: "issue-fix-production", Name: "生产闭环", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}
-	started := domain.WorkflowDefinition{ID: "sop-sandbox", Name: "沙箱", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}
+	bound := domain.WorkflowDefinition{ProjectID: "platform", ID: "issue-fix-production", Name: "生产闭环", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}
+	started := domain.WorkflowDefinition{ProjectID: "platform", ID: "sop-sandbox", Name: "沙箱", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}
 	for _, wf := range []domain.WorkflowDefinition{bound, started} {
 		if err := st.PutWorkflow(wf); err != nil {
 			t.Fatal(err)
@@ -363,7 +364,7 @@ func TestScheduledJobWaitsWhenIntegrateConflictsWithDefault(t *testing.T) {
 		t.Fatalf("create bare remote: %v: %s", err, out)
 	}
 
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +376,7 @@ func TestScheduledJobWaitsWhenIntegrateConflictsWithDefault(t *testing.T) {
 	if err := st.PutRepository(domain.Repository{ID: "repo", ProjectID: project.ID, Name: "Repo", Provider: "gongfeng", DefaultBranch: "master", IntegrateBranch: "agentflow/integration", CloneURL: remote}); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
 	if err := st.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}
@@ -454,14 +455,14 @@ func TestEnsureBaselineAlignWorkflowUsesPlatformAgentNotProjectFixer(t *testing.
 		t.Fatal(err)
 	}
 	if err := st.PutWorkflow(domain.WorkflowDefinition{
-		ID: "issue-fix-production", Name: "Issue 修复", ProjectID: "skillhub", SandboxProfileID: "test-native",
+		ID: "issue-fix-production", Name: "Issue 修复", ProjectID: "skillhub", SandboxProfileID: privateHTTPNativeSandbox(t, st, "skillhub"),
 		Nodes: []domain.WorkflowNode{{ID: "fix", Type: "agent", AgentID: "issue-fix-engineer", Name: "修复并提交"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutWorkflow(domain.WorkflowDefinition{
 		ID: engine.BaselineAlignWorkflowID, Name: "对齐默认分支到基线", ProjectID: "skillhub",
-		Version: 3, Status: "published", SandboxProfileID: "test-native",
+		Version: 3, Status: "published", SandboxProfileID: privateHTTPNativeSandbox(t, st, "skillhub"),
 		Nodes: []domain.WorkflowNode{{ID: "resolve", Type: "agent", AgentID: "issue-fix-engineer"}},
 	}); err != nil {
 		t.Fatal(err)
@@ -482,7 +483,12 @@ func TestEnsureBaselineAlignWorkflowUsesPlatformAgentNotProjectFixer(t *testing.
 		t.Fatalf("platform align agent = %+v", agent)
 	}
 	wf.SandboxProfileID = repo.TestNativeSandboxID
-	if err := st.PutWorkflow(wf); err != nil {
+	// Preserve a historical explicit sandbox selection without relaxing new bindings.
+	raw, err := json.Marshal(wf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.DB.Table("workflows").Where("id = ?", wf.ID).Update("payload", raw).Error; err != nil {
 		t.Fatal(err)
 	}
 	if !h.ensureBaselineAlignWorkflow(domain.ScheduleJob{}) {
@@ -494,7 +500,7 @@ func TestEnsureBaselineAlignWorkflowUsesPlatformAgentNotProjectFixer(t *testing.
 }
 
 func TestEnsureBaselineAlignWorkflowUpgradesExistingRevision(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

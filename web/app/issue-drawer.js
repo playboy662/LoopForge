@@ -49,7 +49,7 @@ async function openIssueDetail(id,tab,{scrollTop=0,saved=false}={}){
     const permissions={deletionAllowed:issue.deletionAllowed,deletionRequiresForce:issue.deletionRequiresForce,deletionBlock:issue.deletionBlock,closureAllowed:issue.closureAllowed,operations:issue.operations};
     if(localIssue){Object.assign(issue,localIssue,permissions);Object.assign(localIssue,permissions)}
     const task=latestIssueTask(issue);
-    const runId=task?.runId||latestIssueRun(issue, task)?.id;
+    const runId=task?.startFailure&&!task.runId?'':task?.runId||latestIssueRun(issue, task)?.id;
     let requirement=null;
     try{requirement=await api(`/api/issues/${encodeURIComponent(issueId)}/requirement`,{silent:true})}catch(e){}
     let run=null;
@@ -234,7 +234,7 @@ function renderIssueDetailTab(){
   });
   host.querySelectorAll('[data-dispatch-issue]').forEach(b=>b.onclick=()=>triggerIssue(b.dataset.dispatchIssue,b.dataset.workflow));
   host.querySelectorAll('[data-breakdown-issue]').forEach(b=>b.onclick=()=>openIssueDetail(b.dataset.breakdownIssue,'overview'));
-  host.querySelectorAll('[data-retrigger-issue]').forEach(b=>b.onclick=()=>retriggerIssue(b.dataset.retriggerIssue,b.dataset.workflow));
+  host.querySelectorAll('[data-retrigger-issue]').forEach(b=>b.onclick=()=>retriggerIssue(b.dataset.retriggerIssue,b.dataset.workflow,b.dataset.retryTask));
   host.querySelectorAll('[data-chat-issue]').forEach(b=>b.onclick=()=>openIssueInChatById(b.dataset.chatIssue));
   host.querySelectorAll('[data-replace-sop]').forEach(button=>button.onclick=async()=>{
     const bindings=effectiveIssueSOPBindings(issue);
@@ -745,6 +745,7 @@ function overviewPane(issue,data){
   if(convo)actions=conversationSessionButton(issue,data)+deliveryMRButtons(issue)+reopenDeliveredButton(issue,{cls:'button ghost small'});
   else if(issueManuallyClosed(issue)||deliveryLocked(issue))actions=reopenDeliveredButton(issue)+deliveryMRButtons(issue);
   else if(out.key==='waiting'&&run&&waitingId&&!gongfengIssueClosed(issue))actions=issueWaitingHTML(issue,run,waitingId,run.workflowSnapshot?.nodes);
+  else if(task?.status==='failed'&&!task.runId&&task.startFailure)actions=issueDispatchFailureHTML(issue,task);
   else if(run?.status==='failed'||runFailurePhase(run))actions=issueFailureHTML(issue,run,data.requirement?.lanes?.find(l=>l.latestRunId===run.id));
   else if(normalizeRunStatus(run?.status)==='cancelled')actions=triggerSOPButton(issue);
   else if(issueProjectWritable(issue.projectId)&&canRetriggerIssue(issue,run))actions=retriggerButton(issue,run);
@@ -1002,6 +1003,14 @@ function issueFailureAccessible(issue,run){
   return !!issue.id&&!!issue.projectId&&ctx?.issueId===issue.id&&ctx.projectId===issue.projectId&&
     (!state.authRequired||!!state.currentUser?.id)&&issueProjectWritable(issue.projectId)&&canDecideRun(run);
 }
+
+function issueDispatchFailureHTML(issue,task){
+  if(!task?.startFailure||task.runId||task.issueId!==issue.id)return '';
+  const failure=task.startFailure;
+  const retry=failure.retryable&&issueProjectWritable(issue.projectId)&&!issueExecutionBlocked(issue)
+    ?`<button class="button ghost small" data-retrigger-issue="${escapeHTML(issue.id)}" data-workflow="${escapeHTML(task.workflowId)}" data-retry-task="${escapeHTML(task.id)}">核对后重试启动</button>`:'';
+  return `<section class="issue-failure" role="status"><strong>派发启动失败 · 未创建运行</strong><p>${escapeHTML(failure.reason)}</p><p>${escapeHTML(failure.remedy)}</p><small>${escapeHTML(failure.stage)} · ${escapeHTML(failure.code)} · ${escapeHTML(task.id)} · ${escapeHTML(failure.failedAt||task.updatedAt||'')}</small>${retry}</section>`;
+}
 // Only display known explanations. Never copy diagnostics, gate findings or output into the drawer.
 function issueFailureAdvice(result){
   if(result?.status!=='failed')return null;
@@ -1026,10 +1035,8 @@ function issueFailureAdvice(result){
   };
   if(!legacy&&!measured&&!detail.startsWith('沙箱 CLI 版本未知'))return null;
   return {
-    reason:measured?
-      lfT(`沙箱实测 Codex CLI ${measured[1]}，低于工具审批所需版本。`,`The detected sandbox Codex CLI version ${measured[1]} is too old for tool approvals.`):
-      lfT('无法确认 Codex CLI 版本满足工具审批要求。','Could not confirm that the Codex CLI version supports tool approvals.'),
-    next:lfT('检查实际执行环境中的 Codex CLI，确保使用 0.177.4 或更高的稳定 0.x 版本。更新沙箱后重新发起流程。','Check the Codex CLI in the execution environment. Use a stable 0.x release from 0.177.4 onward and start a new run after updating the sandbox.')
+    reason:lfT('历史记录曾因 Codex 版本检查而中止。','The historical attempt stopped at a Codex version check.'),
+    next:lfT('当前版本号不作为启动条件。检查实际执行环境中的 Codex 可执行性、工具授权及审批协议错误，再明确选择恢复。','Version labels no longer determine admission. Check the executable, tool grants and approval protocol errors in the execution environment before explicitly recovering.')
   };
 }
 // Use a fresh authorized response. Update only the explanation so typed retry notes survive.
@@ -1249,6 +1256,7 @@ function sopPane(issue,data){
   let actions='';
   if(issueManuallyClosed(issue)||deliveryLocked(issue))actions=reopenDeliveredButton(issue)+deliveryMRButtons(issue);
   else if(out.key==='waiting'&&waitingId&&!gongfengIssueClosed(issue))actions=issueWaitingHTML(issue,run,waitingId,nodes);
+  else if(data.task?.status==='failed'&&!data.task.runId&&data.task.startFailure)actions=issueDispatchFailureHTML(issue,data.task);
   else if((run?.status==='failed'||runFailurePhase(run))&&!lanes.some(l=>!l.orphan&&l.latestRunId===run.id))actions=issueFailureHTML(issue,run);
   else if(normalizeRunStatus(run?.status)==='cancelled')actions=triggerSOPButton(issue);
   if(run?.status==='running'&&issueRunWritable(issue,run))actions+=`<button class="button ghost small" data-pause-run="${escapeHTML(run.id)}">暂停运行</button>`;
@@ -1527,6 +1535,9 @@ function activityPane(issue,data){
   const items=[];
   for(const item of [task,data.deletionTask].filter((t,i,all)=>t&&all.findIndex(x=>x?.id===t.id)===i)){
     items.push({t:new Date(item.createdAt).getTime(),type:'task.created',label:item.id===data.deletionTask?.id?'阻止删除的任务':'创建任务',detail:`${taskStatusLabel(item.status)} · ${item.id}${item.agentId?' · '+item.agentId:''}`});
+  }
+  for(const item of (state.data.tasks||[]).filter(t=>t.issueId===issue.id&&t.startFailure&&!t.runId)){
+    items.push({t:new Date(item.startFailure.failedAt||item.updatedAt).getTime(),type:'task.start_failed',label:'派发启动失败（未创建运行）',detail:`${item.startFailure.reason} ${item.startFailure.remedy} · ${item.id}`});
   }
   const recordedSkips=new Set();
   for(const e of run?.events||[]){

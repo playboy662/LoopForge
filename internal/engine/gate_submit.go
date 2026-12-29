@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,23 @@ const (
 type verificationRun struct {
 	gate      domain.VerificationGate
 	onFailure string
+}
+
+// gateReworkError carries a validated terminal verdict, not an executor error.
+// Only applyGateResult creates it after successful execution and result parsing.
+type gateReworkError struct {
+	reason       string
+	rejectTarget string
+}
+
+func (e gateReworkError) Error() string {
+	return "agent requested upstream rework: " + e.reason
+}
+
+func (e gateReworkError) matches(node domain.WorkflowNode, nr *domain.NodeRun) bool {
+	return e.rejectTarget != "" && e.rejectTarget == node.RejectTo &&
+		nr != nil && nr.GateResult != nil && nr.GateResult.Decision == "rework" &&
+		strings.TrimSpace(e.reason) != "" && nr.GateResult.Reason == e.reason && len(nr.GateResult.Route) == 0
 }
 
 func gateResultPath(nodeID string, attempt int) string {
@@ -50,6 +68,9 @@ func readGateResultFrom(outputs nodeOutputs, path string) (*domain.GateResult, e
 		return nil, err
 	}
 	var result domain.GateResult
+	if err := validateGateResultFields(raw); err != nil {
+		return nil, fmt.Errorf("submit_gate_result payload is invalid: %w", err)
+	}
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, fmt.Errorf("submit_gate_result payload is invalid: %w", err)
 	}
@@ -82,6 +103,43 @@ func readGateResultFrom(outputs nodeOutputs, path string) (*domain.GateResult, e
 	return &result, nil
 }
 
+// encoding/json accepts repeated fields and case-insensitive aliases using the
+// last value. A terminal verdict must be unambiguous before it can route work.
+// Keep this check scoped to GateResult; other JSON protocols remain unchanged.
+func validateGateResultFields(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	start, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if start != json.Delim('{') {
+		return errors.New("expected a JSON object")
+	}
+	fields := [...]string{"decision", "reason", "actionRequired", "summary", "findings", "route"}
+	var seen [len(fields)]bool
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		for i, field := range fields {
+			if strings.EqualFold(key.(string), field) {
+				if seen[i] {
+					return fmt.Errorf("duplicate field %q", field)
+				}
+				seen[i] = true
+				break
+			}
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
+}
+
 // applyGateResult maps an Agent terminal decision onto the engine's failure
 // pipeline. rejectTarget is the node's configured RejectTo: a rework decision
 // without a valid reject target cannot be routed upstream, so it degrades to a
@@ -97,7 +155,7 @@ func applyGateResult(result *domain.GateResult, rejectTarget string) (error, str
 		if strings.TrimSpace(rejectTarget) == "" {
 			return fmt.Errorf("agent requested rework but this node has no rework target (rejectTo); treated as fail: %s", result.Reason), "fail", false
 		}
-		return fmt.Errorf("agent requested upstream rework: %s", result.Reason), "reject", true
+		return gateReworkError{reason: result.Reason, rejectTarget: rejectTarget}, "reject", true
 	case "fail":
 		return fmt.Errorf("agent submitted terminal failure: %s", result.Reason), "fail", false
 	case "human":

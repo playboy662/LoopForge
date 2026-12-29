@@ -71,10 +71,23 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if !ok {
 		return domain.Run{}, fmt.Errorf("workflow not found")
 	}
+	if err := e.repo.ValidateDualRepoStart(wf); err != nil {
+		return domain.Run{}, apperr.New(apperr.Conflict, err.Error())
+	}
 	if wf.Status == "archived" {
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
 	}
 	var handoff []domain.Artifact
+	if technicalConsumer(wf) != "" || executionContext.TechnicalRunID != "" || executionContext.TechnicalReviewDigest != "" || testConsumer(wf) || executionContext.CasesRunID != "" || productConsumer(wf) != "" || executionContext.ProductRunID != "" || executionContext.ProductReviewDigest != "" {
+		if admittedChild != (executionContext.ParentRunID != "") {
+			return domain.Run{}, errOriginals
+		}
+		var err error
+		handoff, err = e.ApprovedProductInputs(wf, &executionContext)
+		if err != nil {
+			return domain.Run{}, err
+		}
+	}
 	if admittedChild && executionContext.ParentRunID != "" && managedDelivery(wf) {
 		parent, ok := e.repo.RunState(executionContext.ParentRunID)
 		if !ok || parent.ExecutionContext.ProjectID != executionContext.ProjectID || parent.ExecutionContext.IssueID != executionContext.IssueID {
@@ -118,10 +131,7 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 		if err != nil {
 			return domain.Run{}, err
 		}
-		if err := e.repo.ValidateSharedScheduleAssets(version); err != nil {
-			return domain.Run{}, err
-		}
-		allowed := version.HasAsset("sop", workflowID)
+		allowed := e.repo.SharedScheduleHasWorkflowCopy(version, executionContext.ProjectID, executionContext.ScheduleJobID, workflowID)
 		if !allowed && executionContext.ParentRunID != "" {
 			if parent, ok := e.repo.RunState(executionContext.ParentRunID); ok && parent.ExecutionContext.SharedScheduleID == executionContext.SharedScheduleID && parent.ExecutionContext.SharedScheduleVersion == executionContext.SharedScheduleVersion &&
 				parent.ExecutionContext.ProjectID == executionContext.ProjectID && parent.ExecutionContext.ResponsibleUserID == executionContext.ResponsibleUserID {
@@ -255,6 +265,9 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 		if err := e.applyWorkflowRunnerBinding(wf, &executionContext); err != nil {
 			return domain.Run{}, err
 		}
+		if err := e.repo.ValidateDualRepoExecutionRunner(wf, executionContext.ExecutionRunnerID); err != nil {
+			return domain.Run{}, apperr.New(apperr.Conflict, err.Error())
+		}
 	}
 	if !workspace {
 		if err := e.preflightGitDelivery(ctx, wf, executionContext, repositories); err != nil {
@@ -325,7 +338,7 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, err
 		}
 		if !workspace {
-			if err := e.preflightCodex(ctx, wf, sandbox, executionContext, repositories); err != nil {
+			if err := e.preflightCodex(ctx, wf, sandbox, executionContext, repositories, true); err != nil {
 				return domain.Run{}, err
 			}
 		}

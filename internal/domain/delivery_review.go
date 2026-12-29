@@ -31,6 +31,7 @@ type ReviewFile struct {
 	SHA256 string `json:"sha256"`
 }
 type ReviewBatch struct {
+	NoUI             bool         `json:"noUI,omitempty"`
 	Kind             string       `json:"kind"`
 	Digest           string       `json:"digest"`
 	Files            []ReviewFile `json:"files"`

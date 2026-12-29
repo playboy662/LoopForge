@@ -105,6 +105,8 @@ func catalogBindings(value any) catalogRefs {
 		scheduled(v.References, "计划任务")
 	case domain.AssistantTask:
 		scheduled(v.References, "助手定时任务")
+	case domain.SharedScheduleVersion:
+		scheduled(v.References, "共享任务发布")
 	case domain.AssistantPreferences:
 		for _, id := range v.Skills {
 			add("skills", id, "", "助手偏好设置")
@@ -289,6 +291,31 @@ func checkCatalogUnused(tx *gorm.DB, kind, id string) error {
 func checkNewBindings(tx *gorm.DB, next, previous any) error {
 	before := catalogBindings(previous)
 	after := catalogBindings(next)
+	sharedOriginal := false
+	switch v := next.(type) {
+	case domain.AgentDefinition:
+		sharedOriginal = v.Shared
+	case domain.WorkflowDefinition:
+		sharedOriginal = v.Shared && !v.Generic
+	case domain.RuleDefinition:
+		sharedOriginal = v.Shared
+	}
+	if sharedOriginal {
+		wasShared := false
+		switch v := previous.(type) {
+		case domain.AgentDefinition:
+			wasShared = v.Shared
+		case domain.WorkflowDefinition:
+			wasShared = v.Shared && !v.Generic
+		case domain.RuleDefinition:
+			wasShared = v.Shared
+		}
+		if !wasShared {
+			// Publishing changes visibility, so all dependencies are new to
+			// the shared original even if the private definition kept them.
+			before = nil
+		}
+	}
 	keys := slices.Collect(maps.Keys(after))
 	// Acquire dependency locks in a stable order even on different engines.
 	slices.SortFunc(keys, func(a, b catalogRef) int { return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id)) })
@@ -296,6 +323,20 @@ func checkNewBindings(tx *gorm.DB, next, previous any) error {
 		source := after[ref]
 		if _, kept := before[ref]; kept {
 			continue
+		}
+		project := bindingProject(next)
+		if artifact, ok := next.(domain.SpaceArtifact); ok {
+			space, found := payloadOne[domain.RequirementSpace](tx, "requirement_spaces", artifact.SpaceID)
+			if !found || space.ProjectID == "" {
+				return fmt.Errorf("需求空间不存在或未绑定项目")
+			}
+			project = space.ProjectID
+		}
+		if project != "" && ref.kind != "mcp-servers" {
+			catalog := CatalogRepo{deps: &deps{DB: tx}}
+			if err := catalog.ValidateProjectPrivateAsset(ref.kind, ref.id, project); err != nil {
+				return err
+			}
 		}
 		table := ref.kind
 		if table == "mcp-servers" {
@@ -309,6 +350,9 @@ func checkNewBindings(tx *gorm.DB, next, previous any) error {
 		if table == "workflows" {
 			err = read("generic_templates")
 			if err == nil {
+				if sharedOriginal {
+					return fmt.Errorf("共享原件的新绑定不能使用内置 LOOP %q", ref.id)
+				}
 				t, err := decodeGenericTemplate(row.Payload)
 				if err != nil {
 					return err
@@ -355,6 +399,11 @@ func checkNewBindings(tx *gorm.DB, next, previous any) error {
 		if err != nil {
 			return err
 		}
+		if project != "" && ref.kind != "mcp-servers" {
+			if err := privateBindingState(row.Payload, project); err != nil {
+				return err
+			}
+		}
 		if table == "workflows" && strings.HasPrefix(ref.id, "delivery-qa-") {
 			var qa domain.WorkflowDefinition
 			if err := json.Unmarshal(row.Payload, &qa); err != nil {
@@ -366,9 +415,18 @@ func checkNewBindings(tx *gorm.DB, next, previous any) error {
 				}
 			}
 		}
-		var state struct{ Disabled bool }
+		var state struct {
+			Disabled, Shared, Generic bool
+			Status                    string
+		}
 		if err := json.Unmarshal(row.Payload, &state); err != nil {
 			return err
+		}
+		if sharedOriginal && ref.kind != "mcp-servers" && !state.Shared {
+			return fmt.Errorf("共享原件的新绑定必须使用共享资产，不能绑定项目私有资产 %q", ref.id)
+		}
+		if sharedOriginal && table == "workflows" && (state.Generic || state.Status == "archived") {
+			return fmt.Errorf("共享原件的新绑定不能使用内置或已归档 LOOP %q", ref.id)
 		}
 		if state.Disabled {
 			label := map[string]string{"agents": "角色", "skills": "技能", "workflows": "LOOP", "mcp-servers": "MCP", "rules": "规则", "sandboxes": "沙箱"}[ref.kind]

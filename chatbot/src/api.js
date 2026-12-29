@@ -189,6 +189,8 @@ export function collectArtifacts(session, { language: locale = globalThis.docume
         draftIndex: index,
         source: draft.saved
           ? "已执行"
+		  : draft.tool === "issues_dispatch" && draft.saveError
+		    ? "启动失败"
           : draft.decision === "rejected"
             ? "AI 已拒绝"
             : "待确认",

@@ -45,7 +45,11 @@ function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),sm
   const retry=`<button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>`;
   if(deliveryReviewStage(run)==='testing'&&nodeId==='test')return retry.replace(retryLabel,'补充信息并重新测试')+rework+`<details><summary>其他处理方式</summary><button class="button ghost" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">放行当前步骤，继续核验测试结果</button></details>`;
   if(deliveryReviewStage(run)==='delivery'&&nodeId==='accept')return `<button class="button primary" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">验收通过，进入合并流程</button>`+rework;
-  if(node?.reviewSource)return `<button type="button" class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认清单并通过</button>`+rework;
+  if(node?.reviewSource){
+    const technical=originalStageGate(node)&&node.reviewSource==='technical'&&target?.id!=='technical'&&(nodes||[]).some(n=>n.id==='technical');
+    const revise=technical?`<button type="button" class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="technical" data-target-name="技术方案">退回技术方案</button>`:'';
+    return `<button type="button" class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认清单并通过</button>`+revise+rework;
+  }
   if(product)return rework+`<details><summary>重新执行审核步骤</summary>${retry}</details>`;
   return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button>${retry}${rework}`;
 }
@@ -162,10 +166,28 @@ function reviewBatchHTML(run,node,actions){
     ${actions}<details><summary>审核要求与记录</summary>${approvalQuestionHTML(run.nodes[node.id],run,node,node.id)}${humanGateSectionsHTML(run.nodes[node.id])}</details></section>`;
 }
 function reviewSelection(button){
+  const product=button?.closest('[data-product-package]');
+  if(product){
+    const run=cachedRun(button.dataset.approve);
+    const node=run?.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
+    const version=originalStageGate(node)?stageReviewVersion(run,node):productReviewVersion(run);
+    if(!button.isConnected||button.disabled||!run||!product.dataset.version||product.dataset.version!==version){
+      throw new Error(lfT('送审原件已变化，请刷新后重新核对。','Review files changed. Refresh and check again.'));
+    }
+  }
   const panel=button?.closest('[data-batch]');
   if(button?.closest('.ap-card')&&(!button.isConnected||!approvalListReady||
      (panel&&!approvalCardAllowed(button.dataset.approve,button.dataset.node)))){
     throw new Error(lfT('审核清单或权限已变化，请刷新后重新核对。','The review or your permissions changed. Refresh and check again.'));
+  }
+  if(product){
+    const run=cachedRun(button.dataset.approve),node=run.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
+    if(originalProductGate(node)||originalStageGate(node)){
+      if(nodeDecisionBlock(run,node.id)||
+         (button.closest('.ap-card')&&!approvalCardAllowed(run.id,node.id)))throw new Error(lfT('审核清单或权限已变化，请刷新后重新核对。','The review or your permissions changed. Refresh and check again.'));
+      const batch=run.nodes[node.reviewSource].reviewBatch;
+      return {expected:approvalExpectation(run,node.id),review:{digest:batch.digest,files:batch.files.map(({id,sha256})=>({id,sha256}))}};
+    }
   }
   if(!panel)return {};
   if(panel.hasAttribute('data-full-manifest')){
@@ -178,7 +200,283 @@ function reviewSelection(button){
   }
   return {expected:JSON.parse(panel.dataset.expected),review:{digest:panel.dataset.batch,files:Array.from(panel.querySelectorAll('[data-keep]:checked'),el=>({id:el.dataset.keep,sha256:el.dataset.sha}))}};
 }
+// The legacy product gate freezes the package, not the set of ancestor files.
+// Native reviewSource batches keep their own manifest and approval protocol.
+function packagedProductGate(run,node){
+  const wf=run?.workflowSnapshot;
+  return node?.id==='product-approval'&&node.type==='approval'&&!node.reviewSource&&
+    wf?.edges?.some(e=>e.target===node.id&&e.source==='product-check')&&
+    wf.nodes?.some(n=>n.id==='product-check'&&n.artifactOutputs?.some(a=>a.name==='product-package'));
+}
+function productReviewInputs(run){
+  return [['product-check','product-package'],['product-draft','product-package'],['ui','ui-evidence'],['start','flow']].map(([id,name])=>{
+    const step=run.nodes?.[id];
+    const files=(run.artifacts||[]).filter(a=>a.nodeId===id&&a.name===name&&!a.stale&&a.attempt===step?.attempt);
+    const a=files[0];
+    if(step?.status!=='succeeded'||!step.attempt||files.length!==1||a.runId!==run.id||!a.id||!a.sha256||a.size>ARTIFACT_PREVIEW_MAX_BYTES)return null;
+    return [a.id,a.sha256,a.attempt];
+  });
+}
+// The check owns the manifest, but each original belongs to its own producer.
+// Deleted workflow steps and earlier attempts remain in run history.
+function originalProductGate(node){
+  return node?.type==='approval'&&node.id==='product-approval'&&node.reviewSource==='product-check';
+}
+function originalStageGate(node){
+  return node?.type==='approval'&&((node.id==='technical-approval'&&node.reviewSource==='technical')||
+    (node.id==='test-plan-approval'&&node.reviewSource==='testplan'));
+}
+// Resolve only named outputs from the frozen graph. A display selector never
+// accepts a path, nor grants access beyond the authoritative receipt below.
+function declaredReviewDocuments(run,node){
+  if(!Array.isArray(node.reviewDocuments)||node.reviewDocuments.length>32)return null;
+  const nodes=run.workflowSnapshot?.nodes||[],edges=run.workflowSnapshot?.edges||[];
+  const upstream=new Set([node.id]);
+  for(const id of upstream)for(const edge of edges)if(edge.target===id)upstream.add(edge.source);
+  if(!upstream.has(node.reviewSource))return null;
+  const selected=[],seen=new Set(),paths=new Set();
+  for(const ref of node.reviewDocuments){
+    const sources=nodes.filter(n=>n.id===ref?.nodeId),key=JSON.stringify([ref?.nodeId,ref?.name]);
+    if(sources.length!==1||!upstream.has(ref.nodeId)||ref.nodeId===node.id||!ref.name||seen.has(key)||sources[0].executionScope==='repositories')return null;
+    seen.add(key);
+    const outputs=sources[0].artifactOutputs||[],matches=outputs.filter(a=>a.name===ref.name),a=matches[0];
+    if(matches.length!==1||typeof a.path!=='string'||a.path.length>450||/^\//.test(a.path)||/[\\:\x00\r\n*?\[]/.test(a.path)||a.path.split('/').some(p=>!p||p==='.'||p==='..')||
+       !(a.path.endsWith('.md')&&a.mediaType==='text/markdown'||a.path.endsWith('.sql')&&a.mediaType==='text/plain')||paths.has(a.path)||outputs.some(o=>o.name!==ref.name&&o.path===a.path))return null;
+    paths.add(a.path);
+    if(run.nodes?.[node.reviewSource]?.reviewBatch?.noDatabaseChange===true&&node.id==='technical-approval'&&ref.nodeId==='database'&&ref.name==='database-ddl')continue;
+    selected.push([ref.nodeId,ref.name,a.path,a.mediaType]);
+  }
+  return selected.length?selected:null;
+}
+function originalStageFiles(run,node,accepted=false){
+  const source=run.nodes?.[node?.reviewSource],batch=source?.reviewBatch;
+  const technical=node?.id==='technical-approval';
+  if(!originalStageGate(node)||source?.status!=='succeeded'||!source.attempt||
+     batch?.kind!==(technical?'technical-originals':'case-originals-v2')||!!batch.accepted!==accepted||
+     !batch.digest||!Array.isArray(batch.files))return null;
+  const specs=technical?[
+    ['database','database-design','dba/表设计.md','text/markdown'],
+    ...(batch.noDatabaseChange===true?[]:[['database','database-ddl','dba/建表.sql','text/plain']]),
+    ['database','database-evidence','dba/evidence.json','application/json'],
+    ['technical','technical-evidence','tech/evidence.json','application/json'],
+  ]:[['testplan','test-plan','testplan/测试用例.md','text/markdown'],['testplan','test-plan-evidence','testplan/evidence.json','application/json']];
+  if(node.reviewDocuments?.length){
+    const selected=declaredReviewDocuments(run,node);
+    if(!selected)return null;
+    for(const [producer,name,path,type] of selected){
+      const existing=specs.find(s=>s[0]===producer&&s[1]===name);
+      if(existing){if('.loopforge-delivery/draft/'+existing[2]!==path||existing[3]!==type)return null}
+      else specs.push([producer,name,path,type,path]);
+    }
+  }
+  if(batch.files.length!==specs.length||new Set(batch.files.map(f=>f.id)).size!==specs.length)return null;
+  if(technical&&batch.noDatabaseChange===true&&(run.artifacts||[]).some(a=>a.nodeId==='database'&&a.name==='database-ddl'&&a.attempt===run.nodes.database?.attempt&&!a.stale))return null;
+  const files=[];
+  for(const [i,[producer,name,path,type,declaredPath]] of specs.entries()){
+    const state=run.nodes[producer],ref=batch.files[i];
+    if(!run.workflowSnapshot?.nodes?.some(n=>n.id===producer)||state?.status!=='succeeded'||!Number.isSafeInteger(state.attempt)||state.attempt<1)return null;
+    const candidates=(run.artifacts||[]).filter(a=>a.nodeId===producer&&a.name===name&&a.attempt===state.attempt&&!a.stale);
+    const a=candidates[0];
+    if(candidates.length!==1||!a.id||!a.sha256||a.id!==ref?.id||a.sha256!==ref.sha256||a.runId!==run.id||a.path!==(declaredPath||'.loopforge-delivery/draft/'+path)||a.mediaType!==type||a.repositoryDir||!Number.isSafeInteger(a.size)||a.size<1||a.size>ARTIFACT_PREVIEW_MAX_BYTES||(run.artifacts||[]).filter(f=>f.id===a.id).length!==1)return null;
+    files.push(a);
+  }
+  return files;
+}
+function stageReviewVersion(run,node){
+  if(!run||!node||!runAcceptsApproval(run)||run.nodes?.[node.id]?.status!=='waiting_approval')return '';
+  const files=originalStageFiles(run,node),batch=run.nodes?.[node.reviewSource]?.reviewBatch;
+  return files?JSON.stringify([approvalIdentity(),run.id,node.id,approvalExpectation(run,node.id),batch.kind,batch.digest,!!batch.noDatabaseChange,node.reviewDocuments,files.map(a=>[a.id,a.sha256,a.attempt,a.size,a.nodeId,a.name,a.path,a.mediaType])]):'';
+}
+async function stageReviewDocuments(run,node){
+  const files=originalStageFiles(run,node);
+  if(!files)throw new Error('Invalid stage originals');
+  const texts=await Promise.all(files.map(async a=>{
+    const res=await fetch(runArtifactURL(run.id,a.id),{cache:'no-store',redirect:'error'});
+    if(!res.ok)throw new Error('Missing stage original');
+    const bytes=await res.arrayBuffer();
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+    if(bytes.byteLength!==a.size||hash!==a.sha256)throw new Error('Changed stage original');
+    return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  }));
+  if(node.reviewDocuments?.length){
+    const selected=declaredReviewDocuments(run,node);
+    if(!selected)throw new Error('Invalid display originals');
+    return selected.map(([producer,name,path,type])=>{
+      const index=files.findIndex(a=>a.nodeId===producer&&a.name===name&&a.path===path&&a.mediaType===type);
+      if(index<0||!texts[index].trim())throw new Error('Missing display original');
+      return {title:path.split('/').pop(),source:texts[index],markdown:type==='text/markdown',sql:path.endsWith('.sql')};
+    });
+  }
+  const labels={'database-design':'表设计','database-ddl':'SQL 原件','technical-evidence':'技术方案','test-plan':'测试用例'};
+  return files.flatMap((a,i)=>labels[a.name]?[{title:labels[a.name],source:a.mediaType==='application/json'?JSON.stringify(JSON.parse(texts[i]),null,2):texts[i]}]:[]);
+}
+function originalProductInputs(run){
+  const source=run.nodes?.['product-check'],batch=source?.reviewBatch;
+  const current=id=>run.workflowSnapshot?.nodes?.some(n=>n.id===id)&&
+    run.nodes[id]?.status==='succeeded'&&Number.isSafeInteger(run.nodes[id].attempt)&&run.nodes[id].attempt>0;
+  if(!current('product-check')||batch?.kind!=='product-originals'||batch.accepted||
+     !batch.digest||!Array.isArray(batch.files)||batch.files.length!==(batch.noUI===true?1:2))return null;
+  const gate=run.nodes['product-approval'];
+  if(!runAcceptsApproval(run)||gate?.status!=='waiting_approval'||!Number.isSafeInteger(gate.attempt)||gate.attempt<=0)return null;
+  if(batch.noUI&&(run.artifacts||[]).some(a=>a.nodeId==='ui'&&a.name==='prototype'&&a.attempt===run.nodes.ui?.attempt&&!a.stale))return null;
+  const inputs=[];
+  for(const [i,ref] of batch.files.entries()){
+    const [id,name,path,type]=i===0?['product-stage','product','product/PRD.md','text/markdown']:['ui','prototype','prototype/index.html','text/html'];
+    if(!current(id)||!ref?.id||!ref.sha256)return null;
+    const files=(run.artifacts||[]).filter(a=>a.nodeId===id&&a.attempt===run.nodes[id].attempt&&!a.stale&&a.name===name);
+    const a=files[0];
+    if(files.length!==1||a.runId!==run.id||a.id!==ref.id||a.sha256!==ref.sha256||
+       a.path!=='.loopforge-delivery/draft/'+path||a.mediaType!==type||a.repositoryDir||
+       !Number.isSafeInteger(a.size)||a.size<=0||a.size>ARTIFACT_PREVIEW_MAX_BYTES||
+       run.artifacts.filter(f=>f.id===a.id).length!==1)return null;
+    inputs.push([a.id,a.sha256,a.attempt,a.size]);
+  }
+  return inputs;
+}
+function productReviewVersion(run){
+  if(!run)return '';
+  if(originalProductGate(run.workflowSnapshot?.nodes?.find(n=>n.id==='product-approval'))){
+    const files=originalProductInputs(run),source=run.nodes['product-check'];
+    return files?JSON.stringify([approvalIdentity(),run.id,approvalExpectation(run,'product-approval'),source.attempt,source.reviewBatch.digest,files]):'';
+  }
+  return JSON.stringify([approvalIdentity(),run.id,approvalExpectation(run,'product-approval'),productReviewInputs(run)]);
+}
+async function productReviewDocuments(run){
+  const check=ok=>{if(!ok)throw new Error('Invalid product review')};
+  const sha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+  const utf8=new TextEncoder();
+  const originals=originalProductGate(run.workflowSnapshot?.nodes?.find(n=>n.id==='product-approval'));
+  const inputs=originals?originalProductInputs(run):productReviewInputs(run);
+  check(inputs?.every(Boolean));
+  const texts=await Promise.all(inputs.map(async ([id,digest,,size])=>{
+    const res=await fetch(runArtifactURL(run.id,id),{cache:'no-store',redirect:'error'});
+    check(res.ok);
+    const bytes=await res.arrayBuffer();
+    check(bytes.byteLength<=ARTIFACT_PREVIEW_MAX_BYTES&&await sha(bytes)===digest);
+    check(!originals||bytes.byteLength===size);
+    return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  }));
+  if(originals){
+    const [prd,html]=texts;
+    check(prd.trim());
+    const docs=[{title:lfT('需求说明','Requirements'),source:prd}];
+    if(html!==undefined){
+      check(/<html\b/i.test(html)&&/<body\b/i.test(html));
+      docs.push({title:lfT('体验原型','Interactive prototype'),source:html,html:true});
+    }
+    return docs;
+  }
+  const [pack,draft,ui,flow]=texts.map(text=>JSON.parse(text));
+  // Match the compact sorted JSON used by product-freeze. Reject mismatches
+  // rather than substituting an older standalone HTML attachment.
+  const canonical=v=>Array.isArray(v)?'['+v.map(canonical).join(',')+']':
+    v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);
+  const {productUIDigest,uiDocuments,...body}=pack;
+  check(await sha(utf8.encode(canonical({ ...body,uiDocuments })))===productUIDigest);
+  const {productDigest,...original}=draft;
+  check(await sha(utf8.encode(canonical(original)))===productDigest&&canonical(body)===canonical({...draft,ui})&&
+    ui.productDigest===productDigest&&ui.flowId===draft.flowId);
+  const prd=pack.documents?.product;
+  check(typeof prd==='string'&&prd.trim()&&Object.keys(draft.documents).length===1&&ui.status==='ready');
+  const owner=run.executionContext?.workspaceRunId||run.id;
+  check(flow.flowId&&flow.flowId===draft.flowId&&flow.workspaceRunId===owner&&
+    ui.identity?.sourceRunId===run.id&&ui.identity.workspaceRunId===owner&&ui.identity.issueKey===flow.issueKey);
+  const docs=[{title:lfT('需求说明','Requirements'),source:prd}];
+  const ids=ui.acceptanceIds,items=ui.interactionEvidence;
+  check(Array.isArray(ids)&&Array.isArray(items)&&flow.issueKey);
+  if(ui.uiRequired===false){
+    check(ui.reason?.trim()&&uiDocuments&&!Array.isArray(uiDocuments)&&typeof uiDocuments==='object'&&Object.keys(uiDocuments).length===0&&!ids.length&&!items.length);
+    return docs;
+  }
+  const html=uiDocuments.prototype;
+  check(ui.uiRequired===true&&Object.keys(uiDocuments).length===1&&typeof html==='string'&&utf8.encode(html).length<250000&&/<html\b/i.test(html)&&/<body\b/i.test(html));
+  const digest=await sha(utf8.encode(html)),generation=ui.prototype?.generation;
+  const matches=v=>v?.prototypeSha256===digest&&v.generation===generation;
+  const receipts=ui.verification?.browser?.receipts;
+  check(Array.isArray(receipts)&&receipts.every((r,i)=>Number.isSafeInteger(r.sequence)&&
+    r.sequence>(i?receipts[i-1].sequence:0)&&r.sha256===digest&&r.generation===generation&&r.action?.trim()&&
+    (r.visibleText?.trim()||r.controls?.length))&&[1280,1600].every(w=>receipts.some(r=>r.viewport?.width===w)));
+  const sequences=new Set(receipts.map(r=>r.sequence));
+  check(Number.isInteger(generation)&&generation>0&&ui.prototype.sha256===digest&&matches(ui.verification?.browser)&&
+    ids.length&&new Set(ids).size===ids.length&&ids.every(id=>draft.product.acceptance.some(a=>a.id===id)&&items.some(i=>i.acceptanceId===id))&&
+    items.every(i=>ids.includes(i.acceptanceId)&&matches(i)&&i.action?.trim()&&i.result?.trim()&&i.verificationStatus?.trim()&&
+      Array.isArray(i.evidenceSequences)&&i.evidenceSequences.length&&i.evidenceSequences.every(n=>sequences.has(n))));
+  docs.push({title:lfT('体验原型','Interactive prototype'),source:html,html:true});
+  return docs;
+}
+function bindProductPackage(panel){
+  if(panel.dataset.bound)return;
+  panel.dataset.bound='1';
+  const run=cachedRun(panel.dataset.productPackage),list=panel.querySelector('[data-product-documents]');
+  const accept=panel.querySelector('[data-approve]');
+  const nodeId=panel.dataset.originalGate||'product-approval';
+  const definition=value=>value?.workflowSnapshot?.nodes?.find(n=>n.id===nodeId);
+  const stage=originalStageGate(definition(run));
+  const version=value=>stage?stageReviewVersion(value,definition(value)):productReviewVersion(value);
+  const current=()=>panel.isConnected&&panel.dataset.version&&panel.dataset.version===version(cachedRun(panel.dataset.productPackage));
+  const fail=()=>{
+    if(accept)accept.disabled=true;
+    list.textContent=lfT('无法核对本轮送审原件，请刷新或退回补齐。','Cannot verify the current originals. Refresh or request revisions.');
+  };
+  if(!run||!current())return fail();
+  (stage?stageReviewDocuments(run,definition(run)):productReviewDocuments(run)).then(docs=>{
+    if(!current())return fail();
+    list.replaceChildren();
+    for(const doc of docs){
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='button ghost small';
+      button.textContent=doc.title;
+      button.onclick=()=>{
+        if(!current())return fail();
+        openArtifactPreview({title:doc.title,icon:doc.html?'HTML':doc.sql?'SQL':'MD',details:[],loading:'',opener:button});
+        const host=$('#artifactPreview');
+        const view=document.createElement(doc.html?'iframe':'pre');
+        view.className=doc.html?'issue-proto-frame':'artifact-content';
+        view.title=doc.title;
+        if(doc.html){
+          host.replaceChildren(view);
+          mountSandboxedHtmlFrame(view,{source:doc.source});
+        }else{
+          const body=document.createElement('div');
+          body.className='artifact-body';
+          if(doc.markdown){
+            body.classList.add('markdown-body');
+            body.innerHTML=renderMarkdown(doc.source,{copyCode:false});
+            body.querySelectorAll('a,img,iframe,script,object,embed,form,input,button,style,link,meta').forEach(el=>el.replaceWith(el.textContent||''));
+          }else{
+            view.setAttribute('data-i18n-data','');
+            if(doc.sql)view.setAttribute('data-language','sql');
+            view.textContent=doc.source;
+            body.append(view);
+          }
+          host.replaceChildren(body);
+        }
+      };
+      list.append(button);
+    }
+    if(!stage&&docs.length===1)list.append(lfT('本轮不涉及界面。','No UI is required for this review.'));
+    if(accept){
+      // The run detail normally posts directly. Use the same expected attempt
+      // and stale-card check as the approval inbox for this package.
+      accept.onclick=()=>approveRun(run.id,accept.dataset.node,accept);
+      accept.disabled=false;
+    }
+  }).catch(fail);
+}
+
 function deliveryReviewHTML(run,node,nr,actions){
+  if(originalStageGate(node)&&nr?.status==='waiting_approval'&&!run.pauseRequested&&!turnsExhausted(nr)){
+    return `<section data-product-package="${escapeHTML(run.id)}" data-original-gate="${escapeHTML(node.id)}" data-version="${escapeHTML(stageReviewVersion(run,node))}">
+      <div class="approval-artifacts" data-product-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>
+      ${actions.replace('data-approve=', 'disabled data-approve=')}${humanGateSectionsHTML(nr)}</section>`;
+  }
+  if((originalProductGate(node)||packagedProductGate(run,node))&&nr?.status==='waiting_approval'&&!run.pauseRequested&&!turnsExhausted(nr)){
+    return `<section data-product-package="${escapeHTML(run.id)}" data-version="${escapeHTML(productReviewVersion(run))}">
+      ${approvalQuestionHTML(nr,run,node,node.id)}
+      <div class="approval-artifacts" data-product-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>
+      ${actions.replace('data-approve=', 'disabled data-approve=')}${humanGateSectionsHTML(nr)}</section>`;
+  }
   if(node?.reviewSource&&!run.pauseRequested&&nr?.status==='waiting_approval')return reviewBatchHTML(run,node,actions);
   const stage=deliveryReviewStage(run);
   if(!stage||!node||run.pauseRequested||turnsExhausted(nr)||nr?.status!=='waiting_approval')return '';
@@ -312,7 +610,12 @@ function approvalArtifactLinksHTML(run,node) {
     const index = steps.findIndex(step => step.id === node.id);
     if (index > 0) upstream.add(steps[index-1].id);
   }
+  // A request for UI input precedes packaging. Only show current design files.
+  const uiQuestion=node.id==='ui'&&snapshot.nodes?.some(n=>originalProductGate(n)||packagedProductGate(run,n));
   const links = run.artifacts.filter(artifact => {
+    if(uiQuestion&&!((artifact.nodeId==='ui'&&artifact.name==='prototype'&&isHTMLArtifact(artifact))||
+      (artifact.nodeId==='product-stage'&&artifact.name==='product'&&isMarkdownArtifact(artifact))))return false;
+    if(uiQuestion&&(!artifact.attempt||artifact.attempt!==run.nodes?.[artifact.nodeId]?.attempt||artifact.runId!==run.id))return false;
     if (!upstream.has(artifact.nodeId)||artifact.stale||isRunRetrospectiveArtifact(artifact)) return false;
     const step = run.nodes?.[artifact.nodeId];
     return (artifact.nodeId === node.id || step?.status === 'succeeded') &&
@@ -343,6 +646,7 @@ function approvalReviewLinksHTML(run,node){
   return artifacts||diff?`<div class="approval-review-links">${artifacts}${diff}</div>`:'';
 }
 function bindReviewArtifactActions(root,run) {
+  root.querySelectorAll('[data-product-package]').forEach(bindProductPackage);
 
   root.querySelectorAll('[data-delivery-preview]').forEach(async button=>{
     if(button.onclick)return;
@@ -1132,7 +1436,7 @@ function approvalSelectable(r){
   if(r?.approvalUnavailable)return false;
   if(!r||r.status!=='waiting'||!runAcceptsApproval(r))return false;
   const nodeId=waitingNodeId(r),nr=r.nodes?.[nodeId];
-  if(deliveryReviewStage(r)==='testing'||r.workflowSnapshot?.tags?.includes('delivery-review-v1')||nodeDecisionBlock(r,nodeId)||deliveryReviewStage(r)==='product')return false;
+  if(originalStageGate(approvalNodeDef(r))||originalProductGate(approvalNodeDef(r))||packagedProductGate(r,approvalNodeDef(r))||deliveryReviewStage(r)==='testing'||r.workflowSnapshot?.tags?.includes('delivery-review-v1')||nodeDecisionBlock(r,nodeId)||deliveryReviewStage(r)==='product')return false;
   return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!runRecoveryKind(nr);
 }
 function approvalSelectedRuns(items){
@@ -1299,6 +1603,10 @@ function approvalHistoryEvidence(entry,run){
   const files=(run.artifacts||[]).filter(a=>a.id&&a.runId===entry.runId&&before(a.createdAt));
   const originals=files.filter(a=>a.nodeId===nodeId&&a.attempt===attempt&&a.path!=='decision.md');
   const sourceId=definition?.reviewSource,source=run.nodes?.[sourceId],batch=source?.reviewBatch;
+  if(same&&originalStageGate(definition)){
+    const accepted=originalStageFiles(run,definition,true);
+    if(accepted?.every(a=>before(a.createdAt)))originals.push(...accepted.filter(a=>!['database-evidence','test-plan-evidence'].includes(a.name)));
+  }
   // Source and gate attempts advance independently. Only the accepted manifest binds them.
   if(same&&sourceId&&source?.status==='succeeded'&&source.attempt>0&&batch?.accepted&&batch.digest&&batch.files?.length){
     const refs=new Map(batch.files.map(f=>[f.id,f.sha256]));

@@ -681,3 +681,11 @@
 #assetsView .sandbox-context-file{display:grid;gap:6px;padding:8px;border:1px solid var(--hui-border);border-radius:8px}
 #assetsView .sandbox-context-file > div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
 #assetsView .skillhub-card-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+
+.catalog-copy-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 12px;color:var(--hui-muted);font-size:13px}
+.catalog-copy-toolbar[hidden]{display:none}
+.catalog-copy-toolbar label,.catalog-copy-check{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.catalog-copy-check{margin-right:8px}
+.template-flow-preview{max-width:100%;overflow:auto;padding:4px 0 12px;color:var(--hui-muted)}
+.template-flow-preview svg{display:block;max-width:none;min-height:160px}
+.template-child-links{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}

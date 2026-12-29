@@ -200,17 +200,20 @@ func TestWorkflowAgentsAreFilteredAndValidatedByProject(t *testing.T) {
 	}
 
 	invalid := domain.WorkflowDefinition{
-		ID: "alpha-flow", Name: "Alpha flow", ProjectID: "alpha", SandboxProfileID: "test-native",
+		ID: "alpha-flow", Name: "Alpha flow", ProjectID: "alpha", SandboxProfileID: privateHTTPNativeSandbox(t, s, "alpha"),
 		Nodes: []domain.WorkflowNode{{ID: "work", Name: "Work", Type: "agent", AgentID: "beta-private-role"}},
 	}
 	requestJSON[map[string]string](t, h, http.MethodPut, "/api/workflows", invalid, http.StatusBadRequest)
 	invalid.Nodes[0].AgentID = "beta-shared-role"
+	requestJSON[map[string]string](t, h, http.MethodPut, "/api/workflows", invalid, http.StatusBadRequest)
+	copy := copyPrivateScheduleAsset(t, s, "agents", "beta-shared-role", "alpha", "alpha-shared-copy")
+	invalid.Nodes[0].AgentID = copy
 	saved := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPut, "/api/workflows", invalid, http.StatusOK)
-	if saved.Nodes[0].AgentID != "beta-shared-role" {
+	if saved.Nodes[0].AgentID != copy {
 		t.Fatalf("shared role was not saved: %+v", saved.Nodes)
 	}
 	legacyPayload := map[string]any{
-		"id": "legacy-node-gate", "name": "Legacy node gate", "projectId": "alpha", "sandboxProfileId": "test-native",
+		"id": "legacy-node-gate", "name": "Legacy node gate", "projectId": "alpha", "sandboxProfileId": privateHTTPNativeSandbox(t, s, "alpha"),
 		"nodes": []any{map[string]any{
 			"id": "work", "name": "Work", "type": "agent", "agentId": "alpha-role",
 			"verification": []any{map[string]any{"id": "obsolete", "mode": "command", "commands": []string{"false"}}},
@@ -313,6 +316,19 @@ func TestSharedWorkflowSharesDirectRolesAndBlocksRoleUnshare(t *testing.T) {
 	}
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 
+	rule, _ := s.Rule("alpha-rule")
+	skill, _ := s.Skill("alpha-skill")
+	role, _ := s.Agent("alpha-reviewer")
+	rule.Shared, skill.Shared, role.Shared = true, true, true
+	if err := s.PutRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSkill(skill); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutAgent(role); err != nil {
+		t.Fatal(err)
+	}
 	wf := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPut, "/api/workflows", domain.WorkflowDefinition{
 		ID: "alpha-shared-flow", Name: "Alpha shared flow", ProjectID: "alpha", Shared: true,
 		SandboxProfileID: repo.TestNativeSandboxID,
@@ -322,9 +338,9 @@ func TestSharedWorkflowSharesDirectRolesAndBlocksRoleUnshare(t *testing.T) {
 		t.Fatalf("expected saved workflow to be shared: %+v", wf)
 	}
 
-	role, _ := s.Agent("alpha-reviewer")
-	rule, _ := s.Rule("alpha-rule")
-	skill, _ := s.Skill("alpha-skill")
+	role, _ = s.Agent("alpha-reviewer")
+	rule, _ = s.Rule("alpha-rule")
+	skill, _ = s.Skill("alpha-skill")
 	if !role.Shared || !rule.Shared || !skill.Shared {
 		t.Fatalf("sharing workflow did not share direct role and its assets: role=%v rule=%v skill=%v", role.Shared, rule.Shared, skill.Shared)
 	}
@@ -377,6 +393,10 @@ func TestSharedWorkflowSharesDirectRolesAndBlocksRoleUnshare(t *testing.T) {
 func TestWorkflowTracksTheActualShareAuthorAndTime(t *testing.T) {
 	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
 	f := cvBNewHTTPFixture(t)
+	f.user.PlatformRole = domain.PlatformRoleAdmin
+	if err := f.s.PutUser(f.user); err != nil {
+		t.Fatal(err)
+	}
 	const workflows = "/api/workflows"
 	input := domain.WorkflowDefinition{ID: "share-provenance", Name: "Release", ProjectID: "platform", AutoSelectSandbox: true}
 	put := func(workflow domain.WorkflowDefinition) domain.WorkflowDefinition {
@@ -473,7 +493,7 @@ func TestAgentCloneStampsProjectAndKeepsBody(t *testing.T) {
 }
 
 func TestAgentDeleteRequiresUnusedAndUnshared(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +512,7 @@ func TestAgentDeleteRequiresUnusedAndUnshared(t *testing.T) {
 	}
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 	saved := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPut, "/api/workflows", domain.WorkflowDefinition{
-		ID: "alpha-flow", Name: "Alpha flow", ProjectID: "alpha", SandboxProfileID: "test-native",
+		ID: "alpha-flow", Name: "Alpha flow", ProjectID: "alpha", SandboxProfileID: privateHTTPNativeSandbox(t, s, "alpha"),
 		Nodes: []domain.WorkflowNode{{ID: "work", Name: "Work", Type: "agent", AgentID: "referenced-role"}},
 	}, http.StatusOK)
 	if saved.Nodes[0].AgentID != "referenced-role" {
@@ -640,15 +660,24 @@ func TestSharingAgentCascadesToOwnedRulesAndSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
-	requestJSON[domain.AgentDefinition](t, h, http.MethodPut, "/api/agents", domain.AgentDefinition{
+	payload := domain.AgentDefinition{
 		ID: "shared-role", Name: "Shared", Version: 1, ProjectID: "gslb", Shared: true,
 		Rules: []string{"owned-rule"}, Skills: []string{"owned-skill"}, ExecutorID: "codebuddy",
-	}, http.StatusOK)
+	}
+	requestJSON[map[string]string](t, h, http.MethodPut, "/api/agents", payload, http.StatusBadRequest)
 	rule, _ := s.Rule("owned-rule")
 	skill, _ := s.Skill("owned-skill")
-	if !rule.Shared || !skill.Shared {
+	if rule.Shared || skill.Shared {
 		t.Fatalf("dependencies were not shared: rule=%+v skill=%+v", rule, skill)
 	}
+	rule.Shared, skill.Shared = true, true
+	if err := s.PutRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSkill(skill); err != nil {
+		t.Fatal(err)
+	}
+	requestJSON[domain.AgentDefinition](t, h, http.MethodPut, "/api/agents", payload, http.StatusOK)
 }
 
 func TestPutAgentRejectsCommandGateWithoutExecutionScope(t *testing.T) {
@@ -837,17 +866,27 @@ func TestNewProjectDefaultsToGenericBackendDeliverySOP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(s.Close)
+	if err := repo.SeedTestGenericTemplates(s); err != nil {
+		t.Fatal(err)
+	}
 	h := New(s, engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 	created := requestJSON[domain.Project](t, h, http.MethodPost, "/api/projects", domain.Project{ID: "fresh", Key: "FRESH", Name: "Fresh"}, http.StatusOK)
-	if created.WorkflowID != repo.GenericBackendDeliveryWorkflowID {
-		t.Fatalf("new project should default to the LoopForge LOOP, got %q", created.WorkflowID)
+	if created.WorkflowID != "" {
+		t.Fatal("new project automatically bound a shared template")
 	}
 	assertProjectHasDefaultTrackerMCPs(t, s, "fresh")
-	// 显式指定或修改 LOOP 不被覆盖。
-	updated := requestJSON[domain.Project](t, h, http.MethodPut, "/api/projects", domain.Project{ID: "fresh", Name: "Fresh 2", WorkflowID: "custom-sop"}, http.StatusOK)
-	if updated.WorkflowID != "custom-sop" {
-		t.Fatalf("explicit LOOP must be kept, got %q", updated.WorkflowID)
+	requestJSON[map[string]any](t, h, http.MethodPut, "/api/projects", domain.Project{ID: "fresh", Name: "Fresh", WorkflowID: repo.GenericBackendDeliveryWorkflowID}, http.StatusBadRequest)
+	copyPrivateScheduleAsset(t, s, "workflows", repo.GenericBackendDeliveryWorkflowID, "fresh", "fresh-default")
+	if _, err := s.PublishWorkflow("fresh-default"); err != nil {
+		t.Fatal(err)
+	}
+	updated := requestJSON[domain.Project](t, h, http.MethodPut, "/api/projects", domain.Project{ID: "fresh", Name: "Fresh 2", WorkflowID: "fresh-default"}, http.StatusOK)
+	if updated.WorkflowID != "fresh-default" {
+		t.Fatal("explicit private default was not preserved")
+	}
+	if got := s.DefaultIssueWorkflow("fresh", "local", "requirement"); got != "fresh-default" {
+		t.Fatalf("private default is unusable: %q", got)
 	}
 }
 
@@ -945,7 +984,7 @@ func TestRepositoryOneLinkSetup(t *testing.T) {
 }
 
 func TestGlobalRuleWorkflowBinding(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,14 +996,14 @@ func TestGlobalRuleWorkflowBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.PutWorkflow(domain.WorkflowDefinition{
-		ID: "alpha-sop", Name: "Alpha LOOP", ProjectID: "alpha", SandboxProfileID: "test-native",
-		Nodes: []domain.WorkflowNode{{ID: "dev", Name: "实现", Type: "agent", AgentID: "developer"}},
+		ID: "alpha-sop", Name: "Alpha LOOP", ProjectID: "alpha", AutoSelectSandbox: true,
+		Nodes: []domain.WorkflowNode{{ID: "dev", Name: "实现", Type: "approval"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutWorkflow(domain.WorkflowDefinition{
-		ID: "beta-private", Name: "Beta private", ProjectID: "beta", SandboxProfileID: "test-native",
-		Nodes: []domain.WorkflowNode{{ID: "dev", Name: "实现", Type: "agent", AgentID: "developer"}},
+		ID: "beta-private", Name: "Beta private", ProjectID: "beta", AutoSelectSandbox: true,
+		Nodes: []domain.WorkflowNode{{ID: "dev", Name: "实现", Type: "approval"}},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -137,12 +137,12 @@ func TestSponsoredExecutorKeepsAllowedRoleModel(t *testing.T) {
 // A sponsored CodeBuddy node runs an allowed model whatever its role
 // configures, says so on the node, and notes it once on the run.
 func TestSponsoredExecutorPinsModelAndExplains(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	wf := domain.WorkflowDefinition{ID: "sponsored", Name: "Sponsored", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "gate", Name: "Gate", Type: "approval", MaxAttempts: 1}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "sponsored", Name: "Sponsored", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "gate", Name: "Gate", Type: "approval", MaxAttempts: 1}}}
 	if err = st.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}

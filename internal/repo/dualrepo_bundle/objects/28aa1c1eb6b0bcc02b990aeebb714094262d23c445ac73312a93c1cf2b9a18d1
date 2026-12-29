@@ -1,0 +1,655 @@
+const groups = [
+  {id:'in',name:'入库管理',pages:[
+    {id:'receipts',name:'入库单',actions:[['create','创建入库单'],['receive','确认收货'],['export','导出入库单']]},
+    {id:'putaway',name:'上架任务',actions:[['assign','分配上架任务'],['complete','完成上架']]}
+  ]},
+  {id:'out',name:'出库管理',pages:[
+    {id:'shipments',name:'出库单',actions:[['create','创建出库单'],['confirm','确认出库']]},
+    {id:'picking',name:'拣货任务',actions:[['assign','分配拣货任务'],['complete','完成拣货']]}
+  ]},
+  {id:'stock',name:'库存管理',pages:[
+    {id:'inventory',name:'库存查询',actions:[['export','导出库存']]},
+    {id:'count',name:'盘点任务',actions:[['create','发起盘点'],['approve','审核盘点']]}
+  ]},
+  {id:'system',name:'权限管理',pages:[
+    {id:'roles',name:'角色管理',actions:[['create','新建角色'],['grant','配置权限'],['status','变更角色状态']]},
+    {id:'users',name:'用户管理',actions:[['assign','分配角色']]},
+    {id:'menus',name:'菜单目录',actions:[]}
+  ]}
+];
+const modules = groups.flatMap(group=>group.pages);
+const grant = (menu,...actions)=>[menu,...actions.map(action=>menu+'.'+action)];
+const pageKeys = page=>grant(page.id,...page.actions.map(([id])=>id));
+const roleData = [
+  ['系统管理员','system_admin','启用','内置角色，维护账号、角色与平台配置。',modules.flatMap(pageKeys)],
+  ['仓储主管','warehouse_manager','启用','负责入出库审批及仓内作业协调。', [...grant('receipts','receive','export'),...grant('shipments','confirm'),...grant('inventory','export'),...grant('count','approve')]],
+  ['入库专员','inbound_operator','启用','负责收货、入库单和上架作业。',[...grant('receipts','create','receive'),...grant('putaway','complete'),'inventory']],
+  ['出库专员','outbound_operator','启用','处理出库单和拣货任务。',[...grant('shipments','create','confirm'),...grant('picking','complete')]],
+  ['库存盘点员','stock_counter','启用','执行库存盘点并提交差异记录。',[...grant('count','create'),'inventory']],
+  ['库存审核员','stock_auditor','启用','审核盘点差异和库存异常。',[...grant('count','approve'),...grant('inventory','export')]],
+  ['质检专员','quality_inspector','启用','查看收货记录并跟踪待处理的入库商品。',['receipts','inventory']],
+  ['上架组长','putaway_lead','启用','负责上架任务分配、异常处理和当班任务复核，跨班次问题交接给仓储主管。',[...grant('putaway','assign','complete'),'receipts']],
+  ['拣货组长','picking_lead','启用','分配拣货任务并确认作业进度。',[...grant('picking','assign','complete'),'shipments']],
+  ['外部审计员','external_auditor','停用','按审批结果临时开放的只读角色。',['inventory','count']],
+  ['库存观察员','stock_viewer','启用','',['inventory']],
+  ['临时收货员','temp_receiver','停用','活动期间临时协作角色。',['receipts']],
+  ['出库复核员','shipment_reviewer','启用','查看出库单并复核确认出库。',[...grant('shipments','confirm')]],
+  ['值班协调员','shift_coordinator','启用','查看当班任务和当前库存。',['putaway','picking','inventory']]
+];
+const userData = [
+  ['林安','linan',['system_admin']],['周宁','zhouning',['warehouse_manager','stock_auditor']],
+  ['许晴','xuqing',['inbound_operator']],['何川','hechuan',['inbound_operator','putaway_lead']],
+  ['宋雨','songyu',['inbound_operator']],['顾凡','gufan',['outbound_operator']],
+  ['郑禾','zhenghe',['stock_counter']],['陆可','luke',['picking_lead']],
+  ['唐乐','tangle',['quality_inspector']],['方澄','fangcheng',['shift_coordinator']],
+  ['陈桥','chenqiao',['shipment_reviewer']],['沈舒','shenshu',[]]
+];
+const views = {users:'用户管理',roles:'角色管理',menus:'菜单目录',mine:'我的权限'};
+const $ = id=>document.getElementById(id);
+const icon = name=>'<i class="ico '+name+'" aria-hidden="true"></i>';
+const esc = value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const dateNow = ()=>new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const roleKey = 'pc-admin-ui-rbac-reference-v2';
+const initial = {
+  roles:roleData.map(([name,code,status,description,permissions],index)=>({name,code,status,description,permissions,date:'2026-11-'+String(20-Math.floor(index/2)).padStart(2,'0')})),
+  users:userData.map(([name,code,roles])=>({name,code,roles}))
+};
+let data = initial;
+try {
+  const saved = JSON.parse(localStorage.getItem(roleKey));
+  if(Array.isArray(saved?.roles)&&Array.isArray(saved?.users)) data=saved;
+} catch {}
+let account = 'admin';
+let view = 'roles';
+let tabs = ['users','roles','menus'];
+let filter = {name:'',code:'',status:''};
+let page = 1;
+let pageSize = 10;
+let visibleRoles = [];
+let listMode = 'normal';
+let failNextSave = false;
+let toastTimer;
+let pending = false;
+let edit = null;
+let focusBefore = null;
+let confirmation = null;
+let modalDraft = null;
+let discardAction = null;
+let rowMenuTrigger = null;
+const selected = new Set();
+
+function persist(){
+  try { localStorage.setItem(roleKey,JSON.stringify(data)); } catch {}
+}
+function notify(message){
+  $('toast').innerHTML=icon('check')+'<span>'+esc(message)+'</span>';
+  $('toast').hidden=false;
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>$('toast').hidden=true,2700);
+}
+function statusLabel(status){
+  return '<span class="status'+(status==='启用'?'':' off')+'">'+esc(status)+'</span>';
+}
+function infoState(title,description,button='',action='',glyph=''){
+  return '<div class="empty-state">'+(glyph?icon(glyph):'')+'<strong>'+title+'</strong><p>'+description+'</p>'+
+    (button?'<button class="btn" type="button" data-action="'+action+'">'+button+'</button>':'')+'</div>';
+}
+function changeView(next){
+  view=next;
+  if(account==='admin'&&!tabs.includes(next)) tabs.push(next);
+  selected.clear();
+  render();
+  $('main').focus({preventScroll:true});
+}
+function renderShell(){
+  const allowed=account==='admin'?['users','roles','menus']:['mine'];
+  $('nav-items').innerHTML=allowed.map(id=>'<button type="button" data-view="'+id+'"'+(id===view?' aria-current="page"':'')+'>'+views[id]+'</button>').join('');
+  const shown=account==='admin'?tabs:[view];
+  $('tabs').innerHTML=shown.map(id=>'<div class="tab'+(id===view?' active':'')+'"><button type="button" data-view="'+id+'"'+(id===view?' aria-current="page"':'')+'>'+views[id]+'</button>'+
+    (account==='admin'&&shown.length>1?'<button type="button" data-close-tab="'+id+'" aria-label="关闭'+views[id]+'页签">'+icon('close')+'</button>':'')+'</div>').join('');
+  $('crumb').innerHTML=icon('home')+'<span>首页</span><span>/</span><span>权限管理</span><span>/</span><strong>'+views[view]+'</strong>';
+  $('account-label').textContent=account==='admin'?'系统管理员':'许晴 · 普通用户';
+  document.title='仓储管理平台 · '+views[view];
+}
+function render(){
+  hideRowMenu();
+  renderShell();
+  if(account!=='admin'){
+    if(view==='mine') renderMine();
+    else $('main').innerHTML='<section class="plain-panel unauthorized">'+infoState('无权访问'+views[view],'当前用户没有权限管理菜单的访问授权。','查看我的权限','show-mine','lock')+'</section>';
+    return;
+  }
+  if(view==='roles') renderRoles();
+  if(view==='users') renderUsers();
+  if(view==='menus') renderMenus();
+}
+function roleRow(role){
+  const assigned=data.users.filter(user=>user.roles.includes(role.code)).length;
+  const menuCount=role.permissions.filter(key=>!key.includes('.')).length;
+  const operationCount=role.permissions.length-menuCount;
+  const id=esc(role.code);
+  const isSelected=selected.has(role.code);
+  const idLocked=role.code==='system_admin';
+  return '<tr'+(isSelected?' class="is-selected"':'')+'><td><input class="check-input" type="checkbox" data-select-role="'+id+'" aria-label="选择'+esc(role.name)+'"'+(isSelected?' checked':'')+(idLocked?' disabled title="内置管理员不可批量变更"':'')+'></td>'+
+    '<td class="name-cell"><button class="text-button" type="button" data-action="detail" data-role="'+id+'">'+esc(role.name)+'</button></td>'+
+    '<td>'+id+'</td><td class="number">'+assigned+'</td><td>'+menuCount+' 个菜单 · '+operationCount+' 项操作</td><td>'+statusLabel(role.status)+'</td>'+
+    '<td class="ellipsis" title="'+esc(role.description)+'">'+(role.description?esc(role.description):'<span class="cell-muted">—</span>')+'</td><td>'+role.date+'</td>'+
+    '<td class="action-col"><div class="row-actions"><button class="text-button" type="button" data-action="authorize" data-role="'+id+'"'+(idLocked?' disabled title="内置管理员权限固定"':'')+'>配置权限</button>'+
+    '<button class="text-button" type="button" data-action="detail" data-role="'+id+'">详情</button><button class="text-button" type="button" aria-controls="row-menu" aria-expanded="false" data-action="more" data-role="'+id+'"'+(idLocked?' disabled':'')+'>更多</button></div></td></tr>';
+}
+function roleFooter(count,pages){
+  const numbers=Array.from({length:pages},(_,index)=>{
+    const number=index+1;
+    return '<button class="page-btn" type="button" data-page="'+number+'"'+(number===page?' aria-current="page"':'')+' aria-label="第 '+number+' 页">'+number+'</button>';
+  }).join('');
+  return '<footer class="pagination" aria-label="分页"><span>共 '+count+' 条</span><select class="control" id="page-size" aria-label="每页条数">'+
+    [5,10,20].map(value=>'<option value="'+value+'"'+(pageSize===value?' selected':'')+'>'+value+' 条/页</option>').join('')+
+    '</select><div class="page-numbers"><button type="button" class="page-btn" data-page="'+(page-1)+'" aria-label="上一页"'+(page===1?' disabled':'')+'>'+icon('left')+'</button>'+
+    numbers+'<button type="button" class="page-btn" data-page="'+(page+1)+'" aria-label="下一页"'+(page>=pages?' disabled':'')+'>'+icon('right')+'</button></div>'+
+    '<form class="jump" id="jump-form"><label for="jump-page">跳转至</label><input class="control" type="number" min="1" max="'+pages+'" id="jump-page" value="'+page+'" required><span>页</span></form></footer>';
+}
+function renderRoles(){
+  hideRowMenu();
+  const query=key=>filter[key].toLowerCase();
+  const all=listMode==='normal'?data.roles:[];
+  const matching=all.filter(role=>role.name.toLowerCase().includes(query('name'))&&role.code.toLowerCase().includes(query('code'))&&(!filter.status||filter.status===role.status));
+  const pages=Math.max(1,Math.ceil(matching.length/pageSize));
+  page=Math.min(Math.max(page,1),pages);
+  visibleRoles=matching.slice((page-1)*pageSize,page*pageSize).filter(role=>role.code!=='system_admin');
+  const state=({
+    loading:infoState('正在加载','请稍候，正在读取角色列表。'),
+    failList:infoState('角色列表加载失败','请重试。当前查询条件会保留。','重试','reload'),
+    empty:infoState('暂无角色','新建角色后会出现在这里。')
+  })[listMode];
+  const filtered=Object.values(filter).some(Boolean);
+  const rows=matching.slice((page-1)*pageSize,page*pageSize).map(roleRow).join('');
+  const table='<table aria-label="角色列表"><thead><tr><th class="select-col"><input class="check-input" type="checkbox" id="select-page" aria-label="选择本页可变更的角色"></th><th>角色名称</th><th>角色编码</th><th class="number">成员数</th><th>已授权</th><th>状态</th><th>角色说明</th><th>最近更新</th><th class="action-col">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
+  $('main').innerHTML='<form class="queries" id="query-form" aria-label="角色查询"><div class="query-fields">'+
+    '<label class="floating"><span>角色名称</span><input class="control" name="name" placeholder="请输入角色名称" value="'+esc(filter.name)+'"></label>'+
+    '<label class="floating"><span>角色编码</span><input class="control" name="code" placeholder="请输入角色编码" value="'+esc(filter.code)+'"></label>'+
+    '<label class="floating"><span>状态</span><select class="control" name="status"><option value="">全部</option><option'+(filter.status==='启用'?' selected':'')+'>启用</option><option'+(filter.status==='停用'?' selected':'')+'>停用</option></select></label></div>'+
+    '<div class="query-actions"><button class="btn" type="button" data-action="reset">重置</button><button class="btn primary"'+(listMode==='loading'?' disabled':'')+'>查询</button></div></form>'+
+    '<section class="list-panel" aria-label="角色管理列表"><div class="toolbar"><button class="btn primary" type="button" data-action="create">'+icon('add')+'新建角色</button>'+
+    '<button class="btn" type="button" data-action="bulk" id="bulk" disabled>批量变更状态</button><span class="selection" id="selection" aria-live="polite"></span></div>'+
+    '<div class="table-scroll" aria-live="polite">'+(state??(matching.length?table:filtered?infoState('没有匹配的角色','请调整角色名称、编码或状态后再试。','清除筛选','reset'):infoState('暂无角色','新建角色后会出现在这里。')))+'</div>'+
+    roleFooter(matching.length,pages)+'</section>';
+  syncSelection();
+}
+function renderUsers(){
+  const rows=data.users.map(user=>{
+    const names=user.roles.map(id=>data.roles.find(role=>role.code===id)?.name).filter(Boolean);
+    return '<tr><td>'+esc(user.name)+'</td><td>'+esc(user.code)+'</td><td>'+esc(names.join('、')||'—')+'</td>'+
+      '<td class="action-col"><button class="text-button" type="button" data-action="assign" data-user="'+esc(user.code)+'"'+(user.code==='linan'?' disabled title="内置管理员角色固定"':'')+'>分配角色</button></td></tr>';
+  }).join('');
+  $('main').innerHTML='<section class="list-panel" aria-label="用户列表"><div class="toolbar"><strong>用户列表</strong></div><div class="table-scroll">'+
+    '<table aria-label="用户列表"><thead><tr><th>用户名称</th><th>账号</th><th>分配的角色</th><th class="action-col">操作</th></tr></thead><tbody>'+rows+
+    '</tbody></table></div><footer class="pagination">共 '+data.users.length+' 条</footer></section>';
+}
+function renderMenus(){
+  const rows=groups.map(group=>group.pages.map(menu=>'<tr><td>'+group.name+'</td><td>'+menu.name+'</td><td>'+menu.id+'</td><td>'+
+    (menu.actions.map(([,label])=>label).join('、')||'—')+'</td></tr>').join('')).join('');
+  $('main').innerHTML='<section class="list-panel" aria-label="菜单目录"><div class="toolbar"><strong>菜单与操作</strong></div><div class="table-scroll">'+
+    '<table aria-label="菜单与操作"><thead><tr><th>模块</th><th>菜单</th><th>菜单编码</th><th>可授权操作</th></tr></thead><tbody>'+rows+
+    '</tbody></table></div><footer class="pagination">共 '+modules.length+' 个菜单</footer></section>';
+}
+function grantedMenus(permissions){
+  const enabled=new Set(permissions);
+  return groups.map(group=>{
+    const pages=group.pages.filter(menu=>enabled.has(menu.id));
+    if(!pages.length) return '';
+    return '<li><strong>'+group.name+'</strong><ul>'+pages.map(menu=>{
+      const labels=menu.actions.filter(([id])=>enabled.has(menu.id+'.'+id)).map(([,label])=>label);
+      return '<li>'+menu.name+(labels.length?' · '+labels.join('、'):' · 仅可查看')+'</li>';
+    }).join('')+'</ul></li>';
+  }).join('');
+}
+function renderMine(){
+  const operator=data.users.find(user=>user.code==='xuqing');
+  const active=data.roles.filter(role=>operator.roles.includes(role.code)&&role.status==='启用');
+  const items=grantedMenus(active.flatMap(role=>role.permissions));
+  $('main').innerHTML='<section class="plain-panel"><h1>我的权限</h1><p>当前生效角色 '+esc(active.map(role=>role.name).join('、')||'—')+'</p>'+
+    (items?'<ul class="summary-list">'+items+'</ul>':'<p>当前没有可访问的菜单。</p>')+'</section>';
+}
+function syncSelection(){
+  if(!$('bulk')) return;
+  $('bulk').disabled=!selected.size;
+  $('selection').textContent=selected.size?'已选 '+selected.size+' 项（本页）':'';
+  const check=$('select-page');
+  if(!check) return;
+  check.disabled=!visibleRoles.length;
+  check.checked=visibleRoles.length>0&&visibleRoles.every(role=>selected.has(role.code));
+  check.indeterminate=!check.checked&&visibleRoles.some(role=>selected.has(role.code));
+  document.querySelectorAll('[data-select-role]').forEach(input=>{
+    input.checked=selected.has(input.dataset.selectRole);
+    input.closest('tr').classList.toggle('is-selected',input.checked);
+  });
+}
+function loadRoles(nextFilter=filter){
+  filter=nextFilter;
+  page=1;
+  selected.clear();
+  const finalMode=listMode==='empty'?'empty':'normal';
+  listMode='loading';
+  renderRoles();
+  setTimeout(()=>{
+    if(listMode!=='loading') return;
+    listMode=finalMode;
+    if(view==='roles'&&account==='admin') {
+      renderRoles();
+      $('query-form').elements.name.focus({preventScroll:true});
+    }
+  },180);
+}
+function markFocus(){
+  const button=document.activeElement;
+  focusBefore=()=>{
+    if(button?.isConnected){button.focus({preventScroll:true});return;}
+    const action=button?.dataset.action;
+    const {role,user}=button?.dataset??{};
+    const equivalent=[...$('main').querySelectorAll('button:not(:disabled)')].find(candidate=>
+      action&&candidate.dataset.action===action&&candidate.dataset.role===role&&candidate.dataset.user===user);
+    (equivalent??$('main')).focus({preventScroll:true});
+  };
+}
+function openDrawer(title,subtitle,content,footer){
+  if(!$('drawer').open) markFocus();
+  $('drawer-title').textContent=title;
+  $('drawer-sub').textContent=subtitle;
+  $('drawer-sub').hidden=!subtitle;
+  $('drawer-content').innerHTML=content;
+  $('drawer-foot').innerHTML=footer;
+  $('drawer-content').scrollTop=0;
+  if(!$('drawer').open) $('drawer').showModal();
+}
+function details(role){
+  markFocus();
+  const field=(label,value,kind='')=>'<div class="read-field '+kind+'"><dt>'+label+'</dt><dd>'+value+'</dd></div>';
+  const members=data.users.filter(user=>user.roles.includes(role.code)).map(user=>user.name);
+  const menus=role.permissions.filter(key=>!key.includes('.')).length;
+  const grouped=grantedMenus(role.permissions);
+  $('detail-content').innerHTML=
+    '<section class="read-block"><h3>基础信息</h3><dl class="read-grid">'+
+    field('角色名称',esc(role.name))+field('角色编码',esc(role.code))+
+    field('状态',statusLabel(role.status),'state')+field('最近更新',esc(role.date))+
+    field('角色说明',esc(role.description||'—'),'wide')+'</dl></section>'+
+    '<section class="read-block"><h3>成员分配</h3><dl class="read-grid">'+
+    field('成员数',members.length+' 人')+field('已分配用户',esc(members.join('、')||'—'))+'</dl></section>'+
+    '<section class="read-block"><h3>已授权限</h3><dl class="read-grid">'+
+    field('可访问菜单',menus+' 个')+field('可执行操作',(role.permissions.length-menus)+' 项')+'</dl>'+
+    (grouped?'<ul class="read-perms">'+grouped+'</ul>':'<p>暂无授权</p>')+'</section>';
+  $('detail-content').scrollTop=0;
+  $('detail').showModal();
+}
+function closeDetail(){
+  $('detail').close();
+  focusBefore?.();
+}
+function checkbox(attr,id,label,more=''){
+  return '<label class="label-check"><input class="check-input" type="checkbox" '+attr+'="'+esc(id)+'"'+more+'><span>'+esc(label)+'</span></label>';
+}
+function authorize(role){
+  edit={type:'permissions',role,draft:new Set(role.permissions)};
+  const tree=groups.map(group=>'<section class="perm-group"><header>'+checkbox('data-group',group.id,group.name)+'<small data-summary="'+group.id+'"></small></header>'+
+    group.pages.map(menu=>'<div class="perm-row">'+checkbox('data-menu',menu.id,menu.name)+'<div class="perm-actions">'+
+    (menu.actions.map(([id,label])=>checkbox('data-permission',menu.id+'.'+id,label)).join('')||'<span class="permission-hint">—</span>')+'</div></div>').join('')+'</section>').join('');
+  openDrawer('配置权限',role.name+' · '+role.code,
+    '<p class="permission-hint">勾选菜单后可配置该菜单下的操作。取消菜单会同时撤销该菜单下的操作。</p><div class="perm-legend"><span>可访问菜单</span><span>可执行操作</span></div><div id="perm-tree">'+tree+
+    '</div><div class="error-box" id="drawer-error" role="alert" hidden></div>',
+    '<span class="delta" id="delta" aria-live="polite"></span><button type="button" class="btn" data-close="drawer">取消</button><button type="button" class="btn primary" id="save-permissions">保存权限</button>');
+  syncDraft();
+}
+function permissionChanged(){
+  return edit.draft.size!==edit.role.permissions.length||edit.role.permissions.some(key=>!edit.draft.has(key));
+}
+function syncDraft(){
+  const {draft}=edit;
+  document.querySelectorAll('[data-menu]').forEach(input=>{
+    input.checked=draft.has(input.dataset.menu);
+    input.disabled=pending;
+  });
+  document.querySelectorAll('[data-permission]').forEach(input=>{
+    input.checked=draft.has(input.dataset.permission);
+    input.disabled=pending||!draft.has(input.dataset.permission.split('.')[0]);
+  });
+  document.querySelectorAll('[data-group]').forEach(input=>{
+    const group=groups.find(item=>item.id===input.dataset.group);
+    const keys=group.pages.flatMap(pageKeys);
+    const enabled=keys.filter(key=>draft.has(key)).length;
+    input.checked=enabled===keys.length;
+    input.indeterminate=enabled>0&&!input.checked;
+    input.disabled=pending;
+    document.querySelector('[data-summary="'+group.id+'"]').textContent=enabled+' / '+keys.length+' 项';
+  });
+  $('drawer').querySelectorAll('[data-close="drawer"]').forEach(button=>button.disabled=pending);
+  $('save-permissions').disabled=pending||!permissionChanged();
+  $('save-permissions').textContent=pending?'保存中…':'保存权限';
+  const menus=[...draft].filter(key=>!key.includes('.')).length;
+  $('delta').textContent='已选 '+menus+' 个菜单、'+(draft.size-menus)+' 项操作';
+}
+function changePermission(input){
+  if(!edit||edit.type!=='permissions'||pending) return;
+  const {draft}=edit;
+  if(input.dataset.group){
+    const group=groups.find(item=>item.id===input.dataset.group);
+    group.pages.flatMap(pageKeys).forEach(key=>input.checked?draft.add(key):draft.delete(key));
+  }
+  if(input.dataset.menu){
+    const menu=modules.find(item=>item.id===input.dataset.menu);
+    if(input.checked) draft.add(menu.id);
+    else pageKeys(menu).forEach(key=>draft.delete(key));
+  }
+  if(input.dataset.permission){
+    if(input.checked) draft.add(input.dataset.permission);
+    else draft.delete(input.dataset.permission);
+  }
+  $('drawer-error').hidden=true;
+  syncDraft();
+}
+async function savePermissions(){
+  if(pending||!permissionChanged()||account!=='admin') return;
+  pending=true;
+  $('drawer-error').hidden=true;
+  syncDraft();
+  await new Promise(resolve=>setTimeout(resolve,220));
+  pending=false;
+  if(failNextSave||account!=='admin'){
+    failNextSave=false;
+    $('drawer-error').textContent='权限保存失败。修改已保留，请重试。';
+    $('drawer-error').hidden=false;
+    syncDraft();
+    return;
+  }
+  edit.role.permissions=[...edit.draft];
+  edit.role.date=dateNow();
+  persist();
+  closeDrawer();
+  notify('权限已保存');
+}
+function finishDrawer(){
+  $('drawer').close();
+  edit=null;
+  focusBefore?.();
+}
+function closeDrawer(){
+  $('drawer').close();
+  edit=null;
+  render();
+  focusBefore?.();
+}
+function requestClose(isDirty,close){
+  if(pending||$('discard').open) return;
+  if(!isDirty){close();return;}
+  discardAction=close;
+  $('discard').showModal();
+  $('keep-editing').focus();
+}
+function requestDrawerClose(){
+  requestClose(edit?.type==='permissions'&&permissionChanged(),finishDrawer);
+}
+function modal(title,content,confirmLabel,onConfirm){
+  if(!$('modal').open) markFocus();
+  $('modal-title').textContent=title;
+  $('modal-content').innerHTML=content+'<div class="error-box" id="modal-error" role="alert" hidden></div>';
+  $('modal-content').scrollTop=0;
+  $('modal-foot').innerHTML='<button class="btn" type="button" data-close="modal">取消</button><button class="btn primary" type="button" id="modal-confirm">'+confirmLabel+'</button>';
+  confirmation=onConfirm;
+  modalDraft=null;
+  if(!$('modal').open) $('modal').showModal();
+  ($('modal-content').querySelector('input:not([readonly]), select')??$('modal-confirm')).focus();
+}
+function closeModal(){
+  $('modal').close();
+  confirmation=null;
+  modalDraft=null;
+  focusBefore?.();
+}
+function watchModal(current,disableUnchanged=false){
+  modalDraft={current,initial:JSON.stringify(current()),disableUnchanged};
+  if(disableUnchanged) $('modal-confirm').disabled=true;
+}
+function modalChanged(){
+  return modalDraft!==null&&modalDraft.initial!==JSON.stringify(modalDraft.current());
+}
+function requestModalClose(){
+  requestClose(modalChanged(),closeModal);
+}
+function confirmModal(){
+  if(!pending&&!$('modal-confirm').disabled) confirmation?.();
+}
+async function commitModal(apply,refresh,message){
+  if(pending||account!=='admin') return;
+  const dialog=$('modal');
+  const button=$('modal-confirm');
+  const label=button.textContent;
+  const controls=[...dialog.querySelectorAll('button:enabled,input:enabled,select:enabled,textarea:enabled')];
+  pending=true;
+  $('modal-error').hidden=true;
+  controls.forEach(control=>control.disabled=true);
+  button.textContent='提交中…';
+  await new Promise(resolve=>setTimeout(resolve,220));
+  pending=false;
+  controls.forEach(control=>control.disabled=false);
+  button.textContent=label;
+  if(failNextSave||account!=='admin'){
+    failNextSave=false;
+    $('modal-error').textContent='提交失败。修改已保留，请重试。';
+    $('modal-error').hidden=false;
+    button.focus();
+    return;
+  }
+  apply();
+  persist();
+  refresh();
+  closeModal();
+  notify(message);
+}
+function roleForm(role=null){
+  modal(role?'编辑角色':'新建角色',
+    '<form id="role-form" class="form-grid"><label class="form-label"><span class="field-title">角色名称 <b class="required">*</b></span><input class="control" name="name" required maxlength="28" value="'+esc(role?.name??'')+'" placeholder="请输入角色名称"></label>'+
+    '<label class="form-label"><span class="field-title">角色编码 <b class="required">*</b></span><input class="control" name="code" required pattern="[a-z][a-z0-9_]*" maxlength="34" value="'+esc(role?.code??'')+'"'+(role?' readonly':'')+' placeholder="例如 putaway_operator"><small>以小写字母开头，可包含数字和下划线。</small></label>'+
+    '<label class="form-label"><span class="field-title">角色说明</span><textarea class="control" name="description" maxlength="140" placeholder="请输入角色用途">'+esc(role?.description??'')+'</textarea></label></form>'+
+    '<div class="error-box" id="form-error" role="alert" hidden></div>',role?'保存':'创建',()=>{
+      const form=$('role-form');
+      if(!form.reportValidity()) return;
+      const values=new FormData(form);
+      const name=values.get('name').trim();
+      const code=values.get('code').trim();
+      if(!name||data.roles.some(existing=>existing!==role&&(existing.name===name||existing.code===code))){
+        $('form-error').textContent=name?'角色名称或编码已存在。':'请输入角色名称。';
+        $('form-error').hidden=false;
+        return;
+      }
+      const description=values.get('description').trim();
+      void commitModal(()=>{
+        if(role) Object.assign(role,{name,description,date:dateNow()});
+        else {
+          data.roles.unshift({name,code,description,date:dateNow(),status:'启用',permissions:[]});
+          listMode='normal';filter={name:'',code:'',status:''};page=1;selected.clear();
+        }
+      },renderRoles,role?'角色已保存':'已新建角色，可继续配置权限');
+    });
+  watchModal(()=>[...new FormData($('role-form')).values()],Boolean(role));
+}
+function roleState(codes){
+  const roles=data.roles.filter(role=>codes.includes(role.code)&&role.code!=='system_admin');
+  if(!roles.length) return;
+  const newStatus=roles.every(role=>role.status==='启用')?'停用':'启用';
+  modal(roles.length===1?'变更角色状态':'批量变更状态',
+    '<p>将变更 '+roles.length+' 个角色：'+esc(roles.map(role=>role.name).join('、'))+'。</p>'+
+    '<label class="form-label"><span class="field-title">目标状态</span><select class="control" id="target-status"><option'+(newStatus==='启用'?' selected':'')+'>启用</option><option'+(newStatus==='停用'?' selected':'')+'>停用</option></select></label>',
+    '确认变更',()=>{
+      const status=$('target-status').value;
+      const changed=roles.filter(role=>role.status!==status);
+      if(!changed.length){
+        $('modal-error').textContent='所选角色已是目标状态，请选择另一状态。';
+        $('modal-error').hidden=false;
+        return;
+      }
+      void commitModal(()=>{
+        changed.forEach(role=>Object.assign(role,{status,date:dateNow()}));
+        selected.clear();
+      },renderRoles,'已更新 '+changed.length+' 个角色的状态');
+    });
+}
+function showRowMenu(trigger){
+  if(rowMenuTrigger===trigger){hideRowMenu(true);return;}
+  hideRowMenu();
+  const menu=$('row-menu');
+  const box=trigger.getBoundingClientRect();
+  rowMenuTrigger=trigger;
+  trigger.setAttribute('aria-expanded','true');
+  menu.hidden=false;
+  menu.style.left=Math.max(8,Math.min(box.right-menu.offsetWidth,innerWidth-menu.offsetWidth-8))+'px';
+  menu.style.top=(box.bottom+5+menu.offsetHeight>innerHeight?box.top-menu.offsetHeight-5:box.bottom+5)+'px';
+  menu.querySelector('button').focus({preventScroll:true});
+}
+function hideRowMenu(restoreFocus=false){
+  if(!rowMenuTrigger) return;
+  const trigger=rowMenuTrigger;
+  rowMenuTrigger=null;
+  $('row-menu').hidden=true;
+  trigger.setAttribute('aria-expanded','false');
+  if(restoreFocus) trigger.focus({preventScroll:true});
+}
+function assign(user){
+  const roles=data.roles.filter(role=>role.code!=='system_admin');
+  modal('分配角色',
+    '<p>'+esc(user.name)+' · '+esc(user.code)+'</p><div class="form-grid">'+roles.map(role=>
+      checkbox('data-assignment',role.code,role.name+(role.status==='停用'?'（停用）':''),user.roles.includes(role.code)?' checked':'')).join('')+'</div>',
+    '保存角色',()=>{
+      const updated=assignedRoles();
+      void commitModal(()=>user.roles=updated,renderUsers,'用户角色已保存');
+    });
+  watchModal(assignedRoles,true);
+}
+function assignedRoles(){
+  return [...document.querySelectorAll('[data-assignment]:checked')].map(input=>input.dataset.assignment);
+}
+function changeAccount(id){
+  if(id===account) return;
+  account=id;
+  selected.clear();
+  view='roles';
+  render();
+  $('main').focus({preventScroll:true});
+}
+const actions = {
+  authorize:(_button,role)=>authorize(role),detail:(_button,role)=>details(role),
+  more:button=>showRowMenu(button),create:()=>roleForm(),
+  bulk:()=>roleState([...selected]),assign:button=>assign(data.users.find(user=>user.code===button.dataset.user)),
+  reset:()=>loadRoles({name:'',code:'',status:''}),reload:()=>loadRoles(), 'show-mine':()=>changeView('mine')
+};
+$('shell').addEventListener('click',event=>{
+  const button=event.target.closest('button');
+  if(!button) return;
+  const {view:next,closeTab,action,role,demo,account:id,page:target}=button.dataset;
+  if(button.id==='sidebar-toggle'){
+    const collapsed=$('shell').classList.toggle('collapsed');
+    button.setAttribute('aria-expanded',String(!collapsed));
+    button.setAttribute('aria-label',collapsed?'展开侧栏':'收起侧栏');
+  }
+  if(button.id==='nav-group'){
+    if($('shell').classList.contains('collapsed')) $('sidebar-toggle').click();
+    else {
+      $('nav-items').hidden=!$('nav-items').hidden;
+      button.setAttribute('aria-expanded',String(!$('nav-items').hidden));
+    }
+  }
+  if(next) changeView(next);
+  if(closeTab){
+    const index=tabs.indexOf(closeTab);
+    tabs=tabs.filter(tab=>tab!==closeTab);
+    if(view===closeTab) changeView(tabs[Math.min(index,tabs.length-1)]);
+    else renderShell();
+  }
+  if(id) { $('account-menu').open=false; changeAccount(id); }
+  if(demo){
+    $('demo-menu').open=false;
+    if(demo==='failSave'){
+      failNextSave=true;
+      notify('下一次保存将模拟失败');
+    } else {
+      listMode=demo;selected.clear();
+      if(account==='admin'&&view!=='roles') changeView('roles');
+      else render();
+    }
+  }
+  if(account==='admin'&&target){
+    page=Number(target);selected.clear();renderRoles();
+    $('main').querySelector('[aria-current="page"]')?.focus({preventScroll:true});
+  }
+  if(action&&(account==='admin'||action==='show-mine')) actions[action](button,data.roles.find(item=>item.code===role));
+});
+document.addEventListener('click',event=>{
+  for(const menu of [$('demo-menu'),$('account-menu')]){
+    if(!menu.contains(event.target)) menu.open=false;
+  }
+  const button=event.target.closest('button');
+  if(!button) return;
+  if(button.dataset.rowCommand&&rowMenuTrigger){
+    const role=data.roles.find(item=>item.code===rowMenuTrigger.dataset.role);
+    hideRowMenu(true);
+    if(button.dataset.rowCommand==='edit') roleForm(role);
+    else roleState([role.code]);
+  } else if(rowMenuTrigger&&button!==rowMenuTrigger&&!$('row-menu').contains(button)) hideRowMenu();
+  if(button.dataset.close==='detail') closeDetail();
+  if(button.dataset.close==='drawer') requestDrawerClose();
+  if(button.dataset.close==='modal') requestModalClose();
+  if(button.id==='save-permissions') void savePermissions();
+  if(button.id==='modal-confirm') confirmModal();
+  if(button.id==='keep-editing') $('discard').close();
+  if(button.id==='discard-editing'){
+    $('discard').close();
+    discardAction?.();
+    discardAction=null;
+  }
+});
+document.addEventListener('pointerdown',event=>{
+  if(rowMenuTrigger&&!rowMenuTrigger.contains(event.target)&&!$('row-menu').contains(event.target)) hideRowMenu();
+});
+document.addEventListener('focusin',event=>{
+  if(rowMenuTrigger&&!rowMenuTrigger.contains(event.target)&&!$('row-menu').contains(event.target)) hideRowMenu();
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&rowMenuTrigger){event.preventDefault();hideRowMenu(true);}
+});
+function updateModalInputs(event){
+  if(pending||!$('modal-content').contains(event.target)) return;
+  $('modal-error').hidden=true;
+  if(modalDraft?.disableUnchanged) $('modal-confirm').disabled=!modalChanged();
+}
+$('modal').addEventListener('input',updateModalInputs);
+$('modal').addEventListener('change',updateModalInputs);
+window.addEventListener('resize',()=>hideRowMenu());
+$('main').addEventListener('scroll',()=>hideRowMenu(),true);
+document.addEventListener('change',event=>{
+  const field=event.target;
+  if(field.id==='page-size'){
+    pageSize=Number(field.value);page=1;selected.clear();renderRoles();$('page-size').focus();
+  }
+  if(field.id==='select-page'){
+    visibleRoles.forEach(role=>field.checked?selected.add(role.code):selected.delete(role.code));syncSelection();
+  }
+  if(field.dataset.selectRole){
+    if(field.checked) selected.add(field.dataset.selectRole);
+    else selected.delete(field.dataset.selectRole);
+    syncSelection();
+  }
+  changePermission(field);
+});
+document.addEventListener('submit',event=>{
+  event.preventDefault();
+  const form=event.target;
+  if(form.id==='query-form'){
+    const values=new FormData(form);
+    loadRoles({name:values.get('name').trim(),code:values.get('code').trim(),status:values.get('status')});
+  }
+  if(form.id==='jump-form'){
+    page=Number($('jump-page').value);selected.clear();renderRoles();$('jump-page').focus();
+  }
+  if(form.id==='role-form') confirmModal();
+});
+$('drawer').addEventListener('cancel',event=>{event.preventDefault();requestDrawerClose();});
+$('modal').addEventListener('cancel',event=>{event.preventDefault();requestModalClose();});
+$('detail').addEventListener('cancel',event=>{event.preventDefault();closeDetail();});
+render();

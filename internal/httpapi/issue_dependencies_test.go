@@ -33,7 +33,7 @@ func TestRequirementBreakdownBlocksAndStartsDependents(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "breakdown-flow", Name: "Breakdown", Version: 1, SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "breakdown-flow", Name: "Breakdown", ProjectID: "breakdown", Status: "published", Version: 1, SandboxProfileID: privateHTTPNativeSandbox(t, st, "breakdown"), Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutProject(domain.Project{ID: "breakdown", Name: "Breakdown", OwnerID: 1, WorkflowID: "breakdown-flow"}); err != nil {

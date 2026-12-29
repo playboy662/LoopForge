@@ -17,94 +17,27 @@ import (
 )
 
 func TestRunEvalCloneAndApplyBranches(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
-	h := &runsHandlers{deps: &deps{repo: f.s}, evalJobs: newRunEvalHub()}
-	if err := f.s.PutProject(domain.Project{ID: "cvb-eval-p", Key: "EVP", Name: "Eval", OwnerID: f.user.ID}); err != nil {
-		t.Fatal(err)
-	}
-	run := domain.Run{
-		ID: "cvb-eval-run", WorkflowID: "cvb-eval-wf", Status: "succeeded",
-		ExecutionContext: domain.TelemetryContext{ProjectID: "cvb-eval-p"},
-		WorkflowSnapshot: domain.WorkflowDefinition{ID: "cvb-eval-wf", Name: "Snapshot", Nodes: []domain.WorkflowNode{{ID: "n", AgentID: "cvb-eval-agent"}}},
-		Nodes:            map[string]*domain.NodeRun{"n": {Status: "succeeded"}},
-	}
-	if _, err := h.ensureProjectWorkflow(run, "cvb-eval-p", "missing"); err != nil {
-		t.Fatalf("snapshot fallback: %v", err)
-	}
-	if _, err := h.ensureProjectWorkflow(domain.Run{}, "cvb-eval-p", "missing"); err == nil {
-		t.Fatal("missing workflow accepted")
-	}
-	if _, err := h.ensureProjectAgent(run, "cvb-eval-p", "missing"); err == nil {
-		t.Fatal("missing agent accepted")
-	}
-	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "cvb-shared-wf", Name: "Shared", Version: 4, Status: "published", ProjectID: "elsewhere", Shared: true, SandboxProfileID: "test-native", Nodes: run.WorkflowSnapshot.Nodes}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.PutAgent(domain.AgentDefinition{ID: "cvb-eval-agent", Name: "Shared agent", ProjectID: "elsewhere", Shared: true, Version: 2}); err != nil {
-		t.Fatal(err)
-	}
-	run.WorkflowID = "cvb-shared-wf"
-	run.WorkflowSnapshot.ID = "cvb-shared-wf"
-	wf, err := h.ensureProjectWorkflow(run, "cvb-eval-p", run.WorkflowID)
-	if err != nil || wf.ProjectID != "cvb-eval-p" || wf.Status != "draft" || wf.Version != 1 || wf.PublishedRevision != 0 {
-		t.Fatalf("workflow clone: %+v %v", wf, err)
-	}
-	agent, err := h.ensureProjectAgent(run, "cvb-eval-p", "cvb-eval-agent")
-	if err != nil || agent.ProjectID != "cvb-eval-p" || agent.Shared {
-		t.Fatalf("agent clone: %+v %v", agent, err)
-	}
-	if again, err := h.ensureProjectAgent(run, "cvb-eval-p", "cvb-eval-agent"); err != nil || again.ID != agent.ID {
-		t.Fatalf("agent clone reuse: %+v %v", again, err)
-	}
-	// A platform role serves every project: a project's evaluation edits a copy.
-	if err := f.s.PutAgent(domain.AgentDefinition{ID: "cvb-eval-platform", Name: "Platform agent", ExecutorID: "codebuddy", Prompt: "platform"}); err != nil {
-		t.Fatal(err)
-	}
-	platformCopy, err := h.ensureProjectAgent(run, "cvb-eval-p", "cvb-eval-platform")
-	if err != nil || platformCopy.ID == "cvb-eval-platform" || platformCopy.ProjectID != "cvb-eval-p" {
-		t.Fatalf("platform agent must be copied into the project: %+v %v", platformCopy, err)
-	}
-	if original, _ := f.s.Agent("cvb-eval-platform"); original.ProjectID != "" || original.Prompt != "platform" {
-		t.Fatalf("platform agent changed: %+v", original)
-	}
-	// Without a project there is no copy to make; the role is used as is.
-	if same, err := h.ensureProjectAgent(run, "", "cvb-eval-platform"); err != nil || same.ID != "cvb-eval-platform" {
-		t.Fatalf("project-less run: %+v %v", same, err)
-	}
-	for _, rec := range []domain.RunEvalRecommendation{
-		{Target: "workflow", Action: "update_node", NodeID: "n", Set: map[string]any{"maxAttempts": 3}},
-		{Target: "agent", Action: "append_instructions", TargetID: "cvb-eval-agent", Text: "be careful"},
-		{Target: "unknown", Action: "unknown"},
-	} {
-		_, _ = h.applyOneRecommendation(run, "cvb-eval-p", rec)
-	}
-	// Editing a role through a recommendation is a new version, like a save from
-	// the role editor; otherwise two revisions share one version number.
-	if updated, ok := f.s.Agent(agent.ID); !ok || updated.Version != agent.Version+1 {
-		t.Fatalf("role recommendation did not bump the version: %+v", updated)
-	}
-
-	legacy, _ := f.s.Workflow(wf.ID)
-	legacy.Version = 4 // Evaluation copies used to retain the source version.
-	if err := f.s.PutWorkflow(legacy); err != nil {
-		t.Fatal(err)
-	}
-	published := requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, http.MethodPost, "/api/workflows/"+wf.ID+"/publish", nil, http.StatusOK)
-	if published.Version != 1 || published.Status != "published" || published.PublishedRevision != published.Revision {
-		t.Fatalf("first publication of legacy evaluation copy: %+v", published)
-	}
-
-	failure := domain.RunEvalRecord{ID: "cvb-fail-eval", RunID: run.ID, Status: domain.RunEvalRunning}
+	f := cvBNewPrivateHTTPFixture(t)
+	h := &runsHandlers{deps: &deps{repo: f.s}}
+	run := domain.Run{ID: "eval-clone-run", WorkflowID: "missing-source", Status: "succeeded", ExecutionContext: domain.TelemetryContext{ProjectID: "platform"}, WorkflowSnapshot: domain.WorkflowDefinition{ID: "missing-source", Name: "Historical"}}
 	if err := f.s.PutRun(run); err != nil {
 		t.Fatal(err)
 	}
+	rec := domain.RunEvalRecord{ID: "eval-clone-result", RunID: run.ID, Status: domain.RunEvalSucceeded, Result: domain.RunEvalResult{Recommendations: []domain.RunEvalRecommendation{{ID: "missing", Target: "workflow", TargetID: "missing-source", NodeID: "work", Action: "update_node", Set: map[string]any{"maxAttempts": 3}}}}}
+	if err := f.s.PutRunEval(rec); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.s.ApplyRunEvalRecommendations(run.ID, rec.ID, map[string]bool{"missing": true}, func(string, bool) bool { return true })
+	if err != nil || result.Result.Recommendations[0].ApplyError == "" {
+		t.Fatalf("unreadable historical source copied: %+v %v", result, err)
+	}
+	failure := domain.RunEvalRecord{ID: "failure", RunID: run.ID, Status: domain.RunEvalRunning}
 	if err := f.s.PutRunEval(failure); err != nil {
 		t.Fatal(err)
 	}
 	h.failRunEval(failure, "boom")
-	stored, _ := f.s.RunEval(failure.ID)
-	if stored.Status != domain.RunEvalFailed {
-		t.Fatalf("failed eval = %+v", stored)
+	if stored, _ := f.s.RunEval(failure.ID); stored.Status != domain.RunEvalFailed {
+		t.Fatal("failed evaluation not saved")
 	}
 }
 
@@ -274,28 +207,26 @@ func TestRunEvalHTTPValidationAndApplyBranches(t *testing.T) {
 }
 
 func TestRunEvalLocalEntityReuseBranches(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
-	h := &runsHandlers{deps: &deps{repo: f.s}}
-	const projectID = "cvb-eval-local-p"
-	if err := f.s.PutProject(domain.Project{ID: projectID, Key: "EVL", Name: "Eval local", OwnerID: f.user.ID}); err != nil {
-		t.Fatal(err)
-	}
-	wf := domain.WorkflowDefinition{ID: "cvb-eval-local-wf", Name: "Local workflow", ProjectID: projectID, SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "n", AgentID: "cvb-eval-local-agent"}}}
-	agent := domain.AgentDefinition{ID: "cvb-eval-local-agent", Name: "Local", ProjectID: projectID}
-	if err := f.s.PutWorkflow(wf); err != nil {
-		t.Fatal(err)
-	}
+	f := cvBNewPrivateHTTPFixture(t)
+	agent := domain.AgentDefinition{ID: "eval-local-agent", Name: "Local", ProjectID: "platform"}
 	if err := f.s.PutAgent(agent); err != nil {
 		t.Fatal(err)
 	}
-	run := domain.Run{WorkflowID: wf.ID, WorkflowSnapshot: wf}
-	gotWF, err := h.ensureProjectWorkflow(run, projectID, wf.ID)
-	if err != nil || gotWF.ID != wf.ID || gotWF.Name == "" {
-		t.Fatalf("local workflow: %+v %v", gotWF, err)
+	wf := domain.WorkflowDefinition{ID: "eval-local-flow", Name: "Local", ProjectID: "platform", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "platform"), Nodes: []domain.WorkflowNode{{ID: "work", Type: "agent", AgentID: agent.ID}}}
+	if err := f.s.PutWorkflow(wf); err != nil {
+		t.Fatal(err)
 	}
-	gotAgent, err := h.ensureProjectAgent(run, projectID, agent.ID)
-	if err != nil || gotAgent.ID != agent.ID {
-		t.Fatalf("local agent: %+v %v", gotAgent, err)
+	run := domain.Run{ID: "eval-local-run", WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: "succeeded", ExecutionContext: domain.TelemetryContext{ProjectID: "platform"}}
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	rec := domain.RunEvalRecord{ID: "eval-local-result", RunID: run.ID, Status: domain.RunEvalSucceeded, Result: domain.RunEvalResult{Recommendations: []domain.RunEvalRecommendation{{ID: "workflow", Target: "workflow", TargetID: wf.ID, NodeID: "work", Action: "update_node", Set: map[string]any{"maxAttempts": 3}}, {ID: "agent", Target: "agent", TargetID: agent.ID, Action: "append_task_prompt", Text: "tested"}}}}
+	if err := f.s.PutRunEval(rec); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.s.ApplyRunEvalRecommendations(run.ID, rec.ID, map[string]bool{"workflow": true, "agent": true}, func(string, bool) bool { return true })
+	if err != nil || result.Result.Recommendations[0].AppliedTargetID != wf.ID || result.Result.Recommendations[1].AppliedTargetID != agent.ID {
+		t.Fatalf("local targets: %+v %v", result, err)
 	}
 }
 
@@ -542,43 +473,36 @@ func TestRunEvalRecoveryAndApplyConflicts(t *testing.T) {
 }
 
 func TestRunEvalApplyFallsBackWhenModelTargetIDIsUnknown(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
-	h := &runsHandlers{deps: &deps{repo: f.s}, evalJobs: newRunEvalHub()}
-	nodes := []domain.WorkflowNode{{ID: "dev", Name: "开发", AgentID: "cvb-target-agent"}}
-	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "cvb-target-wf", Name: "Live", SandboxProfileID: "test-native", Nodes: nodes}); err != nil {
+	f := cvBNewPrivateHTTPFixture(t)
+	agent := domain.AgentDefinition{ID: "target-agent", Name: "Dev", ProjectID: "platform", Version: 1}
+	if err := f.s.PutAgent(agent); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, _ := f.s.Workflow("cvb-target-wf")
-	live := snapshot
-	live.Description = "edited after the run"
-	if err := f.s.PutWorkflow(live); err != nil {
+	wf := domain.WorkflowDefinition{ID: "target-flow", Name: "Live", ProjectID: "platform", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "platform"), Nodes: []domain.WorkflowNode{{ID: "dev", Type: "agent", AgentID: agent.ID}}}
+	if err := f.s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.PutAgent(domain.AgentDefinition{ID: "cvb-target-agent", Name: "Dev", Version: 1}); err != nil {
+	snapshot, _ := f.s.Workflow(wf.ID)
+	wf = snapshot
+	wf.Description = "edited after run"
+	if err := f.s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}
-	run := domain.Run{ID: "cvb-target-run", WorkflowID: "cvb-target-wf", Status: "succeeded", WorkflowSnapshot: snapshot}
-
-	// Models sometimes put the node ID into targetId.
-	got, err := h.applyOneRecommendation(run, "", domain.RunEvalRecommendation{
-		Target: "workflow", Action: "update_node", NodeID: "dev", TargetID: "dev", Set: map[string]any{"maxAttempts": 3},
-	})
-	if err != nil || got.AppliedTargetID != "cvb-target-wf" {
-		t.Fatalf("workflow apply = %+v, %v", got, err)
+	run := domain.Run{ID: "target-run", WorkflowID: wf.ID, WorkflowSnapshot: snapshot, Status: "succeeded", ExecutionContext: domain.TelemetryContext{ProjectID: "platform"}}
+	if err := f.s.PutRun(run); err != nil {
+		t.Fatal(err)
 	}
-	if wf, _ := f.s.Workflow("cvb-target-wf"); wf.Nodes[0].MaxAttempts != 3 || wf.Description != live.Description {
-		t.Fatalf("live workflow was not updated: %+v", wf)
+	rec := domain.RunEvalRecord{ID: "target-result", RunID: run.ID, Status: domain.RunEvalSucceeded, Result: domain.RunEvalResult{Recommendations: []domain.RunEvalRecommendation{{ID: "flow", Target: "workflow", TargetID: "dev", NodeID: "dev", Action: "update_node", Set: map[string]any{"maxAttempts": 3}}, {ID: "agent", Target: "agent", TargetID: "dev", NodeID: "dev", Action: "append_task_prompt", Text: "tested"}, {ID: "missing", Target: "agent", TargetID: "missing-agent", Action: "append_task_prompt", Text: "x"}}}}
+	if err := f.s.PutRunEval(rec); err != nil {
+		t.Fatal(err)
 	}
-	got, err = h.applyOneRecommendation(run, "", domain.RunEvalRecommendation{
-		Target: "agent", Action: "append_task_prompt", NodeID: "dev", TargetID: "dev", Text: "attach test evidence",
-	})
-	if err != nil || got.AppliedTargetID != "cvb-target-agent" {
-		t.Fatalf("agent apply = %+v, %v", got, err)
+	got, err := f.s.ApplyRunEvalRecommendations(run.ID, rec.ID, map[string]bool{"flow": true, "agent": true, "missing": true}, func(string, bool) bool { return true })
+	if err != nil || got.Result.Recommendations[0].AppliedTargetID != wf.ID || got.Result.Recommendations[1].AppliedTargetID != agent.ID || !strings.Contains(got.Result.Recommendations[2].ApplyError, "missing-agent") {
+		t.Fatalf("fallback: %+v %v", got, err)
 	}
-	if _, err := h.applyOneRecommendation(run, "", domain.RunEvalRecommendation{
-		Target: "agent", Action: "append_task_prompt", TargetID: "missing-agent", Text: "x",
-	}); err == nil || !strings.Contains(err.Error(), "missing-agent") {
-		t.Fatalf("unknown agent without a node fallback: %v", err)
+	live, _ := f.s.Workflow(wf.ID)
+	if live.Description != wf.Description || live.Nodes[0].MaxAttempts != 3 {
+		t.Fatal("live workflow lost updates")
 	}
 }
 

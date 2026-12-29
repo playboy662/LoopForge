@@ -7,18 +7,18 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
 
 func TestRequirementWithoutSOP(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "sop-mode-flow", Name: "LOOP mode", Version: 1, SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
+	privateHTTPNativeSandbox(t, st, "sop-mode")
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ProjectID: "sop-mode", ID: "sop-mode-flow", Name: "LOOP mode", Status: "published", Version: 1, AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutProject(domain.Project{ID: "sop-mode", Name: "LOOP mode", OwnerID: 1, WorkflowID: "sop-mode-flow"}); err != nil {
@@ -84,12 +84,13 @@ func TestRequirementWithoutSOP(t *testing.T) {
 // scheduled LOOPs may claim it again, as when a LOOP is bound or run from the
 // page. A requirement that was ignored on its own keeps that choice.
 func TestRequirementBackToSOPRejoinsScheduledClaims(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "sop-back-flow", Name: "LOOP back", Version: 1, SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
+	privateHTTPNativeSandbox(t, st, "sop-back")
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ProjectID: "sop-back", ID: "sop-back-flow", Name: "LOOP back", Status: "published", Version: 1, AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutProject(domain.Project{ID: "sop-back", Name: "LOOP back", OwnerID: 1, WorkflowID: "sop-back-flow"}); err != nil {

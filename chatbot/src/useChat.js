@@ -145,6 +145,7 @@ export function useChat() {
     [activeId, setActiveId] = useState(
       new URLSearchParams(location.search).get("session") || null,
     ),
+    [openRevision, setOpenRevision] = useState(0),
     // The last conversation reached by opening it rather than by creating it;
     // the header reveals that conversation's title once it has loaded.
     [revealId, setRevealId] = useState(activeId),
@@ -315,8 +316,8 @@ export function useChat() {
   }, []);
   const open = useCallback(
     (id) => {
-      if (id === currentId.current && sessionRef.current?.id === id) return;
       setError("");
+      setOpenRevision((revision) => revision + 1);
       generationRevision.current++;
       setGeneration(null);
       setGenerationKnown(null);
@@ -513,7 +514,7 @@ export function useChat() {
       current = false;
       clearTimeout(timer);
     };
-  }, [activeId, identityKnown, readSession, syncProject]);
+  }, [activeId, openRevision, identityKnown, readSession, syncProject]);
   useEffect(() => {
     if (!ready || authPaused) return;
     const refresh = () => {
@@ -841,9 +842,7 @@ export function useChat() {
         if (!sid) return;
         const pid = typeof e.data.projectId === "string" ? e.data.projectId.trim() : "";
         if (pid) globalProject.current = pid;
-        setRevealId(sid);
-        setActiveId(sid);
-        setError("");
+        open(sid);
         void api("/api/assistant/sessions")
           .then((rows) => {
             if (Array.isArray(rows)) setSessions(rows);
@@ -867,7 +866,7 @@ export function useChat() {
           location.origin,
         );
     return () => window.removeEventListener("message", listener);
-  }, [ready]);
+  }, [ready, open]);
   // The composer can restore this user's draft once their identity is known.
   // The chat already renders its own loading state for a pending transcript.
   useEffect(() => {
@@ -1627,6 +1626,8 @@ export function useChat() {
       let reply = JSON.parse(stored.messages[messageIndex].content);
       let draft = reply.drafts[draftIndex];
       if (draft.saved || draft.inherited || draft.decision === "rejected") return null;
+	  if (draft.tool === "issues_dispatch" && draft.saveError)
+	    throw Error(draft.saveError + " 请到需求页核对原失败任务后明确重试。");
       if (generation?.status === "running")
         throw Error("请等待回复结束后再确认操作。");
       // A pending card already accepted on another device belongs to that
@@ -1961,6 +1962,7 @@ export function useChat() {
     sessions,
     session,
     activeId,
+    openRevision,
     revealId,
     projectId,
     model: activeModel,

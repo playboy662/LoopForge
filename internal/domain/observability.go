@@ -25,6 +25,14 @@ type TelemetrySource struct {
 
 // TelemetryContext correlates all three platform layers plus product context.
 type TelemetryContext struct {
+	TechnicalRunID         string `json:"technicalRunId,omitempty"`
+	TechnicalReviewDigest  string `json:"technicalReviewDigest,omitempty"`
+	CasesRunID             string `json:"casesRunId,omitempty"`
+	CasesReviewDigest      string `json:"casesReviewDigest,omitempty"`
+	DevelopmentRunID       string `json:"developmentRunId,omitempty"`
+	TestPackagesArtifactID string `json:"testPackagesArtifactId,omitempty"`
+	ProductRunID           string `json:"productRunId,omitempty"`
+	ProductReviewDigest    string `json:"productReviewDigest,omitempty"`
 	// Passed only between issue dispatch and admission. The accepted text
 	// is frozen in run input and handoff files, never in telemetry.
 	ConfirmedRequirement string          `json:"-"`

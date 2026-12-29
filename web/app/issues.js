@@ -1330,7 +1330,7 @@ async function dispatchIssue(){
   }
 }
 const issueDispatchInFlight=new Set();
-async function dispatchIssueById(issueId,rerun=false,workflowId='',{failedBefore=issueAttachmentUploadFailures(issueId),onWait}={}){
+async function dispatchIssueById(issueId,rerun=false,workflowId='',{failedBefore=issueAttachmentUploadFailures(issueId),onWait,retryTaskId=''}={}){
   if(issueDispatchInFlight.has(issueId))return null;
   const issue=(state.data.issues||[]).find(i=>i.id===issueId);
   const blocked=issueExecutionBlocked(issue);
@@ -1353,7 +1353,7 @@ async function dispatchIssueById(issueId,rerun=false,workflowId='',{failedBefore
   const sandboxStatus=sopSandboxPendingText(workflowId||issue?.workflowId||defaultSOPForIssue(issue));
   const dismiss=sandboxStatus?toast(sandboxStatus,'info',0):null;
   try{
-    const task=await api(`/api/issues/${encodeURIComponent(issueId)}/dispatch`,{method:'POST',body:JSON.stringify({rerun,workflowId})});
+    const task=await api(`/api/issues/${encodeURIComponent(issueId)}/dispatch`,{method:'POST',body:JSON.stringify({rerun,workflowId,...(retryTaskId?{retryTaskId}:{})})});
     if(issue){
       issue.latestTaskId=task.id;
       issue.status='in_progress';
@@ -1397,7 +1397,7 @@ function defaultSOPForIssue(issue){
   const projectId=issue?.projectId||state.projectFilter;
   const project=(state.data.projects||[]).find(p=>p.id===projectId);
   const projectSOP=(project?.workflowId||'').trim();
-  const runnable=runnableWorkflowOptions();
+  const runnable=runnableWorkflowOptions().filter(w=>(!w.status||w.status==='published')&&(w.generic||w.shared||!w.projectId||w.projectId===projectId));
   const inRunnable=id=>id&&runnable.some(w=>w.id===id);
   const allowConfiguredDisabled=Boolean(issue?.id);
   const knownSOP=id=>allowConfiguredDisabled&&id&&(state.data.workflows||[]).some(w=>w.id===id);
@@ -1409,6 +1409,8 @@ function defaultSOPForIssue(issue){
     if(projectFix&&published(projectFix))return projectFix;
     return published('issue-fix-production')?'issue-fix-production':'';
   }
+  const bound=issue?.workflowId||issue?.sopBindings?.[0]?.workflowId;
+  if(bound&&(inRunnable(bound)||knownSOP(bound)))return bound;
   if(retainedTemplate(projectSOP))return '';
   const playbook=projectPlaybook(project);
   if(playbook?.bindings?.[0]&&(inRunnable(playbook.bindings[0].workflowId)||knownSOP(playbook.bindings[0].workflowId)))return playbook.bindings[0].workflowId;
@@ -1416,7 +1418,7 @@ function defaultSOPForIssue(issue){
   if(projectSOP&&knownSOP(projectSOP))return projectSOP;
   if(inRunnable('requirement-development-production'))return 'requirement-development-production';
   if(inRunnable('generic-full-delivery'))return 'generic-full-delivery';
-  return runnable.find(w=>!w.generic||!requiresDeliveryIssue(w))?.id||'';
+  return '';
 }
 function bindIssueTriggers(root=document){root.querySelectorAll('[data-trigger-issue]').forEach(button=>{button.onclick=e=>{e.stopPropagation();e.preventDefault();triggerIssue(button.dataset.triggerIssue)}})}
 async function resumeRun(runId,fromEl){
@@ -1459,7 +1461,7 @@ async function triggerIssue(issueId,workflowId){
   }catch(err){toast(err.message)}
 }
 const issueDispatchPreflights=new Set();
-async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,message=''}){
+async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,message='',retryTaskId=''}){
   const missing=missingIssueWorkflows(issue);
   if(missing.length&&(!workflowId||missing.includes(workflowId))){
     if(!$('#issueModal').classList.contains('open'))openIssueDetail(issue.id,'sop');
@@ -1493,7 +1495,7 @@ async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,m
         showSteps:true,
         projectId:issue.projectId,
         loadCheck:async()=>{
-          const result=await api(`/api/issues/${encodeURIComponent(issue.id)}/dispatch-preflight`,{method:'POST',silent:true,body:JSON.stringify({workflowId,rerun,reopen})});
+          const result=await api(`/api/issues/${encodeURIComponent(issue.id)}/dispatch-preflight`,{method:'POST',silent:true,body:JSON.stringify({workflowId,rerun,reopen,...(retryTaskId?{retryTaskId}:{})})});
           if(requiresDeliveryIssue(workflow)&&result.workflowId!==workflowId&&!result.blocker)
             throw new Error(lfT('预检流程与所选流程不一致，请重新确认。','The checked workflow differs from the selection. Review it again.'));
           return {...result,issueDispatch:true};
@@ -1555,7 +1557,7 @@ async function setIssueSOPHandoff(issueId,workflowId,raw){
   const bindings=currentIssueSOPBindings(issueId).map(b=>b.workflowId===workflowId?{...b,handoff}:b);
   try{await saveIssueSOPS(issueId,bindings)}catch(err){toast(err.message)}
 }
-async function retriggerIssue(issueId,workflowId){
+async function retriggerIssue(issueId,workflowId,displayedTaskId=''){
   const issue=(state.data.issues||[]).find(i=>i.id===issueId)||state.issueDetailData?.issue;
   if(!issue)return toast('未找到工作项');
   if(issueTrackerClosed(issue))return toast('外部工作项已关闭，请先在外部系统重新打开');
@@ -1566,17 +1568,27 @@ async function retriggerIssue(issueId,workflowId){
   }
   const wf=String(workflowId||'').trim()||issue.workflowId||defaultSOPForIssue(issue);
   const ran=!!latestIssueTask(issue, wf);
+  const failedTask=latestIssueTask(issue,wf);
+  const recoverable=task=>task?.status==='failed'&&!task.runId&&task.startFailure?.retryable;
+  const staleFailure=()=>{refreshIssues().catch(()=>{});return toast('失败任务已变化，请刷新后核对本轮记录再操作')};
+  if(displayedTaskId&&(!recoverable(failedTask)||failedTask.id!==displayedTaskId))return staleFailure();
+  if(failedTask?.startFailure&&!failedTask.runId&&!recoverable(failedTask))return toast('该派发需核对原来源的专用恢复入口');
+  const retryTaskId=displayedTaskId||(recoverable(failedTask)?failedTask.id:'');
   const reopen=deliveryLocked(issue);
   const message=reopen?lfT('将重新打开需求，并从头启动一条新的 LOOP 运行。','Reopen the requirement and start a new LOOP run from the first step.'):
     lfT('已完成的步骤会重新执行，原运行记录会保留。','Completed steps run again. Existing run history is retained.');
   const failedBefore=issueAttachmentUploadFailures(issue.id);
-  if(!await confirmIssueDispatch(issue,{workflowId:wf,rerun:ran,reopen,message}))return;
+  if(!await confirmIssueDispatch(issue,{workflowId:wf,rerun:ran,reopen,message,retryTaskId}))return;
+  if(retryTaskId){
+    const latest=latestIssueTask(issue,wf);
+    if(!recoverable(latest)||latest.id!==retryTaskId)return staleFailure();
+  }
   try{
     let target=issue;
     if(reopen)target=await reopenDeliveredIssueSilent(target.id);
     if(!String(target.workflowId||'').trim())target=await persistIssue({...target,workflowId:wf});
-    await dispatchIssueById(target.id,ran,wf,{failedBefore});
-  }catch(err){toast(err.message)}
+    await dispatchIssueById(target.id,ran,wf,{failedBefore,retryTaskId});
+  }catch(err){if(retryTaskId)refreshIssues().catch(()=>{});toast(err.message)}
 }
 async function reopenDeliveredIssueSilent(issueId){
   const issue=await api(`/api/issues/${encodeURIComponent(issueId)}/reopen`,{method:'POST',body:'{}'});

@@ -366,6 +366,18 @@ func trackReplayedOutputs(outputs nodeOutputs, run domain.Run, node domain.Workf
 	}
 	// A cancelled execution can leave an output on disk without archiving it.
 	paths := artifactOutputFiles(run, node)
+	// For this gate the fixed HTML is the input to a fresh UI verification,
+	// not necessarily a newly edited file. Snapshot the actual current bytes.
+	// The UI evidence itself must still be fresh and match this exact SHA.
+	if originalProduct(run.WorkflowSnapshot) && node.ID == "ui" {
+		keep := paths[:0]
+		for _, p := range paths {
+			if p != productFiles[4].path {
+				keep = append(keep, p)
+			}
+		}
+		paths = keep
+	}
 	switch out := outputs.(type) {
 	case archivedWorkspaceOutputs:
 		baseline, err := runtime.SnapshotArtifactOutputs(string(out.workspaceOutputs), paths)

@@ -41,6 +41,12 @@ func TestAutomaticSOPSandboxRunsSelectedToolchain(t *testing.T) {
 
 func TestAutomaticSOPSandboxUsesCompatibleCloudRunner(t *testing.T) {
 	e, store := retryEngine(t)
+	nativeBox := privateNativeTestSandbox(t, store, "platform")
+	dockerBox := repo.GenericDockerSandbox()
+	dockerBox.ID, dockerBox.ProjectID, dockerBox.Shared = "platform-test-docker", "platform", false
+	if err := store.PutSandbox(dockerBox); err != nil {
+		t.Fatal(err)
+	}
 	const label = "pool=sop"
 	e.ConfigureCloudRunnerPool(CloudRunnerPool{Label: label, Projects: []string{"platform"}, Required: true})
 	docker := domain.Runner{ID: "docker", OS: "linux", Status: domain.RunnerStatusOnline, RunnerVersion: domain.RunnerVersionGitSSH, Labels: []string{label}}
@@ -66,10 +72,10 @@ func TestAutomaticSOPSandboxUsesCompatibleCloudRunner(t *testing.T) {
 		name, initialRunner, wantSandbox, wantRunner string
 		pinned, nativeGoesOffline                    bool
 	}{
-		{name: "unbound", wantSandbox: repo.TestNativeSandboxID, wantRunner: native.ID},
-		{name: "assigned docker runner", initialRunner: docker.ID, wantSandbox: repo.TestNativeSandboxID, wantRunner: native.ID},
-		{name: "pinned", initialRunner: docker.ID, pinned: true, wantSandbox: repo.DefaultSandboxProfileID, wantRunner: docker.ID},
-		{name: "native runner disappears during selection", initialRunner: docker.ID, nativeGoesOffline: true, wantSandbox: repo.DefaultSandboxProfileID, wantRunner: docker.ID},
+		{name: "unbound", wantSandbox: nativeBox, wantRunner: native.ID},
+		{name: "assigned docker runner", initialRunner: docker.ID, wantSandbox: nativeBox, wantRunner: native.ID},
+		{name: "pinned", initialRunner: docker.ID, pinned: true, wantSandbox: dockerBox.ID, wantRunner: docker.ID},
+		{name: "native runner disappears during selection", initialRunner: docker.ID, nativeGoesOffline: true, wantSandbox: dockerBox.ID, wantRunner: docker.ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ec := domain.TelemetryContext{ProjectID: "platform", ExecutionPool: domain.ExecutionModeCloud, ExecutionRunnerID: tc.initialRunner, ExecutionPinned: tc.pinned}
@@ -79,7 +85,7 @@ func TestAutomaticSOPSandboxUsesCompatibleCloudRunner(t *testing.T) {
 				if slices.ContainsFunc(selection.Candidates, func(c SOPSandboxCandidate) bool { return c.ID == privilegedID }) {
 					t.Fatalf("privileged sandbox offered for automatic selection: %+v", selection.Candidates)
 				}
-				offersNative := slices.ContainsFunc(selection.Candidates, func(c SOPSandboxCandidate) bool { return c.ID == repo.TestNativeSandboxID })
+				offersNative := slices.ContainsFunc(selection.Candidates, func(c SOPSandboxCandidate) bool { return c.ID == nativeBox })
 				if offersNative == tc.pinned {
 					t.Fatalf("unexpected candidates: %+v", selection.Candidates)
 				}
@@ -90,7 +96,7 @@ func TestAutomaticSOPSandboxUsesCompatibleCloudRunner(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				return repo.TestNativeSandboxID
+				return nativeBox
 			}
 			sandbox, _, err := e.selectSOPSandbox(context.Background(), wf, &ec, repositories, "", "", false)
 			if err != nil {
@@ -105,6 +111,11 @@ func TestAutomaticSOPSandboxUsesCompatibleCloudRunner(t *testing.T) {
 
 func TestAutomaticSOPSandboxFallbackAndFrozenRefresh(t *testing.T) {
 	e, store := retryEngine(t)
+	dockerBox := repo.GenericDockerSandbox()
+	dockerBox.ID, dockerBox.ProjectID, dockerBox.Shared = "platform-test-docker", "platform", false
+	if err := store.PutSandbox(dockerBox); err != nil {
+		t.Fatal(err)
+	}
 	e.ConfigureExecution("api-only", "test", 30*time.Second, false)
 	const projectID = "platform"
 	profile := domain.SandboxProfile{
@@ -151,7 +162,7 @@ func TestAutomaticSOPSandboxFallbackAndFrozenRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	modified, _ := store.Workflow(wf.ID)
-	modified.AutoSelectSandbox, modified.SandboxProfileID = false, repo.DefaultSandboxProfileID
+	modified.AutoSelectSandbox, modified.SandboxProfileID = false, dockerBox.ID
 	if err := store.PutWorkflow(modified); err != nil {
 		t.Fatal(err)
 	}
@@ -194,23 +205,14 @@ func TestLegacyLocalWorkflowStartsAndPreflightsWithDefaultSandbox(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	preflight, err := e.PreflightSOPRun(context.Background(), "legacy-local-wf", nil, domain.TelemetryContext{ProjectID: projectID})
-	if err != nil {
-		t.Fatalf("PreflightSOPRun failed for legacy local workflow: %v", err)
+	if _, err := e.PreflightSOPRun(context.Background(), "legacy-local-wf", nil, domain.TelemetryContext{ProjectID: projectID}); err == nil {
+		t.Fatal("new preflight accepted a legacy shared sandbox")
 	}
-	if preflight.Sandbox == "" {
-		t.Fatalf("expected resolved default sandbox in preflight, got %+v", preflight)
+	if _, err := e.StartWithRepositoriesContext("legacy-local-wf", "run legacy", nil, domain.TelemetryContext{ProjectID: projectID}); err == nil {
+		t.Fatal("new run accepted a legacy shared sandbox")
 	}
-
-	run, err := e.StartWithRepositoriesContext("legacy-local-wf", "run legacy", nil, domain.TelemetryContext{ProjectID: projectID})
-	if err != nil {
-		t.Fatalf("StartWithRepositoriesContext failed for legacy local workflow: %v", err)
-	}
-	if run.WorkflowSnapshot.SandboxProfileID != repo.DefaultSandboxProfileID {
-		t.Fatalf("run SandboxProfileID = %q, want %s", run.WorkflowSnapshot.SandboxProfileID, repo.DefaultSandboxProfileID)
-	}
-	if run.WorkflowSnapshot.SandboxSnapshot == nil || run.WorkflowSnapshot.SandboxSnapshot.Profile.ID != repo.DefaultSandboxProfileID {
-		t.Fatalf("run SandboxSnapshot = %+v, want %s", run.WorkflowSnapshot.SandboxSnapshot, repo.DefaultSandboxProfileID)
+	if len(store.Runs()) != 0 {
+		t.Fatal("rejected legacy admission created a run")
 	}
 
 	// Legacy run snapshots without SandboxSnapshot also resolve "local" -> default.

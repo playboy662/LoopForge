@@ -392,7 +392,7 @@ func TestPrototypePolicy(t *testing.T) {
 			t.Fatal("missing UI tool or prompt", tool)
 		}
 	}
-	if !strings.Contains(cmd, "再次调用 prototype_open") || !strings.Contains(cmd, "仅最终同版复测") || !strings.Contains(cmd, prototypePath) || !strings.Contains(cmd, "1600") || strings.Contains(cmd, "browser_click") || strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") {
+	if !strings.Contains(cmd, "可选无参 prototype_reload") || !strings.Contains(cmd, "documentId") || !strings.Contains(cmd, "再次调用 prototype_open") || !strings.Contains(cmd, "仅最终同版复测") || !strings.Contains(cmd, prototypePath) || !strings.Contains(cmd, "1600") || strings.Contains(cmd, "browser_click") || strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") {
 		t.Fatal("wrong UI policy")
 	}
 	opts.prototype = nil
@@ -539,11 +539,23 @@ func TestPrototypeDocker(t *testing.T) {
 			return res.Result
 		}
 		rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
-		var list struct{ Tools []struct{ Name string } }
+		var list struct {
+			Tools []struct {
+				Name        string
+				InputSchema struct {
+					Properties           map[string]any
+					Required             []string
+					AdditionalProperties bool
+				}
+			}
+		}
 		if json.Unmarshal(rpc("tools/list", map[string]any{}), &list) != nil || len(list.Tools) != len(prototypeTools) {
 			t.Fatal("bad list")
 		}
 		for i, tool := range list.Tools {
+			if tool.Name == "prototype_reload" && (len(tool.InputSchema.Properties) != 0 || len(tool.InputSchema.Required) != 0 || tool.InputSchema.AdditionalProperties) {
+				t.Fatal("reload must have no arguments")
+			}
 			if tool.Name != prototypeTools[i] {
 				t.Fatal("wrong tool", tool.Name)
 			}
@@ -616,6 +628,78 @@ func TestPrototypeDocker(t *testing.T) {
 		})
 	})
 	// Each subtest uses one task, one Docker relay, one MCP initialization.
+	t.Run("reload", func(t *testing.T) {
+		const html = `<!doctype html><button>Add</button><output></output><script>
+let rows=0
+function show() {
+ document.querySelector("output").textContent = [rows,localStorage.item||"empty",sessionStorage.item||"empty",innerWidth,performance.getEntriesByType("navigation")[0].type].join("/")
+}
+document.querySelector("button").onclick=()=>{rows++;localStorage.item="local";sessionStorage.item="session";show()}
+window.onresize=show
+show()
+</script>`
+		run(t, html, func(file string, call invoke) {
+			var lastRef int
+			verify := func(text, expected string, generation, doc, width int) {
+				t.Helper()
+				var result struct {
+					Generation, DocumentID int
+					VisibleText            string
+					Viewport               struct{ Width int }
+					Controls               []struct{ Ref int }
+				}
+				if json.Unmarshal([]byte(text), &result) != nil || result.Generation != generation || result.DocumentID != doc || result.Viewport.Width != width || !strings.Contains(result.VisibleText, expected) || len(result.Controls) != 1 || result.Controls[0].Ref <= lastRef {
+					t.Fatal(text)
+				}
+				lastRef = result.Controls[0].Ref
+				t.Log(text)
+			}
+			call("prototype_reload", nil, false)
+			verify(call("prototype_open", nil, true), "0/empty/empty/1280/navigate", 1, 1, 1280)
+			call("prototype_reload", map[string]any{"url": "https://prototype.invalid/index.html"}, false)
+			verify(call("prototype_click", map[string]any{"ref": lastRef}, true), "1/local/session/1280/navigate", 1, 1, 1280)
+			stale := lastRef
+			verify(call("prototype_reload", nil, true), "0/local/session/1280/reload", 1, 2, 1280)
+			call("prototype_click", map[string]any{"ref": stale}, false)
+			verify(call("prototype_viewport", map[string]any{"width": 1600}, true), "0/local/session/1600/reload", 1, 2, 1600)
+			verify(call("prototype_click", map[string]any{"ref": lastRef}, true), "1/local/session/1600/reload", 1, 2, 1600)
+			verify(call("prototype_reload", nil, true), "0/local/session/1600/reload", 1, 3, 1600)
+			if err := os.WriteFile(file, []byte(html+"<!--edit-->"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := call("prototype_reload", nil, false); !strings.Contains(got, "prototype_open") {
+				t.Fatal(got)
+			}
+			call("prototype_snapshot", nil, false)
+			verify(call("prototype_open", nil, true), "0/empty/empty/1280/navigate", 2, 1, 1280)
+			verify(call("prototype_reload", nil, true), "0/empty/empty/1280/reload", 2, 2, 1280)
+		})
+	})
+	t.Run("reload_redirect", func(t *testing.T) {
+		run(t, `<body>ok<script>if (sessionStorage.opened) location.reload();sessionStorage.opened="yes"</script>`, func(_ string, call invoke) {
+			call("prototype_open", nil, true)
+			call("prototype_reload", nil, false)
+			call("prototype_snapshot", nil, false)
+			call("prototype_open", nil, true)
+		})
+	})
+	t.Run("during_reload", func(t *testing.T) {
+		run(t, `<body>discard<script>if (sessionStorage.opened) {const end=performance.now()+1200;while(performance.now()<end){}}sessionStorage.opened="yes"</script>`, func(file string, call invoke) {
+			call("prototype_open", nil, true)
+			done := make(chan error, 1)
+			go func() { time.Sleep(350 * time.Millisecond); done <- os.WriteFile(file, []byte(fixture), 0600) }()
+			text := call("prototype_reload", nil, false)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(text, "操作期间") || strings.Contains(text, "discard") {
+				t.Fatal(text)
+			}
+			call("prototype_snapshot", nil, false)
+			call("prototype_open", nil, true)
+			call("prototype_reload", nil, true)
+		})
+	})
 	t.Run("reopen", func(t *testing.T) {
 		run(t, fixture, func(file string, call invoke) {
 			call("prototype_open", nil, true)
@@ -726,11 +810,14 @@ func TestPrototypeDocker(t *testing.T) {
 		})
 	})
 	for name, script := range map[string]string{
-		"file":     "location.href='file:///etc/passwd'",
-		"post":     "let f=document.createElement('form');f.action='https://example.invalid/';f.method='post';document.body.append(f);f.submit()",
-		"loopback": "fetch('http://127.0.0.1:8931/mcp')",
-		"dialog":   "alert(1)",
-		"fetch":    "fetch('https://example.invalid/api')", "frame": "document.body.append(document.createElement('iframe'))", "popup": "open('about:blank')", "navigation": "location.href='https://example.invalid/'", "socket": "new WebSocket('wss://example.invalid/socket')", "hash": "location.hash='other'"} {
+		"self_reload":       "location.reload()",
+		"same_url":          "location.href=location.href",
+		"navigation_reload": "navigation.reload()",
+		"file":              "location.href='file:///etc/passwd'",
+		"post":              "let f=document.createElement('form');f.action='https://example.invalid/';f.method='post';document.body.append(f);f.submit()",
+		"loopback":          "fetch('http://127.0.0.1:8931/mcp')",
+		"dialog":            "alert(1)",
+		"fetch":             "fetch('https://example.invalid/api')", "frame": "document.body.append(document.createElement('iframe'))", "popup": "open('about:blank')", "navigation": "location.href='https://example.invalid/'", "socket": "new WebSocket('wss://example.invalid/socket')", "hash": "location.hash='other'"} {
 		t.Run(name, func(t *testing.T) {
 			run(t, `<button>try</button><script>document.querySelector('button').onclick=()=>{`+script+`}</script>`, func(_ string, call invoke) {
 				call("prototype_open", nil, true)

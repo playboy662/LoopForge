@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 )
 
 func sopDesignerTurn(t *testing.T, h *assistantHandlers, user domain.User, req assistantRequest) (int, string) {
@@ -60,7 +59,7 @@ func TestSOPDesignerConversationIsPrivateAndServerOwned(t *testing.T) {
 	if err := h.repo.PutAgent(domain.AgentDefinition{ID: "workbench-dev", Name: "开发工程师", ProjectID: "workbench", Description: "实现代码"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{ID: "workbench-ref", Name: "参考流程", ProjectID: "workbench", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{{ID: "ref-a", Name: "参考节点", Type: "approval"}}}); err != nil {
+	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{ID: "workbench-ref", Name: "参考流程", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"), Nodes: []domain.WorkflowNode{{ID: "ref-a", Name: "参考节点", Type: "approval"}}}); err != nil {
 		t.Fatal(err)
 	}
 	canvas := json.RawMessage(`{"id":"sop-a","name":"交付","nodes":[{"id":"n1","name":"实现","type":"agent","agentId":"workbench-dev","position":{"x":10,"y":20},"script":"` + strings.Repeat("x", 500) + `"}],"edges":[]}`)
@@ -122,6 +121,9 @@ func TestSOPDesignerConversationIsPrivateAndServerOwned(t *testing.T) {
 	}
 	second := saved
 	second.ID, second.ProjectID = "designer-second", "second"
+	if err := h.repo.PutProject(domain.Project{ID: "second", Name: "Second", OwnerID: user.ID}); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.repo.PutAssistantSession(user.ID, second); err != nil {
 		t.Fatal(err)
 	}

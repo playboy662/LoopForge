@@ -352,6 +352,7 @@ test('an empty project opens the first-delivery guide with its real preparation 
 
 test('the first-delivery guide stays folded once a project has requirements and flags missing setup', async t => {
   const shell = sampleBootstrap();
+  shell.projects[0].workflowId = '';
   shell.repositories = [];
   const app = await loadApp({ hash: '/issues', routes: [
     { path: '/api/bootstrap', body: shell }, { path: '/api/issues', body: shell.issues },

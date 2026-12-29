@@ -255,7 +255,7 @@ func TestSOPDefaultSnapshotFollowsRunnerAuthMode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			workflow := domain.WorkflowDefinition{ID: "auth-workflow", Name: "Auth workflow", ProjectID: project.ID, SandboxProfileID: "test-native",
+			workflow := domain.WorkflowDefinition{ID: "auth-workflow", Name: "Auth workflow", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, st, project.ID),
 				Nodes: []domain.WorkflowNode{
 					{ID: "inherited", Type: "agent", AgentID: "inherited"},
 					{ID: "pinned", Type: "agent", AgentID: "pinned"},

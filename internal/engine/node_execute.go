@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -589,6 +590,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			e.requeueInterruptedNode(runID, node.ID, executionAttempt, executionGeneration)
 			return
 		}
+		if node.Type == "agent" && !dispatched {
+			// Preparation failures have no terminal verdict or command gate
+			// action. RejectTo alone cannot authorize upstream rework.
+			allowReject = false
+		}
 		e.nodeFailedAt(runID, node, executionAttempt, executionGeneration, err, allowReject)
 	}
 	if localOutcomeUnknown {
@@ -668,6 +674,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			return
 		}
 	}
+	if err := e.checkProductInputs(currentLease); err != nil {
+		failNode(err, false)
+		return
+	}
 	if node.Type == domain.WorkflowNodeDefectIssue {
 		failNode(e.executeDefectIssueNode(ctx, runID, node, executionAttempt, executionGeneration), false)
 		return
@@ -683,6 +693,82 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		return
 	}
 	if node.Type == "approval" {
+		if technicalOriginals(wf) && node.ID == technicalGate || originalCasesV2(wf) && node.ID == caseGate {
+			stored, ok := e.repo.RunState(runID)
+			if !ok {
+				failNode(errTechnical, false)
+				return
+			}
+			_, batch, source, err := stageOriginalReceipt(stored, node.ID)
+			if err != nil {
+				failNode(err, false)
+				return
+			}
+			bound := false
+			updated, err := e.updateRunAtErr(runID, false, func(r *domain.Run) {
+				nr := r.Nodes[node.ID]
+				if r.Revision != stored.Revision || r.Generation != stored.Generation || r.Nodes[source] == nil || !shouldCommitNodeOutcome(*r, nr, executionGeneration, executionAttempt, false) {
+					return
+				}
+				// RunProgress contains metadata, not artifact bodies. The full
+				// snapshot above verified bytes; now bind that exact revision
+				// and producer manifest without reparsing absent content.
+				candidate := *r
+				candidate.Nodes = maps.Clone(r.Nodes)
+				producer := *r.Nodes[source]
+				producer.ReviewBatch = batch
+				candidate.Nodes[source] = &producer
+				if len(StageReviewFiles(candidate, node.ID)) != len(batch.Files) {
+					return
+				}
+				r.Nodes[source].ReviewBatch = batch
+				nr.Status, nr.RecoveryState, nr.FinishedAt = "waiting_approval", domain.RunRecoveryNone, time.Now().UTC()
+				bound = true
+				e.event(r, node.ID, "gate.waiting", "等待人工确认本轮原件")
+			})
+			if !updated || err != nil || !bound {
+				failNode(errTechnical, false)
+			}
+			return
+		}
+		if caseOriginals(wf) && node.ID == caseGate {
+			stored, ok := e.repo.RunState(runID)
+			if _, _, err := caseReceipt(stored); !ok || err != nil {
+				failNode(errCases, false)
+				return
+			}
+		}
+		if originalProduct(wf) && node.ID == productGate {
+			stored, ok := e.repo.RunState(runID)
+			if !ok || !shouldCommitNodeOutcome(stored, stored.Nodes[node.ID], executionGeneration, executionAttempt, false) {
+				failNode(errOriginals, false)
+				return
+			}
+			files, err := e.verifiedOriginals(stored)
+			if err != nil {
+				failNode(err, false)
+				return
+			}
+			batch := originalBatch(stored, files)
+			bound := false
+			updated, err := e.updateRunAtErr(runID, false, func(r *domain.Run) {
+				nr := r.Nodes[node.ID]
+				current, err := originalFiles(*r)
+				if err != nil || !shouldCommitNodeOutcome(*r, nr, executionGeneration, executionAttempt, false) || !matchesOriginalBatch(*r, batch, current) {
+					return
+				}
+				bound = true
+				r.Nodes[productCheck].ReviewBatch = batch
+				nr.Status = "waiting_approval"
+				nr.RecoveryState = domain.RunRecoveryNone
+				nr.FinishedAt = time.Now().UTC()
+				e.event(r, node.ID, "gate.waiting", "等待人工确认本轮产品原件")
+			})
+			if !updated || err != nil || !bound {
+				failNode(errOriginals, false)
+			}
+			return
+		}
 		if node.ReviewSource != "" {
 			stored, ok := e.repo.RunState(runID)
 			if !ok {

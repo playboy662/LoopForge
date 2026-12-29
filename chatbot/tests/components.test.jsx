@@ -63,6 +63,24 @@ import {
 import RunAlerts from "../src/RunAlerts.jsx";
 import SessionContextMenu from "../src/SessionContextMenu.jsx";
 import SidePanel, { DraftCard } from "../src/SidePanel.jsx";
+
+test("a failed automatic dispatch keeps its cause and cannot be confirmed again", async () => {
+  const apply = vi.fn();
+  const failed = { id: "failed-dispatch", name: "派发 LOOP", kind: "operation", messageIndex: 1, draftIndex: 0,
+    draft: { tool: "issues_dispatch", path: { id: "requirement one" }, body: { workflowId: "wf1" }, auto: true,
+      saveError: "Codex 工具级审批预检失败：沙箱镜像准备失败" } };
+  const view = render(<DraftCard artifact={failed} onApply={apply} onPreview={vi.fn()} context={{ projectId: "p1", references: [] }} />);
+  expect(screen.getByText(failed.draft.saveError)).toBeInTheDocument();
+  expect(screen.getByText("启动失败，原记录已保留")).toBeInTheDocument();
+  const confirm = screen.getByRole("button", { name: /^确认/ });
+  expect(confirm).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(apply).not.toHaveBeenCalled();
+  expect(screen.getByRole("link", { name: "查看需求中的失败记录并明确重试" })).toHaveAttribute("href", "/?projectId=p1&issueId=requirement%20one#/issues");
+  view.rerender(<DraftCard artifact={JSON.parse(JSON.stringify(failed))} onApply={apply} onPreview={vi.fn()} context={{ projectId: "p1", references: [] }} />);
+  expect(screen.getByRole("button", { name: /^确认/ })).toBeDisabled();
+  expect(apply).not.toHaveBeenCalled();
+});
 import SopRunPanel from "../src/SopRunPanel.jsx";
 import {
   CredentialAction,

@@ -795,10 +795,10 @@ function retainedTemplate(id){
     && (state.data.workflows||[]).some(w=>w.generic&&w.id==='generic-full-delivery')
     && !(state.data.workflows||[]).some(w=>w.id===id);
 }
-function catalogOwned(projectId){return !!state.projectFilter&&projectId===state.projectFilter}
+function catalogOwned(projectId,shared=false){return !shared&&!!state.projectFilter&&projectId===state.projectFilter}
 function catalogForeign(projectId){return !!projectId&&projectId!==state.projectFilter}
-function catalogShared(projectId,shared){return !projectId||(!!shared&&projectId!==state.projectFilter)}
-function catalogVisible(projectId,shared){return catalogOwned(projectId)||catalogShared(projectId,shared)}
+function catalogShared(projectId,shared){return !projectId||!!shared}
+function catalogVisible(projectId,shared){return catalogOwned(projectId,shared)||catalogShared(projectId,shared)}
 // Generic templates are platform-provided and project independent: every
 // project sees them, but they are read-only blueprints until adopted.
 function isPlatformAdmin(){return !!(state.currentUser&&!state.currentUser.isGuest&&state.currentUser.isPlatformAdmin)}
@@ -852,13 +852,14 @@ function catalogStatusError(error,enabled,fallback){
 }
 function canManageAgentStatus(a){
   if(!a?.id||a.id==='baseline-align-resolver')return false;
+  if(a.shared)return isPlatformAdmin();
   if(!a.projectId||a.projectId==='platform')return isPlatformAdmin();
-  return catalogOwned(a.projectId)&&typeof issueProjectWritable==='function'&&issueProjectWritable(a.projectId);
+  return catalogOwned(a.projectId,a.shared)&&typeof issueProjectWritable==='function'&&issueProjectWritable(a.projectId);
 }
 function canManageWorkflowStatus(w){
   if(!w?.id||w.status==='archived'||w.id==='scheduled-baseline-align')return false;
-  if(catalogGeneric(w))return isPlatformAdmin();
-  return catalogOwned(w.projectId)&&typeof issueProjectWritable==='function'&&issueProjectWritable(w.projectId);
+  if(catalogGeneric(w)||w.shared)return isPlatformAdmin();
+  return catalogOwned(w.projectId,w.shared)&&typeof issueProjectWritable==='function'&&issueProjectWritable(w.projectId);
 }
 // Generic roles live in generic_templates, but the first project that
 // adopted a template often reused the same role id. Looking the wizard
@@ -873,7 +874,12 @@ function agentWizardSubject(){
 function agentPlatformLocked(a){return !!a?.id&&!a.projectId&&(state.data.agents||[]).some(x=>x.id===a.id)&&!isPlatformAdmin()}
 function agentWizardForeign(a){
   if(catalogGeneric(state.workflow))return !isPlatformAdmin();
-  return catalogForeign(a?.projectId)||agentPlatformLocked(a);
+  if(catalogSharedAdmin(a))return false;
+  return !!a?.shared||catalogForeign(a?.projectId)||agentPlatformLocked(a);
+}
+function catalogSharedAdmin(item){return !!item?.shared&&isPlatformAdmin()}
+async function confirmSharedOriginal(item){
+  return !item?.shared||await afConfirm({title:lfT('修改共享原件','Change shared original'),message:lfT('修改会影响共享原件与后续复制，已有项目副本不会联动。','Changes affect the shared original and future copies. Existing project copies stay independent.')});
 }
 function genericTemplateMCPOptions(selected){
   const wanted=['github'];
@@ -912,20 +918,24 @@ function assetVisible(item){return !item?.projectId||item.projectId===state.proj
 function catalogWorkflows(){return (state.data?.workflows||[]).filter(w=>!catalogGeneric(w)&&catalogVisible(w.projectId,w.shared))}
 // Runnable options = stored LOOPs + platform generic templates (run by reference).
 function runnableWorkflowOptions(){
-  return catalogWorkflows().filter(w=>w.status!=='archived'&&!w.disabled).concat((state.data?.workflows||[]).filter(w=>catalogGeneric(w)&&w.status!=='archived'&&!w.disabled).map(w=>({...w,name:`${lfT('通用','Built-in')} · ${w.name}`})));
+  return (state.data?.workflows||[]).filter(w=>state.projectFilter&&w.projectId===state.projectFilter&&!w.shared&&!catalogGeneric(w)&&w.status!=='archived'&&!w.disabled);
 }
 function scopedWorkflows(){
   const all=state.data?.workflows||[];
   if(state.sopScope==='generic')return all.filter(w=>catalogGeneric(w));
   if(state.sopScope==='shared')return all.filter(w=>!catalogGeneric(w)&&w.status!=='archived'&&catalogShared(w.projectId,w.shared));
-  return all.filter(w=>!catalogGeneric(w)&&catalogOwned(w.projectId)&&(w.status==='archived')===(state.sopScope==='archived'));
+  return all.filter(w=>!catalogGeneric(w)&&catalogOwned(w.projectId,w.shared)&&(w.status==='archived')===(state.sopScope==='archived'));
 }
 function catalogAgents(){return (state.data?.agents||[]).filter(a=>catalogVisible(a.projectId,a.shared))}
 function projectWorkflowAgent(agent,projectId){
-  return !!agent.projectId&&(agent.projectId===projectId||agent.shared);
+  return !!projectId&&agent.projectId===projectId&&!agent.shared;
 }
 function workflowAgents(){
   if(catalogGeneric(state.workflow))return state.genericTemplateAgents||[];
+  if(state.workflow?.shared){
+    const retained=new Set((state.workflow.nodes||[]).map(node=>node.agentId).filter(Boolean));
+    return (state.data?.agents||[]).filter(a=>a.shared||retained.has(a.id));
+  }
   const projectId=state.workflow?.projectId||state.projectFilter||'';
   return (state.data?.agents||[]).filter(a=>projectWorkflowAgent(a,projectId));
 }
@@ -1064,7 +1074,7 @@ async function refreshGenericWorkflowRoles(){
     renderProperties();
   }
 }
-function scopedAgents(){const all=state.data?.agents||[];return state.agentScope==='shared'?all.filter(a=>catalogShared(a.projectId,a.shared)):all.filter(a=>catalogOwned(a.projectId))}
+function scopedAgents(){const all=state.data?.agents||[];return state.agentScope==='shared'?all.filter(a=>catalogShared(a.projectId,a.shared)):all.filter(a=>catalogOwned(a.projectId,a.shared))}
 function visibleAssets(items){return (items||[]).filter(assetVisible)}
 function visibleMCPAssets(items){const uid=state.currentUser&&!state.currentUser.isGuest?Number(state.currentUser.id):0;return (items||[]).filter(item=>item.scope==='project'?item.projectId===state.projectFilter:item.scope==='personal'&&!item.marketId&&uid>0&&Number(item.ownerUserId)===uid)}
 function projectQuery(){return state.projectFilter?`?projectId=${encodeURIComponent(state.projectFilter)}`:''}
@@ -1086,7 +1096,7 @@ function sopRuns(runs){return (runs||[]).filter(isSOPRun)}
 function preferredWorkflow(){
   const usable=catalogWorkflows().filter(w=>w.status!=='archived'),enabled=usable.filter(w=>!w.disabled);
   const bound=(state.data.projects||[]).find(p=>p.id===state.projectFilter)?.workflowId;
-  return enabled.find(w=>w.id===bound)||enabled.find(w=>catalogOwned(w.projectId))||enabled[0]||usable.find(w=>catalogOwned(w.projectId))||usable[0]||null;
+  return enabled.find(w=>w.id===bound)||enabled.find(w=>catalogOwned(w.projectId,w.shared))||enabled[0]||usable.find(w=>catalogOwned(w.projectId,w.shared))||usable[0]||null;
 }
 function syncWorkflowToProject(){
   if(state.workflow&&!catalogGeneric(state.workflow)&&catalogVisible(state.workflow.projectId,state.workflow.shared))return;
@@ -1964,10 +1974,21 @@ async function reloadCatalogAfterAdoption(adopted){
   let loaded=false;
   try{
     const shell=await api('/api/bootstrap',{silent:true});
-    loaded=Array.isArray(shell?.agents);
+    const group=adopted?.builtinOrigin?.group;
+    loaded=Array.isArray(shell?.agents)&&(!group||(Array.isArray(shell.workflows)&&Array.isArray(shell.sandboxes)));
     if(loaded&&request>adoptionCatalogApplied){
       adoptionCatalogApplied=request;
       for(const key of ['agents','rules','skills','mcpServers'])if(Array.isArray(shell[key]))state.data[key]=shell[key];
+      if(group){
+        state.data.sandboxes=shell.sandboxes;
+        const merged=new Map((state.data.workflows||[]).map(w=>[w.id,w]));
+        for(const w of shell.workflows){
+          if(w.projectId!==adopted.projectId||w.builtinOrigin?.group!==group)continue;
+          const old=merged.get(w.id);
+          if(!old||(w.revision||0)>=(old.revision||0))merged.set(w.id,w);
+        }
+        state.data.workflows=[...merged.values()];
+      }
     }
   }catch{}
   const workflows=state.data.workflows||(state.data.workflows=[]);

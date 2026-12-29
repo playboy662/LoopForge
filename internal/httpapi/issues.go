@@ -1088,15 +1088,8 @@ func (h issuesHandlers) bindRequirementPlaybook(issue *domain.Issue) {
 	if !ok {
 		return
 	}
-	if id := strings.TrimSpace(issue.PlaybookID); id != "" {
-		if _, found := project.Playbook(id); !found {
-			issue.PlaybookID = ""
-		}
-	}
-	if strings.TrimSpace(issue.PlaybookID) == "" {
-		if book, found := project.DefaultPlaybook(); found {
-			issue.PlaybookID = book.ID
-		}
+	if strings.TrimSpace(issue.WorkflowID) != "" || len(issue.EffectiveSOPBindings()) > 0 {
+		return
 	}
 	book, found := project.Playbook(issue.PlaybookID)
 	if !found {
@@ -1105,9 +1098,13 @@ func (h issuesHandlers) bindRequirementPlaybook(issue *domain.Issue) {
 	if !found || len(book.Bindings) == 0 {
 		return
 	}
-	if strings.TrimSpace(issue.WorkflowID) == "" {
-		issue.WorkflowID = book.Bindings[0].WorkflowID
+	for _, binding := range book.Bindings {
+		if h.repo.AvailableDefaultWorkflowID(issue.ProjectID, binding.WorkflowID) == "" {
+			return
+		}
 	}
+	issue.PlaybookID = book.ID
+	issue.WorkflowID = book.Bindings[0].WorkflowID
 }
 
 func (h issuesHandlers) assignIssueWorkflow(issue *domain.Issue, workflowID string) error {

@@ -21,11 +21,8 @@ func (r *CatalogRepo) ConversationSandbox(projectID, id string) (domain.SandboxP
 }
 
 func validateConversationSandbox(projectID string, profile domain.SandboxProfile) error {
-	if profile.ID == "" || !(profile.Shared || projectID != "" && profile.ProjectID == projectID) {
-		if projectID == "" {
-			return fmt.Errorf("请选择共享的沙箱配置")
-		}
-		return fmt.Errorf("请选择本项目或共享的沙箱配置")
+	if profile.ID == "" || !domain.CatalogPrivate(profile.ProjectID, profile.Shared, projectID) {
+		return fmt.Errorf("请先复制或新建本项目私有沙箱，再选择运行环境")
 	}
 	if profile.Disabled {
 		return fmt.Errorf("沙箱 %q 已禁用，请先启用或更换沙箱", profile.ID)
@@ -42,13 +39,16 @@ func validateConversationSandbox(projectID string, profile domain.SandboxProfile
 	return nil
 }
 
-// ResolveConversationSandbox validates the chosen sandbox, or the platform
-// generic Docker sandbox when nothing was chosen. An invalid choice is
-// reported instead of being replaced.
+// ResolveConversationSandbox accepts an explicit private choice, or the only
+// usable private sandbox. It never substitutes a shared or host environment.
 func (r *CatalogRepo) ResolveConversationSandbox(projectID, chosen string) (domain.SandboxProfile, error) {
 	id := strings.TrimSpace(chosen)
 	if id == "" {
-		id = GenericDockerSandboxID
+		choices := r.ConversationSandboxes(projectID)
+		if len(choices) != 1 {
+			return domain.SandboxProfile{}, fmt.Errorf("请先复制或新建本项目私有沙箱，并明确选择运行环境")
+		}
+		id = choices[0].ID
 	}
 	return r.ConversationSandbox(projectID, id)
 }

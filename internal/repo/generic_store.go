@@ -45,6 +45,9 @@ func decodeGenericTemplate(raw []byte) (GenericTemplate, error) {
 }
 
 func (r *CatalogRepo) putGenericTemplate(template GenericTemplate) error {
+	if err := domain.ValidateWorkflowReviewDocuments(template.Workflow); err != nil {
+		return err
+	}
 	id := strings.TrimSpace(template.Workflow.ID)
 	if id == "" {
 		return errors.New("generic template workflow id is required")
@@ -109,6 +112,9 @@ func (r *CatalogRepo) updateGenericWorkflow(workflow domain.WorkflowDefinition) 
 		return domain.WorkflowDefinition{}, errors.New("generic template not found")
 	}
 	old := template.Workflow
+	if IsDualRepo(old) {
+		workflow.BuiltinOrigin = old.BuiltinOrigin
+	}
 	workflow.Disabled = old.Disabled
 	if workflow.Revision != old.Revision {
 		return domain.WorkflowDefinition{}, fmt.Errorf("workflow revision conflict: current revision is %d", old.Revision)
@@ -227,6 +233,9 @@ func (r *CatalogRepo) PublishGenericWorkflow(id string) (domain.WorkflowDefiniti
 // SetGenericWorkflowDisabled toggles a generic template's enabled/disabled
 // flag without altering its version, revision, or bundled roles.
 func (r *CatalogRepo) SetGenericWorkflowDisabled(id string, disabled bool) (domain.WorkflowDefinition, error) {
+	if w, ok := r.GenericWorkflowByID(id); ok && IsDualRepo(w) && !disabled {
+		return domain.WorkflowDefinition{}, errors.New("请从00完整交付复制到本项目并绑定审批及资源")
+	}
 	return r.withLockedGenericWorkflow(id, func(catalog *CatalogRepo) (domain.WorkflowDefinition, error) {
 		template, ok := catalog.GenericTemplateByWorkflow(id)
 		if !ok {

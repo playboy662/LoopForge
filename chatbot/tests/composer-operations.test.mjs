@@ -15,6 +15,13 @@ import {
 import { actionName } from "../src/platform.js";
 import { collectArtifacts } from "../src/api.js";
 
+test("dispatch failure survives collection without becoming a pending confirmation", () => {
+  const draft = { tool: "issues_dispatch", path: { id: "issue" }, body: { workflowId: "flow" }, auto: true, saveError: "沙箱镜像准备失败" };
+  const artifacts = collectArtifacts({ id: "session", messages: [{ role: "assistant", content: JSON.stringify({ message: "启动未完成", drafts: [draft] }) }] });
+  assert.equal(artifacts[0].source, "启动失败");
+  assert.deepEqual(artifacts[0].draft, draft);
+});
+
 test("mentions replace only the active token and retain the surrounding user text", () => {
   const text = "请参考@排版继续分析";
   const range = mentionAt(text, 6);

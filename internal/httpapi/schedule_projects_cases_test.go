@@ -9,7 +9,7 @@ import (
 )
 
 func TestScheduleCRUDValidationBranches(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	cvBGiveCodeBuddyKey(t, &f)
 	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "cvb-schedule-wf", Name: "Schedule", ProjectID: "platform", SandboxProfileID: "test-native", Version: 1}); err != nil {
 		t.Fatal(err)

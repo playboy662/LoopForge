@@ -101,8 +101,8 @@ type assistantBindableSkill struct {
 // settings picker (bindableSkills) and binding validation share this rule,
 // including retained disabled bindings, which can only be removed.
 func (h *assistantHandlers) skillBindable(c *gin.Context, skill domain.SkillDefinition, userID int64) bool {
-	if skill.Shared && skill.ProjectID == "" {
-		return true
+	if skill.Shared {
+		return false
 	}
 	return skill.ProjectID != "" && h.workbenchProjectAllowed(c, skill.ProjectID, userID)
 }
@@ -143,7 +143,8 @@ func (h *assistantHandlers) assistantBindableSkills(c *gin.Context, userID int64
 		}
 		seen[id] = true
 		skill, ok := h.repo.Skill(id)
-		if !ok || !h.skillBindable(c, skill, userID) {
+		retained := slices.Contains(existing, id)
+		if !ok || !h.skillBindable(c, skill, userID) && !(retained && skill.Shared) {
 			return nil, fmt.Errorf(lang.Text("技能 %s 不存在或你没有权限使用", "Skill %s does not exist or you cannot use it."), id)
 		}
 		if skill.Disabled && !slices.Contains(existing, id) {

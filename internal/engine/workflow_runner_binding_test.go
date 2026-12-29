@@ -52,7 +52,7 @@ func TestBoundRunnerMustEnableStepCLI(t *testing.T) {
 	execution := domain.TelemetryContext{ProjectID: project.ID, ResponsibleUserID: 602}
 	workflow := func(agentID, runnerID string) domain.WorkflowDefinition {
 		return domain.WorkflowDefinition{
-			ID: "cli-workflow", Name: "CLI workflow", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+			ID: "cli-workflow", Name: "CLI workflow", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 			Nodes: []domain.WorkflowNode{{ID: "dev", Name: "Develop", Type: "agent", AgentID: agentID, ExecutionRunnerID: runnerID}},
 		}
 	}
@@ -78,14 +78,14 @@ func TestBoundRunnerMustEnableStepCLI(t *testing.T) {
 
 	// A nested LOOP runs in the parent's checkout on the same machine.
 	child := domain.WorkflowDefinition{
-		ID: "cli-child", Name: "Child LOOP", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "cli-child", Name: "Child LOOP", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 		Nodes: []domain.WorkflowNode{{ID: "review", Name: "Review", Type: "agent", AgentID: role.ID}},
 	}
 	if err := store.PutWorkflow(child); err != nil {
 		t.Fatal(err)
 	}
 	parent := domain.WorkflowDefinition{
-		ID: "cli-parent", Name: "Parent LOOP", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "cli-parent", Name: "Parent LOOP", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "build", Name: "Build", Type: "script", Script: "true", ExecutionRunnerID: "codex-machine"},
 			{ID: "child", Name: "Run child", Type: "sop", SOPWorkflowID: child.ID},
@@ -112,6 +112,8 @@ func TestBoundRunnerMustEnableStepCLI(t *testing.T) {
 	}
 	private := child
 	private.ID, private.Name, private.ProjectID = "cli-private-child", "Private child", "cli-other-project"
+	private.SandboxProfileID = privateNativeTestSandbox(t, store, private.ProjectID)
+	private.Nodes = []domain.WorkflowNode{{ID: "approve", Type: "approval"}}
 	if err := store.PutWorkflow(private); err != nil {
 		t.Fatal(err)
 	}
@@ -156,14 +158,14 @@ func TestWorkflowMachineBindingsAgreeAcrossNestedSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := domain.WorkflowDefinition{
-		ID: "bound-child", Name: "Bound child", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "bound-child", Name: "Bound child", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 		Nodes: []domain.WorkflowNode{{ID: "child-script", Type: "script", Script: "true", ExecutionRunnerID: "step-machine"}},
 	}
 	if err := store.PutWorkflow(child); err != nil {
 		t.Fatal(err)
 	}
 	wf := domain.WorkflowDefinition{
-		ID: "bound-workflow", Name: "Bound workflow", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "bound-workflow", Name: "Bound workflow", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "agent", Type: "agent", AgentID: role.ID, ExecutionRunnerID: "step-machine"},
 			{ID: "child", Type: "sop", SOPWorkflowID: child.ID},
@@ -243,7 +245,7 @@ func TestIssueRunnerWinsOverStepAndRoleBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf := domain.WorkflowDefinition{
-		ID: "issue-bound-workflow", Name: "Bound workflow", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "issue-bound-workflow", Name: "Bound workflow", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "agent", Type: "agent", AgentID: role.ID},
 			{ID: "script", Type: "script", Script: "true", ExecutionRunnerID: "role-machine"},

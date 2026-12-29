@@ -347,10 +347,19 @@ func (h issuesHandlers) issueSOPs(c *gin.Context, issue domain.Issue) {
 
 func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	var request struct {
-		Rerun         bool   `json:"rerun"`
-		WorkflowID    string `json:"workflowId"`
-		Reopen        bool   `json:"reopen"`
-		Clarification string `json:"clarification"`
+		RetryTaskID            string `json:"retryTaskId,omitempty"`
+		TechnicalRunID         string `json:"technicalRunId,omitempty"`
+		TechnicalReviewDigest  string `json:"technicalReviewDigest,omitempty"`
+		Rerun                  bool   `json:"rerun"`
+		CasesRunID             string `json:"casesRunId,omitempty"`
+		CasesReviewDigest      string `json:"casesReviewDigest,omitempty"`
+		DevelopmentRunID       string `json:"developmentRunId,omitempty"`
+		TestPackagesArtifactID string `json:"testPackagesArtifactId,omitempty"`
+		ProductRunID           string `json:"productRunId"`
+		ProductReviewDigest    string `json:"productReviewDigest"`
+		WorkflowID             string `json:"workflowId"`
+		Reopen                 bool   `json:"reopen"`
+		Clarification          string `json:"clarification"`
 	}
 	if !decodeOptional(c, &request) {
 		return
@@ -364,10 +373,30 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 		triggerUserID = current.ID
 	}
 	req := dispatchRequest{
+		RetryTaskID:    request.RetryTaskID,
+		TechnicalRunID: request.TechnicalRunID, TechnicalReviewDigest: request.TechnicalReviewDigest,
 		Language: string(locale.Request(c.Request)),
 		IssueID:  issue.ID, WorkflowID: request.WorkflowID, Rerun: request.Rerun, TriggerUserID: triggerUserID,
-		Clarification:  request.Clarification,
+		Clarification: request.Clarification,
+		CasesRunID:    request.CasesRunID, CasesReviewDigest: request.CasesReviewDigest, DevelopmentRunID: request.DevelopmentRunID, TestPackagesArtifactID: request.TestPackagesArtifactID, ProductRunID: request.ProductRunID, ProductReviewDigest: request.ProductReviewDigest,
 		WorkspaceRunID: dispatchConversationWorkspace(h.deps, c.Request, triggerUserID, issue.ProjectID),
+	}
+	var restoreErr error
+	if req, restoreErr = restoreDispatchInput(h.deps, req); restoreErr != nil {
+		respond(c, restoreErr)
+		return
+	}
+	// Recheck the actual caller's access to preserved source references too.
+	// Selecting another responsible user never grants the caller their access.
+	for _, id := range []string{req.ProductRunID, req.TechnicalRunID, req.CasesRunID, req.DevelopmentRunID} {
+		if id == "" {
+			continue
+		}
+		source, ok := h.repo.RunProgress(id)
+		if !ok || source.ExecutionContext.ProjectID != issue.ProjectID || source.ExecutionContext.IssueID != issue.ID || !h.canReadRun(c.Request, source) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "无权引用该需求的来源运行"})
+			return
+		}
 	}
 	if c.FullPath() == "/api/issues/:id/dispatch-preflight" {
 		issue, responsibleUserID, err := loadIssueForDispatch(h.deps, issue.ID, request.Reopen, locale.Language(req.Language))

@@ -1,0 +1,524 @@
+package repo
+
+import (
+	"bytes"
+	"fmt"
+	"io/fs"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+
+	"agentflow/internal/domain"
+)
+
+func dualStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err = s.InstallDualRepoTemplates(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func dualCopy(t *testing.T, s *Store, project, id string) domain.WorkflowDefinition {
+	t.Helper()
+	p, _ := s.Project("platform")
+	if project != "platform" {
+		p.ID = project
+		p.Key = project
+		p.Name = project
+		if err := s.PutProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := s.CopyDualRepoTemplates(id, "双仓交付", "", project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func TestDualRepoRealPackageCopiesIndependentClosureAndFiles(t *testing.T) {
+	s := dualStore(t)
+	a := dualCopy(t, s, "alpha", "copy-alpha")
+	b := dualCopy(t, s, "beta", "copy-beta")
+	p, err := releasedDualRepoPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []domain.WorkflowDefinition{a, b} {
+		if !root.Disabled || root.Generic || root.Shared {
+			t.Fatal("copies must start disabled and private")
+		}
+		count, gates := 0, 0
+		roleIDs := map[string]bool{}
+		skills := map[string]bool{}
+		for _, w := range s.Workflows() {
+			if w.ProjectID != root.ProjectID || !IsDualRepo(w) {
+				continue
+			}
+			count++
+			if w.BuiltinOrigin.Group != root.ID || !w.Disabled || w.ProjectID != root.ProjectID {
+				t.Fatalf("wrong group: %s", w.ID)
+			}
+			if w.SandboxProfileID == p.Sandbox.ID {
+				t.Fatal("sandbox must be a project copy")
+			}
+			for _, n := range w.Nodes {
+				if n.Type == "approval" {
+					gates++
+					if !n.Approvers.Empty() {
+						t.Fatal("must not inherit approval identities")
+					}
+				}
+				if n.Type == "sop" {
+					child, ok := s.Workflow(n.SOPWorkflowID)
+					if !ok || child.ProjectID != root.ProjectID || child.Generic || child.Shared || child.BuiltinOrigin.Group != root.ID {
+						t.Fatal("SOP reference escaped the project")
+					}
+				}
+				if n.Type == "agent" {
+					roleIDs[n.AgentID] = true
+					role, ok := s.Agent(n.AgentID)
+					if !ok || role.ProjectID != root.ProjectID || role.ExecutorID != "" || role.ExecutionRunnerID != "" || len(role.MCPServers) > 0 {
+						t.Fatal("role inherited resources")
+					}
+					for _, id := range role.Skills {
+						skills[id] = true
+					}
+				}
+			}
+		}
+		if count != 7 || gates != 4 || len(roleIDs) != 7 || len(skills) != 34 {
+			t.Fatalf("closure: workflows=%d gates=%d roles=%d skills=%d", count, gates, len(roleIDs), len(skills))
+		}
+		files := 0
+		visitedSkills := map[string]bool{}
+		for _, tplt := range p.Templates {
+			for source, expected := range tplt.SkillFiles {
+				if visitedSkills[source] {
+					continue
+				}
+				visitedSkills[source] = true
+				// Locate the clone through the mounted skill suffix, independently
+				// of the copier's ID allocator.
+				matches := []string{}
+				for id := range skills {
+					if id == strings.TrimSuffix(root.SandboxProfileID, "sandbox")+strings.TrimPrefix(source, "generic-dualrepo-") {
+						matches = append(matches, id)
+					}
+				}
+				if len(matches) != 1 {
+					t.Fatalf("skill %s: %v", source, matches)
+				}
+				id := matches[0]
+				if !skills[id] {
+					continue
+				}
+				delete(skills, id)
+				refs := s.SkillFileRefs(id)
+				actual := s.SkillFileContents(id)
+				if len(refs) != len(expected) {
+					t.Fatalf("%s missing binary files", id)
+				}
+				for _, f := range expected {
+					files++
+					if !bytes.Equal(actual[f.Path], f.Content) {
+						t.Fatalf("%s/%s bytes changed", id, f.Path)
+					}
+					found := false
+					for _, ref := range refs {
+						if ref.Path == f.Path {
+							found = true
+							if ref.Mode != f.Mode {
+								t.Fatalf("%s/%s mode changed", id, f.Path)
+							}
+						}
+					}
+					if !found {
+						t.Fatal("file missing")
+					}
+				}
+			}
+		}
+		if files != 240 {
+			t.Fatalf("file count %d", files)
+		}
+		if err := s.ValidateDualRepoReady(root); err == nil {
+			t.Fatal("unbound group must fail closed")
+		}
+	}
+}
+
+func TestDualRepoRepeatedConcurrentCopyPreservesEdits(t *testing.T) {
+	s := dualStore(t)
+	root := dualCopy(t, s, "platform", "local-copy")
+	root.Description = "保留本地修改"
+	if err := s.PutWorkflow(root); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			v, err := s.CopyDualRepoTemplates(fmt.Sprint("concurrent-", i), "不得覆盖", "", "platform")
+			if err == nil && (v.ID != root.ID || v.Description != "保留本地修改") {
+				err = fmt.Errorf("copy overwritten: %s", v.ID)
+			}
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := 0
+	for _, w := range s.Workflows() {
+		if IsDualRepo(w) && !w.Generic {
+			count++
+		}
+	}
+	if count != 7 {
+		t.Fatalf("duplicate group: %d", count)
+	}
+}
+
+func TestDualRepoInstallAndCopyRollback(t *testing.T) {
+	t.Run("bad approved package", func(t *testing.T) {
+		files, _ := fs.Sub(dualRepoFiles, "dualrepo_bundle")
+		m := fstest.MapFS{}
+		_ = fs.WalkDir(files, ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				b, _ := fs.ReadFile(files, name)
+				m[name] = &fstest.MapFile{Data: b}
+			}
+			return nil
+		})
+		for name, f := range m {
+			if strings.HasPrefix(name, "objects/") {
+				f.Data = []byte("corrupt")
+				break
+			}
+		}
+		if _, err := loadDualRepoPackage(m); err == nil {
+			t.Fatal("bad file accepted")
+		}
+		m["manifest.json"].Data = append(m["manifest.json"].Data, ' ')
+		if _, err := loadDualRepoPackage(m); err == nil {
+			t.Fatal("non-approved manifest accepted")
+		}
+	})
+	t.Run("late install failure", func(t *testing.T) {
+		s, err := OpenTest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		if err := s.DB.Exec("CREATE TRIGGER reject_dual BEFORE INSERT ON generic_templates WHEN NEW.id = 'generic-dualrepo-full' BEGIN SELECT RAISE(ABORT, 'injected install failure'); END").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InstallDualRepoTemplates(); err == nil {
+			t.Fatal("injected failure expected")
+		}
+		for _, g := range s.GenericTemplates() {
+			if strings.HasPrefix(g.Workflow.ID, "generic-dualrepo-") {
+				t.Fatal("partial installation remained")
+			}
+		}
+	})
+	t.Run("late copy failure", func(t *testing.T) {
+		s := dualStore(t)
+		before := map[string]int64{}
+		for _, table := range []string{"agents", "skills", "skill_files", "rules", "sandboxes", "workflows"} {
+			s.DB.Table(table).Count(new(int64))
+			var n int64
+			s.DB.Table(table).Count(&n)
+			before[table] = n
+		}
+		if err := s.DB.Exec("CREATE TRIGGER reject_dual_copy BEFORE INSERT ON workflows WHEN NEW.id = 'broken-architecture' BEGIN SELECT RAISE(ABORT, 'injected copy failure'); END").Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CopyDualRepoTemplates("broken", "broken", "", "platform"); err == nil {
+			t.Fatal("copy should fail")
+		}
+		for table, want := range before {
+			var got int64
+			s.DB.Table(table).Count(&got)
+			if got != want {
+				t.Fatalf("%s has partial copy: %d != %d", table, got, want)
+			}
+		}
+	})
+}
+
+func bindDualRepoTestResources(t *testing.T, s *Store, root domain.WorkflowDefinition) {
+	t.Helper()
+	project, _ := s.Project(root.ProjectID)
+	for _, suffix := range []string{"api", "web"} {
+		if err := s.PutRepository(domain.Repository{ID: root.ProjectID + "-" + suffix, Name: suffix, ProjectID: root.ProjectID, CloneURL: "https://example.invalid/" + suffix + ".git", DefaultBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runnerID := root.ProjectID + "-runner"
+	if err := s.PutRunner(domain.Runner{ID: runnerID, Name: "test", OwnerUserID: project.OwnerID, SharedProjectIDs: []string{project.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRunnerSharedProjects(runnerID, project.OwnerID, []string{project.ID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range s.Agents() {
+		if a.ProjectID == project.ID && !a.Shared {
+			a.ExecutorID = "codex"
+			a.Model = "gpt-test"
+			if err := s.PutAgent(a); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SetAgentDisabled(a.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, rule := range s.Rules() {
+		if rule.ProjectID == project.ID && !rule.Shared {
+			if err := s.SetAssetDisabled("rules", rule.ID, project.ID, "", 0, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, skill := range s.Skills() {
+		if skill.ProjectID == project.ID && !skill.Shared {
+			if err := s.SetAssetDisabled("skills", skill.ID, project.ID, "", 0, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, sandbox := range s.Sandboxes() {
+		if sandbox.ProjectID == project.ID && !sandbox.Shared {
+			if err := s.SetAssetDisabled("sandboxes", sandbox.ID, project.ID, "", 0, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, w := range s.Workflows() {
+		if w.ProjectID != project.ID || !IsDualRepo(w) {
+			continue
+		}
+		for i, n := range w.Nodes {
+			if n.Type == "approval" {
+				w.Nodes[i].Approvers = &domain.NodeApprovers{Roles: []string{domain.ApproverRoleOwner}}
+			}
+			if w.ID == root.ID && n.ID == "start" {
+				w.Nodes[i].ExecutionRunnerID = runnerID
+			}
+		}
+		if err := s.PutWorkflow(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDualRepoBindingAndGateSafety(t *testing.T) {
+	s := dualStore(t)
+	root := dualCopy(t, s, "platform", "safe")
+	bindDualRepoTestResources(t, s, root)
+	root, _ = s.Workflow(root.ID)
+	if err := s.ValidateDualRepoReady(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("missing approver", func(t *testing.T) {
+		w, _ := s.Workflow("safe-product")
+		w.Nodes[len(w.Nodes)-1].Approvers = nil
+		if err := s.ValidateDualRepoReady(w); err == nil {
+			t.Fatal("empty approval accepted")
+		}
+	})
+	t.Run("foreign approver", func(t *testing.T) {
+		w, _ := s.Workflow("safe-product")
+		for i := range w.Nodes {
+			if w.Nodes[i].Type == "approval" {
+				w.Nodes[i].Approvers = &domain.NodeApprovers{UserIDs: []int64{99999}}
+			}
+		}
+		if err := s.ValidateDualRepoReady(w); err == nil {
+			t.Fatal("foreign approval accepted")
+		}
+	})
+	t.Run("gate bypass", func(t *testing.T) {
+		w, _ := s.Workflow("safe-product")
+		w.Edges = append(w.Edges, domain.WorkflowEdge{ID: "bypass", Source: "product-check", Target: "bypass"})
+		w.Nodes = append(w.Nodes, domain.WorkflowNode{ID: "bypass", Type: "script"})
+		if err := s.ValidateDualRepoReady(w); err == nil {
+			t.Fatal("approval bypass accepted")
+		}
+	})
+	t.Run("wrong project QA", func(t *testing.T) {
+		other := dualCopy(t, s, "other", "other")
+		w := root
+		w.Nodes = append([]domain.WorkflowNode(nil), root.Nodes...)
+		for i := range w.Nodes {
+			if w.Nodes[i].ID == "testing" {
+				w.Nodes[i].SOPWorkflowID = other.ID + "-testing"
+			}
+		}
+		if err := s.ValidateDualRepoReady(w); err == nil {
+			t.Fatal("foreign QA accepted")
+		}
+	})
+	t.Run("provenance immutable", func(t *testing.T) {
+		w, _ := s.Workflow(root.ID)
+		w.BuiltinOrigin = nil
+		if err := s.PutWorkflow(w); err != nil {
+			t.Fatal(err)
+		}
+		stored, _ := s.Workflow(w.ID)
+		if !IsDualRepo(stored) {
+			t.Fatal("provenance stripped")
+		}
+	})
+	t.Run("template direct enable denied", func(t *testing.T) {
+		if _, err := s.SetWorkflowDisabled(DualRepoFull, false); err == nil {
+			t.Fatal("generic template enabled")
+		}
+	})
+	if _, err := s.SetWorkflowDisabled(root.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := s.Workflow(root.ID)
+	w.BuiltinOrigin = nil
+	w.Nodes = append([]domain.WorkflowNode(nil), w.Nodes...)
+	for i := range w.Nodes {
+		if w.Nodes[i].ID == "start" {
+			w.Nodes[i].ExecutionRunnerID = ""
+		}
+	}
+	if err := s.PutWorkflow(w); err == nil {
+		t.Fatal("enabled copy lost mandatory resources")
+	}
+}
+
+func TestDualRepoInstallPreservesLegacyTemplates(t *testing.T) {
+	s := testStoreWithGenericTemplates(t)
+	if err := s.PutGenericTemplate(GenericTemplate{Workflow: domain.WorkflowDefinition{ID: issueFixWorkflowID, Name: "原缺陷流程", Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, v := range s.GenericTemplates() {
+		before[v.Workflow.ID] = string(mustJSON(v))
+	}
+	if err := s.InstallDualRepoTemplates(); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.GenericTemplates()) != 11 {
+		t.Fatal("four originals plus seven additions must coexist")
+	}
+	if err := s.InstallDualRepoTemplates(); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range before {
+		v, ok := s.GenericTemplateByWorkflow(id)
+		if !ok || string(mustJSON(v)) != want {
+			t.Fatalf("legacy template %s changed", id)
+		}
+	}
+}
+
+func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
+	s := dualStore(t)
+	root := dualCopy(t, s, "platform", "product-only")
+	bindDualRepoTestResources(t, s, root)
+	product, _ := s.Workflow(root.ID + "-product")
+	used := map[string]bool{}
+	for _, n := range product.Nodes {
+		if n.Type == "sop" {
+			t.Fatal("standalone product must not launch any child")
+		}
+		if n.Type == "agent" {
+			used[n.AgentID] = true
+		}
+	}
+	// Leave every unrelated stage unconfigured and disabled, as on a fresh
+	// copy. Only product retains its two role bindings and one approval.
+	for _, a := range s.Agents() {
+		if a.ProjectID == root.ProjectID && !used[a.ID] {
+			a.Model = ""
+			a.ExecutorID = ""
+			if err := s.PutAgent(a); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, w := range s.Workflows() {
+		if !IsDualRepo(w) || w.Generic || w.ProjectID != root.ProjectID || w.ID == product.ID {
+			continue
+		}
+		for i := range w.Nodes {
+			if w.Nodes[i].Type == "approval" {
+				w.Nodes[i].Approvers = nil
+			}
+		}
+		if err := s.PutWorkflow(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.SetWorkflowDisabled(product.ID, false); err != nil {
+		t.Fatal("01 independent enable:", err)
+	}
+	if _, err := s.PublishWorkflow(product.ID); err != nil {
+		t.Fatal("01 independent publish:", err)
+	}
+	product, _ = s.Workflow(product.ID)
+	if err := s.ValidateDualRepoStart(product); err != nil {
+		t.Fatal("01 independent admission:", err)
+	}
+	if err := s.ValidateDualRepoExecutionRunner(product, ""); err == nil {
+		t.Fatal("01 without a resolved runner borrowed 00's binding")
+	}
+	if err := s.ValidateDualRepoExecutionRunner(product, root.ProjectID+"-runner"); err != nil {
+		t.Fatal("01 explicitly resolved or inherited project machine:", err)
+	}
+	if err := s.ValidateDualRepoExecutionRunner(product, "other-project-runner"); err == nil {
+		t.Fatal("foreign machine accepted")
+	}
+	if err := s.ValidateDualRepoStart(root); err == nil {
+		t.Fatal("00 accepted unconfigured other stages")
+	}
+	project, _ := s.Project(root.ProjectID)
+	project.WorkflowID = product.ID
+	if err := s.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutIssue(domain.Issue{ID: "only-product-issue", ProjectID: project.ID, Title: "仅产品方案", Kind: "requirement", Status: "todo"}); err != nil {
+		t.Fatal(err)
+	}
+	issue, _ := s.Issue("only-product-issue")
+	if issue.WorkflowID != product.ID {
+		t.Fatalf("default chose %q, expected only01", issue.WorkflowID)
+	}
+	for _, w := range s.Workflows() {
+		if IsDualRepo(w) && !w.Generic && w.ID != product.ID && !w.Disabled {
+			t.Fatal("unrelated stage was enabled")
+		}
+	}
+	var runs int64
+	s.DB.Table("runs").Count(&runs)
+	if runs != 0 {
+		t.Fatal("saving a default must not dispatch 00 or any work")
+	}
+	product.Nodes[len(product.Nodes)-1].Approvers = nil
+	if err := s.ValidateDualRepoStart(product); err == nil {
+		t.Fatal("01 missing its own approval accepted")
+	}
+}

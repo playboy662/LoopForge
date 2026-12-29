@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -181,6 +182,9 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	if err := checkNodeExpectation(r, expected); err != nil {
 		return err
 	}
+	if err := e.checkProductInputs(r); err != nil {
+		return err
+	}
 	if err := e.checkDeliveryReviewer(r, nodeID, actorID, expected); err != nil {
 		return err
 	}
@@ -196,7 +200,25 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	}
 	wf := workflowForRun(e.repo, r)
 	gate := reviewNode(wf, nodeID)
-	if gate.ReviewSource != "" {
+	if technicalOriginals(wf) && nodeID == technicalGate || originalCasesV2(wf) && nodeID == caseGate {
+		if err := e.approveStageOriginals(r, nodeID, actorID, expected); err != nil {
+			return err
+		}
+	} else if caseOriginals(wf) && nodeID == caseGate {
+		if len(expected) != 1 || expected[0].NodeID != caseGate || !e.originalReviewer(r, caseGate, actorID) {
+			return errCases
+		}
+		_, batch, err := caseReceipt(r)
+		if err != nil {
+			return err
+		}
+		batch.Accepted = true
+		r.Nodes[caseCheck].ReviewBatch = batch
+	} else if originalProduct(wf) && nodeID == productGate {
+		if err := e.approveOriginals(r, actorID, expected); err != nil {
+			return err
+		}
+	} else if gate.ReviewSource != "" {
 		if len(expected) != 1 || expected[0].NodeID != nodeID || actorID <= 0 {
 			return fmt.Errorf("请在审核页明确选择本轮交付文件")
 		}
@@ -331,6 +353,9 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 			break
 		}
 	}
+	if (caseOriginals(wf) && nodeID == caseCheck) || (testConsumer(wf) && nodeID == "qa-prepare") {
+		return errCases
+	}
 	if !found || !isScriptNode(def) {
 		return fmt.Errorf("only a failed script node can be passed")
 	}
@@ -415,6 +440,11 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 	}
 	if target == "" {
 		return fmt.Errorf("reject target is required")
+	}
+	if (originalProduct(wf) && req.NodeID == productGate) || (caseOriginals(wf) && req.NodeID == caseGate) || (technicalOriginals(wf) && req.NodeID == technicalGate) {
+		if len(expected) != 1 || expected[0].NodeID != req.NodeID || !e.originalReviewer(r, req.NodeID, actorID) || reviewNode(wf, target).ID == "" || !ancestors(wf, req.NodeID)[target] {
+			return errOriginals
+		}
 	}
 	if r.Nodes[target] == nil {
 		return fmt.Errorf("reject target not found")
@@ -565,23 +595,17 @@ func (e *Engine) resumeParentAfterChildRecoveryContext(ctx context.Context, chil
 		return
 	}
 	parent, ok := e.repo.RunState(parentID)
-	if !ok || parent.Status != "failed" {
+	if !ok || parent.Status != "failed" || child.Status != "succeeded" || !parent.WorkspaceCleanedAt.IsZero() {
 		return
 	}
 	nr := parent.Nodes[nodeID]
 	if nr == nil || nr.ChildRunID != childID || nr.Status != "failed" {
 		return
 	}
-	pointsAtChild := false
-	for _, node := range parent.WorkflowSnapshot.Nodes {
-		if node.ID == nodeID {
-			pointsAtChild = strings.TrimSpace(node.SOPWorkflowID) == child.WorkflowID
-		}
-	}
-	if !pointsAtChild {
+	if !linkedSOP(parent, reviewNode(parent.WorkflowSnapshot, nodeID), child) {
 		return
 	}
-	if err := e.retryContext(ctx, parentID, nodeID, "子 LOOP "+childID+" 已恢复，父流程重新接上", "", childID); err != nil {
+	if err := e.retryContext(ctx, parentID, nodeID, "子 LOOP "+childID+" 已恢复，父流程重新接上", "", childID, NodeExpectation{NodeID: nodeID, Status: nr.Status, Attempt: nr.Attempt, ReworkCount: nr.ReworkCount}); err != nil {
 		log.Printf("resume parent %s after child %s recovery: %v", parentID, childID, err)
 		return
 	}
@@ -645,11 +669,15 @@ func (e *Engine) recoverParentLocked(ctx context.Context, child domain.Run, pend
 		return false, nil
 	}
 	parent, ok := e.repo.RunState(ec.ParentRunID)
-	if !ok || parent.Status != "failed" {
-		return false, nil
+	if !ok {
+		return true, repo.ErrRunDecisionStale
+	}
+	if parent.Status != "failed" && parent.Status != "running" {
+		return true, repo.ErrRunDecisionStale
 	}
 	n := parent.Nodes[ec.ParentNodeID]
-	if n == nil || n.ChildRunID != child.ID || n.Status != "failed" || parent.ID == child.ID || !parent.WorkspaceCleanedAt.IsZero() || parent.AdmissionState == "unstarted" {
+	node := reviewNode(parent.WorkflowSnapshot, ec.ParentNodeID)
+	if !linkedSOP(parent, node, child) || parent.PauseRequested || parent.CancelRequested || !parent.WorkspaceCleanedAt.IsZero() || parent.AdmissionState == "unstarted" {
 		return true, repo.ErrRunDecisionStale
 	}
 	for _, c := range pending {
@@ -657,12 +685,44 @@ func (e *Engine) recoverParentLocked(ctx context.Context, child domain.Run, pend
 			return true, repo.ErrRunDecisionStale
 		}
 	}
-	for _, node := range parent.WorkflowSnapshot.Nodes {
-		if node.ID == ec.ParentNodeID && strings.TrimSpace(node.SOPWorkflowID) == child.WorkflowID {
-			return true, e.retryLocked(ctx, parent.ID, node.ID, "子 LOOP "+child.ID+" 已申请恢复，父流程重新接上", "", child.ID, append(pending, child))
+	if parent.Status == "running" && n.Status == "running" {
+		// A live waiter still follows normal child gate decisions. Do not
+		// race a terminal outcome it may have just read before retrying.
+		cur, ok := e.repo.RunProgress(child.ID)
+		if !ok || domain.TerminalRunStatus(cur.Status) {
+			return true, repo.ErrRunDecisionStale
 		}
+		return false, nil
 	}
-	return true, repo.ErrRunDecisionStale
+	if n.Status != "failed" || n.Attempt < 1 || !replayUpstreamSucceeded(parent, node.ID) {
+		return true, repo.ErrRunDecisionStale
+	}
+	reason := "子 LOOP " + child.ID + " 已申请恢复，父流程重新接上"
+	pending = append(pending, child)
+	if parent.Status == "failed" {
+		return true, e.retryLocked(ctx, parent.ID, node.ID, reason, "", child.ID, pending, NodeExpectation{NodeID: node.ID, Status: n.Status, Attempt: n.Attempt, ReworkCount: n.ReworkCount})
+	}
+	// A sibling still owns its slot. Re-arm only the failed LOOP node,
+	// preserving every other attempt and the scheduler's live lease.
+	if err := forbidClosedGongfengIssue(e.repo, parent); err != nil {
+		return true, err
+	}
+	if err := e.validateExecutionReconnect(parent, node.ID); err != nil {
+		return true, err
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	n.Status, n.Error, n.Activity, n.Output, n.FinishedAt = "pending", "", "", "", time.Time{}
+	e.event(&parent, node.ID, "node.retry_requested", reason)
+	if err := e.repo.PutRecoveredRun(parent, pending); err != nil {
+		return true, err
+	}
+	for _, c := range pending {
+		e.publish(c.ID)
+	}
+	e.publish(parent.ID)
+	return true, nil
 }
 
 func (e *Engine) retryLocked(ctx context.Context, runID, nodeID, reason, humanContext, keepChildRunID string, pendingChildren []domain.Run, expected ...NodeExpectation) error {
@@ -689,6 +749,9 @@ func (e *Engine) retryLocked(ctx context.Context, runID, nodeID, reason, humanCo
 	}
 	if err := CheckRetryTarget(r, nodeID, expected); err != nil {
 		return err
+	}
+	if keepChildRunID != "" && (r.Nodes[nodeID] == nil || r.Nodes[nodeID].ChildRunID != keepChildRunID || r.Status != "failed" || !r.WorkspaceCleanedAt.IsZero() || r.CancelRequested || r.PauseRequested) {
+		return repo.ErrRunDecisionStale
 	}
 	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
 		return err
@@ -773,7 +836,7 @@ func (e *Engine) retryLocked(ctx context.Context, runID, nodeID, reason, humanCo
 			e.sandboxes.DiscardRunContainer(context.Background(), runID)
 		}
 	}
-	if managedDelivery(r.WorkflowSnapshot) {
+	if managedDelivery(r.WorkflowSnapshot) || originalProduct(r.WorkflowSnapshot) || caseOriginals(r.WorkflowSnapshot) || technicalOriginals(r.WorkflowSnapshot) {
 		affected := descendants(r.WorkflowSnapshot, nodeID)
 		affected[nodeID] = true
 		if err := discardReviewDrafts(&r, affected); err != nil {
@@ -1150,6 +1213,19 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	if err := e.resolveDelivery(&latest, r.RepositoryContexts(), r.ExecutionContext); err != nil {
 		return err
 	}
+	// A pending or accepted receipt freezes the files the reviewer saw. Adopt
+	// a changed display contract only when its producer is explicitly reworked.
+	for _, old := range r.WorkflowSnapshot.Nodes {
+		if old.Type != "approval" || old.ReviewSource == "" || r.Nodes[old.ReviewSource] == nil || r.Nodes[old.ReviewSource].ReviewBatch == nil {
+			continue
+		}
+		next := reviewNode(latest, old.ID)
+		before, beforeErr := domain.ReviewDocumentOutputs(r.WorkflowSnapshot, old)
+		after, afterErr := domain.ReviewDocumentOutputs(latest, next)
+		if !reflect.DeepEqual(old.ReviewDocuments, next.ReviewDocuments) || !reflect.DeepEqual(before, after) || beforeErr != nil || afterErr != nil {
+			return fmt.Errorf("节点 %s 已有送审或已批原件，不能替换展示清单；请按原批处理或退回原件来源重做", old.ID)
+		}
+	}
 	// A route decision refers to edges in the frozen snapshot. Replacing that
 	// graph while preserving completed nodes could activate the wrong branch.
 	for _, nr := range r.Nodes {
@@ -1235,6 +1311,17 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	for _, node := range latest.Nodes {
 		if r.Nodes[node.ID] == nil {
 			r.Nodes[node.ID] = &domain.NodeRun{NodeID: node.ID, Status: "pending"}
+		}
+		old := reviewNode(r.WorkflowSnapshot, node.ID)
+		nr := r.Nodes[node.ID]
+		if old.Type == "sop" && node.Type == "sop" && old.SOPWorkflowID != node.SOPWorkflowID && nr.ChildRunID != "" {
+			child, exists := e.repo.RunState(nr.ChildRunID)
+			if !exists || !linkedSOP(r, old, child) || originalHandoff(r.WorkflowSnapshot) || originalHandoff(child.WorkflowSnapshot) || !r.PauseRequested || !domain.TerminalRunStatus(child.Status) {
+				return fmt.Errorf("不能更换已关联的子流程；请先完成原子流程或创建新的运行")
+			}
+			// Only an explicit refresh of an ordinary paused LOOP may detach
+			// its finished child. Normal recovery always requires the old link.
+			nr.ChildRunID = ""
 		}
 	}
 	latest.RoutingRoleFingerprints = captureRoutingRoleFingerprints(e.repo, latest)
@@ -1482,6 +1569,10 @@ func overlayLatestNodeBindings(st *repo.Store, r *domain.Run, nodeIDs map[string
 		n.AgentID, n.ExecutorID = src.AgentID, src.ExecutorID
 		n.NodePrompt = src.NodePrompt
 		n.ArtifactOutputs = src.ArtifactOutputs
+		if n.Type == "approval" && nodeIDs[n.ReviewSource] {
+			n.ReviewDocuments = slices.Clone(src.ReviewDocuments)
+			n.TaskPrompt = src.TaskPrompt
+		}
 		n.OnFailure, n.RejectTo = src.OnFailure, src.RejectTo
 		n.RetryStrategy, n.CarryOver = src.RetryStrategy, src.CarryOver
 		if src.MaxAttempts > n.MaxAttempts {

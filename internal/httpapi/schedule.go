@@ -404,6 +404,11 @@ func scheduleUserName(user domain.User) string {
 
 func validateScheduleReferenceEnabled(st *repo.Store, projectID string, ref domain.AssistantReference) error {
 	id := strings.TrimSpace(ref.ID)
+	if kind := map[string]string{"agent": "agents", "skill": "skills", "sop": "workflows"}[ref.Type]; kind != "" {
+		if err := st.ValidateProjectPrivateAsset(kind, id, projectID); err != nil {
+			return err
+		}
+	}
 	switch strings.TrimSpace(ref.Type) {
 	case "skill":
 		if skill, ok := st.Skill(id); ok && skill.Disabled {
@@ -453,7 +458,12 @@ func (h *scheduleHandlers) validateScheduleJobAssetsEnabled(job domain.ScheduleJ
 	refs := job.References
 	if job.SharedTaskID != "" {
 		if version, err := h.repo.SharedScheduleVersion(job.SharedTaskID, job.SharedTaskVersion); err == nil {
-			refs = version.References
+			refs, err = h.repo.ResolveSharedScheduleCopies(version, job.ProjectID, append([]domain.AssistantReference{}, job.References...))
+			if err != nil {
+				return err
+			}
+		} else {
+			return err
 		}
 	}
 	return h.validateScheduleReferencesEnabled(job.ProjectID, refs, nil, true)
@@ -726,7 +736,7 @@ func (h *scheduleHandlers) startBaselineAlignRun(job domain.ScheduleJob, repo do
 	return run.ID, nil
 }
 
-const baselineAlignWorkflowVersion = 8
+const baselineAlignWorkflowVersion = repo.BaselineAlignWorkflowVersion
 
 func alignWorkflowUsesPlatformAgent(wf domain.WorkflowDefinition) bool {
 	for _, n := range wf.Nodes {
@@ -736,29 +746,6 @@ func alignWorkflowUsesPlatformAgent(wf domain.WorkflowDefinition) bool {
 	}
 	return false
 }
-
-// baselineAlignVerifyScript is the hard gate after the resolve agent: the run
-// only finishes (and the platform pushes the baseline) when a real merge
-// commit exists and no unresolved conflicts / markers remain. Plan-only
-// output is rejected back to the resolve node automatically.
-// git diff --check also reports trailing whitespace; only leftover conflict
-// markers fail the gate, so a whitespace-only warning cannot stall the schedule.
-const baselineAlignVerifyScript = `set -e
-if git diff --name-only --diff-filter=U | grep -q .; then echo "仍有未解决冲突（git status 显示 unmerged）"; exit 1; fi
-p=$(git log -1 --format=%P 2>/dev/null || true)
-case "$p" in *\ *) ;; *) echo "HEAD 不是合并提交：尚未实际执行 git merge，只输出了计划"; exit 1;; esac
-check=$(git diff --check HEAD^ HEAD || true)
-markers=$(printf '%s\n' "$check" | grep 'leftover conflict marker' || true)
-if [ -n "$markers" ]; then
-  echo "提交中残留冲突标记，请逐块解决后再提交"
-  printf '%s\n' "$check"
-  exit 1
-fi
-if [ -n "$check" ]; then
-  echo "提示：合并提交含空白类 diff --check 告警，不阻断基线合入"
-  printf '%s\n' "$check"
-fi
-echo "校验通过：HEAD 为合并提交，无未解决冲突与残留标记"`
 
 func (h *scheduleHandlers) ensureBaselineAlignAgent() bool {
 	if err := h.repo.PutAgent(repo.BaselineAlignResolverAgent()); err != nil {
@@ -780,34 +767,7 @@ func (h *scheduleHandlers) ensureBaselineAlignWorkflow(_ domain.ScheduleJob) boo
 	if _, ok := h.repo.Sandbox(repo.DefaultSandboxProfileID); !ok {
 		return false
 	}
-	now := time.Now().UTC()
-	wf := domain.WorkflowDefinition{
-		ID:               engine.BaselineAlignWorkflowID,
-		Name:             "对齐默认分支到基线",
-		ProjectID:        "platform",
-		Version:          baselineAlignWorkflowVersion,
-		Status:           "published",
-		Description:      "定时任务开工前把默认分支合入集成分支。全平台共用对齐角色实际执行 merge，平台校验后自动合入基线，无需人工确认。",
-		SandboxProfileID: repo.DefaultSandboxProfileID,
-		Nodes: []domain.WorkflowNode{
-			{ID: "resolve", Name: "解决冲突", Type: "agent", AgentID: engine.BaselineAlignAgentID, MaxAttempts: 2, MaxReworks: 2, RejectTo: "resolve", Position: domain.Position{X: 80, Y: 80}},
-			{
-				ID: "verify", Name: "校验真实合并", Type: "script",
-				ScriptLanguage: "shell", Script: baselineAlignVerifyScript, ExecutionScope: domain.ExecutionScopeRepositories,
-				MaxAttempts: 1, MaxReworks: 2, OnFailure: "reject", RejectTo: "resolve", Position: domain.Position{X: 360, Y: 80},
-			},
-		},
-		Edges: []domain.WorkflowEdge{
-			{ID: "e-align-1", Source: "resolve", Target: "verify"},
-		},
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if old, ok := h.repo.Workflow(engine.BaselineAlignWorkflowID); ok {
-		wf.CreatedAt = old.CreatedAt
-		wf.Revision = old.Revision
-	}
-	if err := h.repo.PutWorkflow(wf); err != nil {
+	if err := h.repo.PutBaselineAlignWorkflow(); err != nil {
 		log.Printf("baseline align workflow upsert failed: %v", err)
 		return false
 	}

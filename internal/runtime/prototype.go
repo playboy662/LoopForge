@@ -25,7 +25,7 @@ import (
 const prototypeServer = "loopforge-prototype"
 const prototypePath = ".loopforge-delivery/draft/prototype/index.html"
 
-var prototypeTools = []string{"prototype_open", "prototype_snapshot", "prototype_click", "prototype_fill", "prototype_key", "prototype_viewport", "prototype_screenshot"}
+var prototypeTools = []string{"prototype_open", "prototype_reload", "prototype_snapshot", "prototype_click", "prototype_fill", "prototype_key", "prototype_viewport", "prototype_screenshot"}
 
 //go:embed prototype_browser.cjs
 var prototypeBrowser string

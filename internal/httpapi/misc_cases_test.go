@@ -42,11 +42,14 @@ func cvBMiscContext(method, path string) (*gin.Context, *httptest.ResponseRecord
 }
 
 func TestMiscScheduleRemainingHelpersAndHTTP(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	cvBGiveCodeBuddyKey(t, &f)
+	if err := f.s.PutProject(domain.Project{ID: "cvb-misc-project", Key: "CMP", Name: "misc", OwnerID: f.user.ID}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.s.PutWorkflow(domain.WorkflowDefinition{
-		ID: "cvb-misc-wf", Name: "misc workflow", ProjectID: "platform",
-		Status: "published", Version: 1, SandboxProfileID: "test-native",
+		ID: "cvb-misc-wf", Name: "misc workflow", ProjectID: "cvb-misc-project",
+		Status: "published", Version: 1, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "cvb-misc-project"),
 		Nodes: []domain.WorkflowNode{{ID: "approve", Name: "approve", Type: "approval", MaxAttempts: 1}},
 	}); err != nil {
 		t.Fatal(err)
@@ -150,10 +153,10 @@ func TestMiscScheduleRemainingHelpersAndHTTP(t *testing.T) {
 		t.Fatalf("default base branch = %+v", got)
 	}
 
-	if alignWorkflowUsesPlatformAgent(domain.WorkflowDefinition{}) {
+	if alignWorkflowUsesPlatformAgent(domain.WorkflowDefinition{ProjectID: "platform"}) {
 		t.Fatal("empty workflow uses align agent")
 	}
-	if !alignWorkflowUsesPlatformAgent(domain.WorkflowDefinition{Nodes: []domain.WorkflowNode{
+	if !alignWorkflowUsesPlatformAgent(domain.WorkflowDefinition{ProjectID: "platform", Nodes: []domain.WorkflowNode{
 		{ID: "other", Type: "agent", AgentID: engine.BaselineAlignAgentID},
 		{ID: "resolve", Type: "agent", AgentID: engine.BaselineAlignAgentID},
 	}}) {
@@ -228,9 +231,15 @@ func TestMiscScheduleRemainingHelpersAndHTTP(t *testing.T) {
 		t.Fatalf("no-op baseline guard = %+v, %v", blocked, err)
 	}
 
+	if err := f.s.PutProject(domain.Project{ID: "cvb-owner-preserve-project", Name: "Owner preservation", OwnerID: f.user.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "cvb-owner-preserve-workflow", Name: "Preserve", ProjectID: "cvb-owner-preserve-project", AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}); err != nil {
+		t.Fatal(err)
+	}
 	preserved := domain.ScheduleJob{
-		ID: "cvb-owner-preserve", Name: "preserve", ProjectID: "missing-project",
-		WorkflowID: "cvb-misc-wf", IntervalSec: 60, OwnerUserID: f.user.ID,
+		ID: "cvb-owner-preserve", Name: "preserve", ProjectID: "cvb-owner-preserve-project",
+		WorkflowID: "cvb-owner-preserve-workflow", IntervalSec: 60, OwnerUserID: f.user.ID,
 	}
 	if err := f.s.PutScheduleJob(preserved); err != nil {
 		t.Fatal(err)
@@ -245,7 +254,7 @@ func TestMiscScheduleRemainingHelpersAndHTTP(t *testing.T) {
 
 func TestMiscProjectPlaybooksPermissionsAndAssignments(t *testing.T) {
 	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	member := domain.User{ID: 7102, LoginName: "cvb-member", ChineseName: "成员"}
 	outsider := domain.User{ID: 7103, LoginName: "cvb-outsider"}
 	if err := f.s.PutUser(member); err != nil {
@@ -260,7 +269,7 @@ func TestMiscProjectPlaybooksPermissionsAndAssignments(t *testing.T) {
 	}
 	if err := f.s.PutWorkflow(domain.WorkflowDefinition{
 		ID: "cvb-playbook-wf", Name: "playbook", ProjectID: "platform",
-		Status: "published", Version: 1, SandboxProfileID: "test-native",
+		Status: "published", Version: 1, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "platform"),
 		Nodes: []domain.WorkflowNode{{ID: "approve", Name: "approve", Type: "approval", MaxAttempts: 1}},
 	}); err != nil {
 		t.Fatal(err)
@@ -382,7 +391,7 @@ func TestMiscProjectPlaybooksPermissionsAndAssignments(t *testing.T) {
 
 func TestMiscRoomAuthorizationRosterAndSuccessHTTP(t *testing.T) {
 	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	owner := domain.User{ID: 7201, LoginName: "owner", ChineseName: "所有者"}
 	viewer := domain.User{ID: 7202, LoginName: "viewer", ChineseName: "只读"}
 	member := domain.User{ID: 7203, LoginName: "member"}
@@ -408,7 +417,7 @@ func TestMiscRoomAuthorizationRosterAndSuccessHTTP(t *testing.T) {
 	}
 	if err := f.s.PutWorkflow(domain.WorkflowDefinition{
 		ID: "cvb-room-wf", Name: "room workflow", ProjectID: project.ID,
-		Status: "published", Version: 1, SandboxProfileID: "test-native",
+		Status: "published", Version: 1, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes: []domain.WorkflowNode{{ID: "approve", Name: "approve", Type: "approval", MaxAttempts: 1}},
 	}); err != nil {
 		t.Fatal(err)

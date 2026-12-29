@@ -18,11 +18,14 @@ import (
 )
 
 type dispatchRequest struct {
-	Language                                          string
-	IssueID, WorkflowID, ScheduleJobID, TriggerOrigin string
-	WorkspaceRunID                                    string
-	Rerun                                             bool
-	TriggerUserID                                     int64
+	RetryTaskID                                                                                                string
+	TechnicalRunID, TechnicalReviewDigest                                                                      string
+	CasesRunID, CasesReviewDigest, DevelopmentRunID, TestPackagesArtifactID, ProductRunID, ProductReviewDigest string
+	Language                                                                                                   string
+	IssueID, WorkflowID, ScheduleJobID, TriggerOrigin                                                          string
+	WorkspaceRunID                                                                                             string
+	Rerun                                                                                                      bool
+	TriggerUserID                                                                                              int64
 	// ChatOrigin is the IM conversation the start was requested in; the
 	// run's progress goes back there.
 	ChatOrigin *domain.BotChatOrigin
@@ -119,7 +122,11 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	workflowID := selectedIssueWorkflow(d.repo, project, issue, req.WorkflowID)
 	if workflowID == "" {
-		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, locale.Language(req.Language).Text("缺陷未配置可用流程，请先选择 LOOP", "Select an available LOOP for this defect first.")}
+		message := locale.Language(req.Language).Text("缺陷未配置可用流程，请先选择 LOOP", "Select an available LOOP for this defect first.")
+		if domain.IsRequirementWorkItem(issue) {
+			message = locale.Language(req.Language).Text("需求未配置可用流程，请先配置或选择 LOOP", "Configure or select an available LOOP for this requirement first.")
+		}
+		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, message}
 	}
 	wf, ok := d.repo.Workflow(workflowID)
 	if !ok {
@@ -157,10 +164,33 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, "该需求已经跑过 LOOP"}
 	}
 	if !scheduled && !req.Rerun && hasSameSOP {
+		for _, task := range d.repo.Tasks() {
+			if task.IssueID != issue.ID || task.WorkflowID != workflowID {
+				continue
+			}
+			if task.Status == "failed" && task.RunID == "" && task.StartFailure != nil {
+				return issueDispatchPlan{}, apperr.New(apperr.Conflict, "这条 LOOP 曾派发但启动失败，未创建运行："+task.StartFailure.Reason+" 请在需求页核对失败记录后明确重试。").With("taskId", task.ID).With("startFailure", task.StartFailure)
+			}
+			break
+		}
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, "该需求的这条 LOOP 已经跑过，如需重新执行请明确选择重新运行"}
 	}
 	if req.Rerun && !hasSameSOP {
 		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "该需求尚未运行这条 LOOP，不能使用重新运行"}
+	}
+	if req.Rerun && req.RetryTaskID == "" {
+		for _, task := range d.repo.Tasks() {
+			if task.IssueID != issue.ID || task.WorkflowID != workflowID {
+				continue
+			}
+			if task.Status == "failed" && task.RunID == "" && task.StartFailure != nil && task.DispatchInput != nil {
+				return issueDispatchPlan{}, apperr.New(apperr.Conflict, "请从需求页按原失败任务明确恢复，以保留原参数；不能改用普通重新运行绕过失败代次校验").With("taskId", task.ID)
+			}
+			if task.RetryOfTaskID != "" && (task.Status == "queued" || task.Status == "dispatched" || task.Status == "running") {
+				return issueDispatchPlan{}, HTTPError{http.StatusConflict, "该失败派发正在恢复，请刷新需求页核对运行记录"}
+			}
+			break
+		}
 	}
 	repositoryIDs := issue.EffectiveRepositoryIDs()
 	planOnly := workflowID == repo.DeliveryProductID || workflowID == repo.DeliveryArchitectureID
@@ -215,12 +245,20 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		req.WorkspaceRunID = ""
 	}
 	execution := domain.TelemetryContext{
+		TechnicalRunID: req.TechnicalRunID, TechnicalReviewDigest: req.TechnicalReviewDigest,
 		ConfirmedRequirement: strings.TrimSpace(req.Clarification),
-		ProductTarget:        module,
-		Language:             req.Language,
-		ProjectID:            issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
+		CasesRunID:           req.CasesRunID, CasesReviewDigest: req.CasesReviewDigest, DevelopmentRunID: req.DevelopmentRunID, TestPackagesArtifactID: req.TestPackagesArtifactID, ProductRunID: req.ProductRunID, ProductReviewDigest: req.ProductReviewDigest,
+		ProductTarget: module,
+		Language:      req.Language,
+		ProjectID:     issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
 		ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: req.WorkspaceRunID,
 		IssueRunnerID: strings.TrimSpace(issue.ExecutionRunnerID),
+	}
+	if req.ProductRunID != "" || req.TechnicalRunID != "" || req.CasesRunID != "" {
+		execution.WorkspaceRunID = ""
+	}
+	if _, err := d.engine.ApprovedProductInputs(wf, &execution); err != nil {
+		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 	}
 	return issueDispatchPlan{
 		project: project, workflowID: workflowID, repositories: repositories, execution: execution,
@@ -276,6 +314,10 @@ func issueRunInput(issue domain.Issue, agreed string, languages ...locale.Langua
 }
 
 func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
+	var restoreErr error
+	if req, restoreErr = restoreDispatchInput(d, req); restoreErr != nil {
+		return domain.Task{}, restoreErr
+	}
 	issue, responsibleUserID, err := loadIssueForDispatch(d, req.IssueID, false, locale.Language(req.Language))
 	if err != nil {
 		return domain.Task{}, err
@@ -286,6 +328,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	}
 	// A delivery entry references a project-local QA stage. Check it before
 	// reserving a task or changing an issue, even when the UI skipped preview.
+	originalInput := dispatchInput(req, plan.workflowID)
 	req.WorkspaceRunID = plan.execution.WorkspaceRunID
 	if wf, ok := d.repo.Workflow(plan.workflowID); ok && (repo.IsFullDelivery(wf) || repo.IsDeliveryStage(wf.ID)) {
 		if _, err := d.engine.PreflightSOPDefinition(context.Background(), wf, plan.repositories, plan.execution); err != nil {
@@ -347,6 +390,10 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	if req.Rerun {
 		taskID, dispatchMode = fmt.Sprintf("task-%d", time.Now().UnixNano()), "rerun"
 	}
+	if req.RetryTaskID != "" {
+		sum := sha256.Sum256([]byte(issue.ID + "\n" + workflowID + "\n" + req.RetryTaskID))
+		taskID, dispatchMode = fmt.Sprintf("task-recovery-%x", sum[:12]), "rerun"
+	}
 	triggerOrigin := strings.TrimSpace(req.TriggerOrigin)
 	if triggerOrigin == "" {
 		if scheduled {
@@ -360,8 +407,18 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		displayRepository = repositories[0]
 	}
 	task := domain.Task{ID: taskID, IssueID: issue.ID, AgentID: issue.AssigneeID, WorkflowID: workflowID, Status: "queued", Repository: displayRepository, DispatchMode: dispatchMode, ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), TriggerOrigin: triggerOrigin}
-	stored, created, err := d.repo.ReserveIssueDispatch(task)
+	task.DispatchInput, task.RetryOfTaskID = originalInput, req.RetryTaskID
+	var stored domain.Task
+	var created bool
+	if req.RetryTaskID != "" {
+		stored, created, err = d.repo.ReserveUnstartedIssueRecovery(task)
+	} else {
+		stored, created, err = d.repo.ReserveIssueDispatch(task)
+	}
 	if err != nil {
+		if errors.Is(err, repo.ErrIssueRecoveryStale) {
+			return domain.Task{}, HTTPError{http.StatusConflict, err.Error()}
+		}
 		if errors.Is(err, repo.ErrIssueNotFound) {
 			return domain.Task{}, HTTPError{http.StatusNotFound, err.Error()}
 		}
@@ -379,9 +436,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			current.Status = "in_progress"
 			return nil
 		}); err != nil {
-			task.Status = "failed"
-			_ = d.repo.PutTask(task)
-			return domain.Task{}, err
+			return domain.Task{}, recordDispatchStartFailure(d, task, err)
 		}
 	}
 	exec := plan.execution
@@ -407,15 +462,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			}
 			return domain.Task{}, err
 		}
-		task.Status = "failed"
-		_ = d.repo.PutTask(task)
-		_, _ = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
-			if current.LatestTaskID == task.ID {
-				current.Status = "blocked"
-			}
-			return nil
-		})
-		return domain.Task{}, err
+		return domain.Task{}, recordDispatchStartFailure(d, task, err)
 	}
 	if exec.BotOriginID != "" {
 		origin.RunID = run.ID

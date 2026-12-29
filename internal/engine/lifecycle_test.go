@@ -179,12 +179,12 @@ func TestCancelRejectsCompletedFailure(t *testing.T) {
 func TestFinishStopsScheduler(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "finish-stop", Name: "finish stop", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "finish-stop", Name: "finish stop", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1},
 	}}
 	if err := s.PutWorkflow(wf); err != nil {

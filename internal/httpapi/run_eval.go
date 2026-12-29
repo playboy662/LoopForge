@@ -275,165 +275,18 @@ func (h *runsHandlers) applyRunEval(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": "请选择要应用的建议"})
 		return
 	}
-	projectID := run.ExecutionContext.ProjectID
-	changed := false
-	for i, item := range rec.Result.Recommendations {
-		if !wanted[item.ID] {
-			continue
-		}
-		if item.Status == domain.RunEvalRecApplied {
-			continue
-		}
-		if !item.Applyable() {
-			rec.Result.Recommendations[i].ApplyError = "这条建议只能查看，不能一键应用"
-			changed = true
-			continue
-		}
-		applied, err := h.applyOneRecommendation(run, projectID, item)
-		if err != nil {
-			rec.Result.Recommendations[i].ApplyError = err.Error()
-			changed = true
-			continue
-		}
-		now := time.Now().UTC()
-		applied.Status = domain.RunEvalRecApplied
-		applied.AppliedAt = &now
-		applied.ApplyError = ""
-		rec.Result.Recommendations[i] = applied
-		changed = true
+	if !h.requireProjectWriter(c, run.ExecutionContext.ProjectID) {
+		return
 	}
-	if changed {
-		if err := h.repo.PutRunEval(rec); err != nil {
-			respond(c, err)
-			return
-		}
+	allowed, restricted := h.visibleProjectIDSet(c.Request)
+	applied, err := h.repo.ApplyRunEvalRecommendations(id, rec.ID, wanted, func(project string, shared bool) bool {
+		return !restricted || shared || allowed[project]
+	})
+	if err != nil {
+		respond(c, err)
+		return
 	}
-	c.JSON(http.StatusOK, rec)
-}
-
-func (h *runsHandlers) applyOneRecommendation(run domain.Run, projectID string, rec domain.RunEvalRecommendation) (domain.RunEvalRecommendation, error) {
-	action := domain.NormalizeRunEvalAction(rec.Target, rec.Action)
-	switch {
-	case strings.HasPrefix(action, "workflow."):
-		// Model output can name a node instead of the SOP; use the run's SOP then.
-		workflowID := run.WorkflowID
-		if _, ok := h.repo.Workflow(strings.TrimSpace(rec.TargetID)); ok {
-			workflowID = strings.TrimSpace(rec.TargetID)
-		}
-		wf, err := h.ensureProjectWorkflow(run, projectID, workflowID)
-		if err != nil {
-			return rec, err
-		}
-		if err := runeval.ApplyRecommendation(rec, &wf, nil); err != nil {
-			return rec, err
-		}
-		if err := h.repo.PutWorkflow(wf); err != nil {
-			return rec, err
-		}
-		rec.AppliedTargetID = wf.ID
-		return rec, nil
-	case strings.HasPrefix(action, "agent."):
-		// Model output can name a node instead of the role; use the node's role then.
-		agentID := strings.TrimSpace(rec.TargetID)
-		if _, ok := h.repo.Agent(agentID); !ok {
-			agentID = firstNonEmpty(agentIDFromRun(run, rec.NodeID), agentID)
-		}
-		agent, err := h.ensureProjectAgent(run, projectID, agentID)
-		if err != nil {
-			return rec, err
-		}
-		if err := runeval.ApplyRecommendation(rec, nil, &agent); err != nil {
-			return rec, err
-		}
-		// Applying a recommendation edits the role, so it is a new version, the
-		// same as saving the role from its editor. Without the bump the previous
-		// revision and this one share a version number and cannot be told apart.
-		if agent.Version < 1 {
-			agent.Version = 1
-		} else {
-			agent.Version++
-		}
-		if err := h.repo.PutAgent(agent); err != nil {
-			return rec, err
-		}
-		rec.AppliedTargetID = agent.ID
-		return rec, nil
-	default:
-		return rec, fmt.Errorf("unsupported action")
-	}
-}
-
-func (h *runsHandlers) ensureProjectWorkflow(run domain.Run, projectID, workflowID string) (domain.WorkflowDefinition, error) {
-	wf, ok := h.repo.Workflow(workflowID)
-	if !ok {
-		if run.WorkflowSnapshot.ID != "" {
-			wf, ok = run.WorkflowSnapshot, true
-		}
-	}
-	if !ok {
-		return domain.WorkflowDefinition{}, fmt.Errorf("LOOP %q 不存在", workflowID)
-	}
-	if strings.TrimSpace(wf.Name) == "" {
-		wf.Name = firstNonEmpty(wf.ID, "workflow")
-	}
-	if !wf.Generic && (wf.ProjectID == "" || wf.ProjectID == projectID) {
-		return wf, nil
-	}
-	cloneID := runeval.CloneID(wf.ID, firstNonEmpty(projectID, "copy"))
-	if existing, exists := h.repo.Workflow(cloneID); exists {
-		return existing, nil
-	}
-	wf.ID = cloneID
-	wf.Name = strings.TrimSpace(wf.Name) + "（评测副本）"
-	wf.ProjectID = projectID
-	wf.Generic = false
-	wf.Shared = false
-	wf.Status, wf.Version, wf.Revision = "draft", 1, 0
-	wf.CreatedAt, wf.UpdatedAt = time.Time{}, time.Time{}
-	if err := h.repo.PutWorkflow(wf); err != nil {
-		return domain.WorkflowDefinition{}, err
-	}
-	stored, _ := h.repo.Workflow(cloneID)
-	return stored, nil
-}
-
-func (h *runsHandlers) ensureProjectAgent(run domain.Run, projectID, agentID string) (domain.AgentDefinition, error) {
-	agent, ok := h.repo.Agent(agentID)
-	if !ok {
-		return domain.AgentDefinition{}, fmt.Errorf("角色 %q 不存在", agentID)
-	}
-	// A platform role (no project) is used by every project, so a project's
-	// evaluation edits a project copy, as for shared roles.
-	if !agent.Shared && agent.ProjectID == projectID {
-		return agent, nil
-	}
-	cloneID := runeval.CloneID(agent.ID, firstNonEmpty(projectID, "copy"))
-	if existing, exists := h.repo.Agent(cloneID); exists {
-		return existing, nil
-	}
-	agent.ID = cloneID
-	agent.Name = strings.TrimSpace(agent.Name) + "（评测副本）"
-	agent.ProjectID = projectID
-	agent.Shared = false
-	agent.Version = 1
-	agent.UpdatedAt = time.Time{}
-	if err := h.repo.PutAgent(agent); err != nil {
-		return domain.AgentDefinition{}, err
-	}
-	if wf, err := h.ensureProjectWorkflow(run, projectID, run.WorkflowID); err == nil {
-		changed := false
-		for i, node := range wf.Nodes {
-			if node.AgentID == agentID {
-				wf.Nodes[i].AgentID = cloneID
-				changed = true
-			}
-		}
-		if changed {
-			_ = h.repo.PutWorkflow(wf)
-		}
-	}
-	stored, _ := h.repo.Agent(cloneID)
-	return stored, nil
+	c.JSON(http.StatusOK, applied)
 }
 
 func agentIDFromRun(run domain.Run, nodeID string) string {

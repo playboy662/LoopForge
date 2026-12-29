@@ -41,7 +41,7 @@ func TestCatalogRepositoryAgentAndAssetBranches(t *testing.T) {
 		{http.MethodGet, "/api/agents/cvb-agent/revisions", nil, 200},
 		{http.MethodGet, "/api/agents/cvb-agent/revisions/missing", nil, 404},
 		{http.MethodPost, "/api/agents/cvb-agent/clone", map[string]any{}, 400},
-		{http.MethodPost, "/api/agents/cvb-agent/clone", map[string]any{"id": "clone", "name": "Clone", "projectId": "missing"}, 404},
+		{http.MethodPost, "/api/agents/cvb-agent/clone", map[string]any{"id": "clone", "name": "Clone", "projectId": "missing"}, 409},
 		{http.MethodPost, "/api/agents/cvb-agent/clone", map[string]any{"id": "cvb-agent-clone", "name": "Clone", "projectId": "cvb-other"}, 201},
 		{http.MethodPost, "/api/agents/cvb-agent-clone/enabled", map[string]bool{"enabled": false}, 200},
 		{http.MethodDelete, "/api/agents/cvb-agent-clone", nil, 204},
@@ -72,6 +72,16 @@ func TestCatalogRepositoryAgentAndAssetBranches(t *testing.T) {
 	agent, _ := f.s.Agent("cvb-agent")
 	agent.Rules = []string{"cvb-rule"}
 	agent.Skills = []string{"cvb-skill"}
+	rule, _ := f.s.Rule("cvb-rule")
+	rule.Shared = true
+	if err := f.s.PutRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	skill, _ := f.s.Skill("cvb-skill")
+	skill.Shared = true
+	if err := f.s.PutSkill(skill); err != nil {
+		t.Fatal(err)
+	}
 	agent.Shared = true
 	if err := f.s.PutAgent(agent); err != nil {
 		t.Fatal(err)
@@ -87,7 +97,7 @@ func TestCatalogRepositoryAgentAndAssetBranches(t *testing.T) {
 	if rec := cvBRequest(t, f, http.MethodPut, "/api/rules", map[string]any{"id": "cvb-rule", "name": "Rule", "projectId": "cvb-cat", "shared": false}, true); rec.Code != 409 {
 		t.Errorf("unshare referenced rule = %d: %s", rec.Code, rec.Body.String())
 	}
-	if err := f.s.PutScheduleJob(domain.ScheduleJob{ID: "cvb-shared-agent-job", Name: "Shared agent job", ProjectID: "cvb-cat", SkipDispatch: true, AssistantPrompt: "inspect", References: []domain.AssistantReference{{Type: "agent", ID: agent.ID}}}); err != nil {
+	if err := putHistoricalHTTPPayload(f.s, "schedule_jobs", "cvb-shared-agent-job", "Shared agent job", domain.ScheduleJob{ID: "cvb-shared-agent-job", Name: "Shared agent job", ProjectID: "cvb-cat", SkipDispatch: true, AssistantPrompt: "inspect", References: []domain.AssistantReference{{Type: "agent", ID: agent.ID}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.PublishSharedSchedule("cvb-shared-agent-job", "cvb-cat", domain.SharedScheduleVersion{Name: "Shared agent", Prompt: "inspect"}, 0); err != nil {
@@ -337,10 +347,10 @@ func TestCatalogMoreHTTPBranches(t *testing.T) {
 		t.Fatalf("deleted repository lookup = %d", rec.Code)
 	}
 
-	if err := f.s.PutRule(domain.RuleDefinition{ID: "cvb-http-rule", Name: "Rule", ProjectID: "cvb-http-a"}); err != nil {
+	if err := f.s.PutRule(domain.RuleDefinition{ID: "cvb-http-rule", Name: "Rule", ProjectID: "cvb-http-a", Shared: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.PutSkill(domain.SkillDefinition{ID: "cvb-http-skill", Name: "Skill", ProjectID: "cvb-http-a"}); err != nil {
+	if err := f.s.PutSkill(domain.SkillDefinition{ID: "cvb-http-skill", Name: "Skill", ProjectID: "cvb-http-a", Shared: true}); err != nil {
 		t.Fatal(err)
 	}
 	agent := domain.AgentDefinition{
@@ -354,6 +364,21 @@ func TestCatalogMoreHTTPBranches(t *testing.T) {
 		rec := cvBRequest(t, f, http.MethodDelete, path, nil, true)
 		if rec.Code != http.StatusConflict {
 			t.Errorf("shared delete %s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	for _, kind := range []string{"rules", "skills"} {
+		if kind == "rules" {
+			v, _ := f.s.Rule("cvb-http-rule")
+			v.Shared = false
+			if err := f.s.PutRule(v); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			v, _ := f.s.Skill("cvb-http-skill")
+			v.Shared = false
+			if err := f.s.PutSkill(v); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	agent.Shared = false
@@ -398,7 +423,7 @@ func TestCatalogMoreHTTPBranches(t *testing.T) {
 }
 
 func TestCatalogWorkflowMoreBranches(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	if err := f.s.PutProject(domain.Project{ID: "cvb-wf-more", Key: "CWM", Name: "Workflow More"}); err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +433,7 @@ func TestCatalogWorkflowMoreBranches(t *testing.T) {
 	for _, workflow := range []domain.WorkflowDefinition{
 		{ID: "cvb-search-hit", Name: "Needle Alpha", Description: "plain", ProjectID: "cvb-wf-more", SandboxProfileID: "cvb-wf-more-box"},
 		{ID: "cvb-search-miss", Name: "Other", Description: "plain", ProjectID: "cvb-wf-more", SandboxProfileID: "cvb-wf-more-box"},
-		{ID: "cvb-other-project", Name: "Needle Other", ProjectID: "elsewhere", SandboxProfileID: "cvb-wf-more-box"},
+		{ID: "cvb-other-project", Name: "Needle Other", ProjectID: "elsewhere", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "elsewhere")},
 	} {
 		if err := f.s.PutWorkflow(workflow); err != nil {
 			t.Fatal(err)
@@ -432,7 +457,7 @@ func TestCatalogWorkflowMoreBranches(t *testing.T) {
 		t.Fatalf("nongeneric agents = %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := cvBRequest(t, f, http.MethodPost, "/api/workflows/cvb-search-hit/clone", map[string]any{
-		"id": "cvb-search-clone", "name": "Clone", "owner": "owner",
+		"id": "cvb-search-clone", "name": "Clone", "owner": "owner", "projectId": "cvb-wf-more",
 	}, true); rec.Code != http.StatusCreated {
 		t.Fatalf("workflow clone default project = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -443,7 +468,7 @@ func TestCatalogWorkflowMoreBranches(t *testing.T) {
 }
 
 func TestCatalogSmallDirectHelpers(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	if err := f.s.PutProject(domain.Project{ID: "cvb-helper", Key: "CVH", Name: "Helpers"}); err != nil {
 		t.Fatal(err)
 	}
@@ -478,6 +503,12 @@ func TestCatalogSmallDirectHelpers(t *testing.T) {
 		t.Fatal("node notification was missed")
 	}
 
+	if err := f.s.PutRule(domain.RuleDefinition{ID: "r", Name: "Rule", ProjectID: "cvb-helper"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutSkill(domain.SkillDefinition{ID: "s", Name: "Skill", ProjectID: "cvb-helper"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.s.PutAgent(domain.AgentDefinition{
 		ID: "cvb-helper-agent", Name: "Helper agent", ProjectID: "cvb-helper",
 		Rules: []string{"r", "r"}, Skills: []string{"s"},
@@ -598,7 +629,7 @@ func TestCatalogCrossProjectAssetConflicts(t *testing.T) {
 }
 
 func TestWorkflowIssueReferencesSurviveDelete(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -656,7 +687,7 @@ func TestWorkflowIssueReferencesSurviveDelete(t *testing.T) {
 		t.Helper()
 		call("POST", "issues", map[string]any{"id": "invalid", "projectId": pid, "title": "New", "workflowId": target}, 400, message)
 		call("PUT", "issues/direct/sops", chain(target), 400, message)
-		if err := f.s.PutIssue(domain.Issue{ID: "invalid", ProjectID: pid, Title: "New", WorkflowID: target}); err == nil || !strings.Contains(err.Error(), message) {
+		if err := f.s.PutIssue(domain.Issue{ID: "invalid", ProjectID: pid, Title: "New", WorkflowID: target}); err == nil || !strings.Contains(err.Error(), message) && !strings.Contains(err.Error(), "只有本项目私有副本") {
 			t.Fatalf("repository accepted an invalid workflow: %v", err)
 		}
 		if _, ok := f.s.Issue("invalid"); ok {

@@ -337,10 +337,10 @@ func TestChatClarificationStartAttributesTheSavingMember(t *testing.T) {
 			setTestDispatchRepository(t, f.s, "p")
 			f.h.api = New(f.s, f.h.engine, tracker.NewService(), "", "")
 			f.rounds = []map[string]any{clarifyReadyRound}
-			if err := f.s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发"}); err != nil {
+			if err := f.s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发", ProjectID: "p"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
+			if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
 				t.Fatal(err)
 			}
 			issue, _ := f.s.Issue("iss-7")
@@ -478,10 +478,10 @@ func TestDraftStartedFromGroupRecordsTheChat(t *testing.T) {
 	s, h, bot, _, _ := confirmModeFixtureFor(t, domain.BotChannelFeishu)
 	setTestDispatchRepository(t, s, "p")
 	member, _ := s.User(43)
-	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发", ProjectID: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
 		t.Fatal(err)
 	}
 	project, _ := s.Project("p")
@@ -620,10 +620,10 @@ func TestChatClarificationEdgePaths(t *testing.T) {
 	}
 	// Save and start: written back fails without tracker sync, the LOOP
 	// starts as the clicker and the run's chat is recorded.
-	if err := f.s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发"}); err != nil {
+	if err := f.s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发", ProjectID: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
+	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
 		t.Fatal(err)
 	}
 	issue, _ = f.s.Issue("iss-7")

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 )
 
 func waitForCompletedGeneration(t *testing.T, h *assistantHandlers, owner int64, sessionID string) domain.AssistantSession {
@@ -128,7 +129,7 @@ func TestAssistantTurnContextStatesBeijingTimeAndProjectSwitching(t *testing.T) 
 	assistantNow = func() time.Time { return time.Date(2026, 11, 1, 6, 16, 0, 0, time.UTC) }
 	t.Cleanup(func() { assistantNow = old })
 	inProject := assistantTurnContext(assistantRequest{ProjectID: "skillhub"})
-	for _, want := range []string{"当前北京时间：2026-11-01 14:16（星期日）", "不要写 UTC", "+08:00", "右上角的项目名称", "不要让用户去输入框上方", "generic-full-delivery", "不要说「暂不绑定」"} {
+	for _, want := range []string{"当前北京时间：2026-11-01 14:16（星期日）", "不要写 UTC", "+08:00", "右上角的项目名称", "不要让用户去输入框上方", "新建项目默认留空 workflowId", "本项目私有副本", "不得直接绑定或执行原件"} {
 		if !strings.Contains(inProject, want) {
 			t.Errorf("project context missing %q", want)
 		}
@@ -149,12 +150,39 @@ func TestSystemPromptRecommendsTheGenericSOPs(t *testing.T) {
 			t.Errorf("retired recommendation %q", retired)
 		}
 	}
-	for _, want := range []string{"generic-full-delivery", "00 完整交付", "主动推荐"} {
+	for _, want := range []string{"本项目已启用的私有副本", "先明确复制", "不能直接派发", "尊重旧项目现有选择"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("system prompt missing %q", want)
 		}
 	}
 	if !strings.Contains(prompt, "个人对话与项目对话都可直接打开工作区") || strings.Contains(prompt, "因而没有 workbench_workspace_open") {
 		t.Error("system prompt must support workspaces in personal conversations")
+	}
+}
+
+func TestWorkflowGuidanceIsPrivateInBothLanguagesAndEveryTurn(t *testing.T) {
+	for _, project := range []string{"", "current-project"} {
+		for _, lang := range []string{"zh", "en"} {
+			req := assistantRequest{ProjectID: project, Messages: []assistantMessage{{Role: "user", Content: "create a project"}}}
+			req.language = locale.Language(lang)
+			turn := assistantIncrementalPrompt(req, assistantNativeCheckpoint{Ready: true})
+			wants := []string{"新建项目默认留空 workflowId", "本项目私有副本", "不得直接绑定或执行原件"}
+			if lang == "en" {
+				wants = []string{"Leave workflowId empty for a new project", "private copy in that project", "never bind or execute the original directly"}
+			}
+			for _, want := range wants {
+				if !strings.Contains(turn, want) {
+					t.Errorf("%s project=%q turn missing %q", lang, project, want)
+				}
+			}
+			if strings.Contains(turn, "generic-full-delivery") {
+				t.Errorf("%s turn still recommends an original", lang)
+			}
+		}
+	}
+	for _, prompt := range []string{assistantSystemPromptText(), assistantEnglishSystemPrompt(""), deliveryGuidance} {
+		if strings.Contains(prompt, "generic-full-delivery") {
+			t.Fatal("system guidance still recommends an original")
+		}
 	}
 }

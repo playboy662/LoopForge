@@ -40,7 +40,7 @@ func TestBusinessModuleRouting(t *testing.T) {
 		if id == "draft" {
 			status = "draft"
 		}
-		if err := st.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, Status: status, ProjectID: p.ID, SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{n}}); err != nil {
+		if err := st.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, Status: status, ProjectID: p.ID, SandboxProfileID: privateHTTPNativeSandbox(t, st, p.ID), Nodes: []domain.WorkflowNode{n}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestBusinessModuleChatAndBot(t *testing.T) {
 }
 
 func TestBusinessModuleDispatchSnapshot(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	f.e.ConfigureExecution("", "", 0, false)
 	setTestDispatchRepository(t, f.s, "platform")
 	p, _ := f.s.Project("platform")

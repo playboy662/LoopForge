@@ -73,6 +73,9 @@ func TestScheduleJobDispatchLimitPersistence(t *testing.T) {
 			}
 			t.Cleanup(st.Close)
 			job := domain.ScheduleJob{ID: fmt.Sprintf("limit-%d", time.Now().UnixNano()), Name: "触发上限", ProjectID: "platform", WorkflowID: "wf"}
+			if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "wf", Name: "Limit test", ProjectID: "platform", AutoSelectSandbox: true}); err != nil {
+				t.Fatal(err)
+			}
 			t.Cleanup(func() { _ = st.DeleteScheduleJob(job.ID) })
 			for _, limit := range []int{0, 1, 3, 10} {
 				job.MaxDispatch = limit

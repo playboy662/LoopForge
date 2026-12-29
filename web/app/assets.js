@@ -1,5 +1,57 @@
 const SKILL_FILE_MAX_BYTES=10*1024*1024;
 
+const catalogCopySelections=new Map();
+function catalogCopyState(kind,scope){
+  const key=JSON.stringify([state.projectFilter||'',kind,scope]);
+  if(!catalogCopySelections.has(key))catalogCopySelections.set(key,{ids:new Set(),requestId:'',busy:false});
+  return catalogCopySelections.get(key);
+}
+function bindCatalogCopy(host,kind,items,scope=''){
+  if(!host?.parentElement)return;
+  const project=state.projectFilter||'',writable=!!project&&issueProjectWritable(project);
+  const selected=catalogCopyState(kind,scope);
+  const available=items.filter(item=>!(kind==='workflows'&&item.builtinOrigin?.bundle&&(!catalogGeneric(item)||item.id!=='generic-dualrepo-full')));
+  const allowed=new Set(available.map(x=>x.id));
+  let bar=host.parentElement.querySelector(`[data-catalog-copy-bar="${kind}"]`);
+  if(!bar){bar=document.createElement('div');bar.className='catalog-copy-toolbar';bar.dataset.catalogCopyBar=kind;host.before(bar)}
+  bar.hidden=!writable||!items.length;
+  const update=()=>{
+    const count=selected.ids.size;
+    bar.innerHTML=`<label><input type="checkbox" data-copy-all ${available.length&&available.every(x=>selected.ids.has(x.id))?'checked':''} ${selected.busy?'disabled':''}>${lfT('全选','Select all')}</label><span role="status">${escapeHTML(lfT(`已选 ${count} 项`,`Selected ${count}`))}</span><button type="button" class="button ghost small" data-copy-selected ${!count||selected.busy?'disabled':''}>${lfT('复制到本项目','Copy to project')}</button>`;
+    bar.querySelector('[data-copy-all]').onchange=e=>{for(const item of available){if(e.target.checked)selected.ids.add(item.id);else selected.ids.delete(item.id)}selected.requestId='';refreshChecks();update()};
+    bar.querySelector('[data-copy-selected]').onclick=()=>copySelectedCatalog(kind,selected,project,()=>{refreshChecks();update()});
+  };
+  const refreshChecks=()=>host.querySelectorAll('[data-catalog-copy-id]').forEach(input=>{input.checked=selected.ids.has(input.dataset.catalogCopyId);input.disabled=selected.busy||!writable});
+  for(const card of host.querySelectorAll('[data-agent-id],[data-asset-id],.sop-card[data-sop],.sop-card[data-generic-id]')){
+    const id=card.dataset.agentId||card.dataset.assetId||card.dataset.sop||card.dataset.genericId;
+    if(!allowed.has(id)||card.querySelector('[data-catalog-copy-id]'))continue;
+    const item=available.find(x=>x.id===id),label=document.createElement('label');label.className='catalog-copy-check';
+    label.innerHTML=`<input type="checkbox" data-catalog-copy-id="${escapeHTML(id)}" aria-label="${escapeHTML(lfT(`选择 ${item.name||id}`,`Select ${item.name||id}`))}">`;
+    label.onclick=e=>e.stopPropagation();label.onkeydown=e=>e.stopPropagation();
+    label.querySelector('input').onchange=e=>{if(e.target.checked)selected.ids.add(id);else selected.ids.delete(id);selected.requestId='';update()};
+    const head=card.querySelector('.agent-row-who,.asset-card-top,.sop-card-head')||card;
+    head.prepend(label);
+  }
+  refreshChecks();update();
+}
+async function copySelectedCatalog(kind,selected,project,refresh){
+  if(selected.busy||!selected.ids.size||project!==state.projectFilter||!issueProjectWritable(project))return;
+  selected.requestId=selected.requestId||uid('catalog-copy');selected.busy=true;refresh();
+  try{
+    const result=await api('/api/catalog/copy',{method:'POST',body:JSON.stringify({projectId:project,requestId:selected.requestId,items:[...selected.ids].map(id=>({kind,id}))})});
+    const names=['agents','rules','skills','sandboxes','workflows'];
+    const data=await Promise.all(names.map(name=>api('/api/'+name,{silent:true})));
+    names.forEach((name,i)=>state.data[name]=data[i]);
+    selected.ids.clear();selected.requestId='';
+    if(state.projectFilter===project){
+      if(kind==='agents')state.agentScope='project';else if(kind==='workflows')state.sopScope='project';else state[assetScopeKey(kind)]='project';
+      renderAgents();renderSOPCatalog();renderAssets();
+    }
+    toast(lfT(`已复制 ${result.count} 项，依赖 ${result.dependencies} 项；副本未启用`,`Copied ${result.count} items and ${result.dependencies} dependencies; copies are disabled`));
+  }catch(error){toast(error.message,'err')}
+  finally{selected.busy=false;refresh()}
+}
+
 function assetScopeKey(type){return ({rules:'ruleScope',skills:'skillScope',sandboxes:'sandboxScope'})[type]||'ruleScope'}
 function isProjectSharedAsset(type){return ['rules','skills','sandboxes'].includes(type)}
 function assetPageCopy(type=state.assetType){
@@ -9,10 +61,10 @@ function assetPageCopy(type=state.assetType){
     sandboxes:{group:'运行环境',page:'沙箱管理',crumb:'沙箱管理',tab:'沙箱',desc:'维护当前项目的运行沙箱：隔离方式、Dockerfile 和环境变量。',create:'新建沙箱'}
   })[type]||{group:'运行环境',page:'沙箱管理',crumb:'沙箱管理',tab:'沙箱',desc:'维护当前项目的运行沙箱：隔离方式、Dockerfile 和环境变量。',create:'新建沙箱'};
 }
-function assetSharedDescription(type=state.assetType){return type==='rules'?'查看其他项目共享的规则；共享规则只读，可直接绑定到本项目角色。':type==='skills'?lfT('共享技能的 SKILL.md 会加载到平台上的个人对话、各项目对话和定时任务。引用或绑定时才加载其他文件。','Shared SKILL.md files load in personal chats, project chats and scheduled tasks across this platform. Referencing or attaching the skill loads the other files.'):'查看其他项目共享的沙箱；共享沙箱只读，可直接用于本项目。'}
+function assetSharedDescription(){return lfT('查看共享原件，复制到本项目后使用。','View shared originals and copy them to this project to use them.')}
 function assetIconName(type=state.assetType){return ({rules:'gate',skills:'skills',sandboxes:'server'})[type]||'layers'}
 function assetRefIconName(type=state.assetType){return ({rules:'robot',skills:'robot',sandboxes:'workflow'})[type]||'layers'}
-function assetScopeItems(scope){return (state.data[state.assetType]||[]).filter(item=>scope==='shared'?catalogShared(item.projectId,item.shared):catalogOwned(item.projectId))}
+function assetScopeItems(scope){return (state.data[state.assetType]||[]).filter(item=>scope==='shared'?catalogShared(item.projectId,item.shared):catalogOwned(item.projectId,item.shared))}
 function assetMatchesQuery(a,query){const q=String(query||'').trim().toLowerCase();if(!q)return true;return [assetDisplayName(a),a?.name,a?.id,a?.description].some(v=>String(v||'').toLowerCase().includes(q))}
 function assetFilteredItems(){return assetScopeItems(state[assetScopeKey(state.assetType)]).filter(a=>assetMatchesQuery(a,state.assetQuery))}
 // Owned assets win over a same-id shared copy so the editable one opens.
@@ -37,9 +89,12 @@ function assetIsBuiltinProtected(a,type=state.assetType){
   return false;
 }
 function canManageAssetStatus(a,type=state.assetType){
-  if(!a?.id||assetIsBuiltinProtected(a,type))return false;
+  if(!a?.id)return false;
+  if(a.shared)return catalogSharedAdmin(a);
+  if(type==='sandboxes'&&typeof isPlatformAdmin==='function'&&isPlatformAdmin())return true;
+  if(assetIsBuiltinProtected(a,type))return false;
   if(!a.projectId||a.projectId==='platform')return typeof isPlatformAdmin==='function'&&isPlatformAdmin();
-  return catalogOwned(a.projectId)&&(typeof issueProjectWritable!=='function'||issueProjectWritable(a.projectId));
+  return catalogOwned(a.projectId,a.shared)&&(typeof issueProjectWritable!=='function'||issueProjectWritable(a.projectId));
 }
 function assetEnabledStatusLabel(disabled){return disabled?lfT('已禁用','Disabled'):lfT('已启用','Enabled')}
 function assetEnabledSwitchLabel(a,type=state.assetType){
@@ -98,7 +153,7 @@ function assetCardEnableControlHTML(a,type=state.assetType){
   const toggle=canManageAssetStatus(a,type)
     ?`<span data-asset-toggle-wrap style="display:inline-flex;align-items:center;padding:2px 0;margin:-2px 0;flex:none"><input type="checkbox" role="switch" class="hui-switch asset-status-switch" data-asset-toggle="${escapeHTML(a.id)}" data-asset-toggle-type="${escapeHTML(type)}" ${disabled?'':'checked'} ${assetStatusPending.has(key)?'disabled':''} aria-label="${escapeHTML(assetEnabledSwitchLabel(a,type))}" data-i18n-data-attrs="aria-label"></span>`
     :'';
-  return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;min-width:0">${badge}<span class="catalog-card-tools">${toggle}${toggle&&catalogOwned(a.projectId)?catalogMoreButton(a):''}</span></div>`;
+  return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;min-width:0">${badge}<span class="catalog-card-tools">${toggle}${toggle&&catalogOwned(a.projectId,a.shared)?catalogMoreButton(a):''}</span></div>`;
 }
 function syncAssetCardEnabledState(card,item,type=state.assetType){
   if(!card||!item)return;
@@ -130,6 +185,7 @@ async function toggleAssetEnabled(type,id,nextEnabled,control){
     return;
   }
   const enabled=typeof nextEnabled==='boolean'?nextEnabled:!!current.disabled;
+  if(type==='sandboxes'&&current.shared&&!await afConfirm({title:enabled?lfT('启用共享沙箱','Enable shared sandbox'):lfT('禁用共享沙箱','Disable shared sandbox'),message:lfT('这会改变所有项目看到的共享原件状态，已有独立副本不受影响。','This changes the shared original for every project. Independent copies are unaffected.'),confirmText:enabled?lfT('启用','Enable'):lfT('禁用','Disable')})){if(control?.isConnected)control.checked=!current.disabled;return}
   assetStatusPending.add(key);
   if(control?.isConnected)control.disabled=true;
   const showingList=()=>!state.selectedAsset&&state.assetType===type&&!(type==='skills'&&state.skillScope==='skillhub');
@@ -163,7 +219,7 @@ async function toggleAssetEnabled(type,id,nextEnabled,control){
   }
 }
 function assetStatusHTML(a){
-  if(!catalogOwned(a.projectId))return `<span class="asset-status is-from"><i></i>来自 ${assetProjectNameHTML(a)}</span>`;
+  if(!catalogOwned(a.projectId,a.shared)&&!catalogSharedAdmin(a))return `<span class="asset-status is-from"><i></i>来自 ${assetProjectNameHTML(a)}</span>`;
   return `<span class="asset-status ${a.shared?'is-on':''}"><i></i>${a.shared?'已共享':'未共享'}</span>`;
 }
 function assetMetaHTML(a){
@@ -190,7 +246,7 @@ function assetDisplayName(a,type=state.assetType){
   return name;
 }
 function assetCardHTML(a){
-  const readonly=!catalogOwned(a.projectId);const go=readonly?'查看':'编辑';
+  const readonly=!catalogOwned(a.projectId,a.shared)&&!catalogSharedAdmin(a);const go=readonly?'查看':'编辑';
   const disabled=!!a?.disabled;
   const name=assetDisplayName(a),label=lfT(`${go}${assetKindLabel()}「${name}」`,`${readonly?'View':'Edit'} ${assetKindLabelEn()} "${name}"`);
   return `<article class="asset-card${disabled?' is-disabled':''}" role="link" tabindex="0" data-asset-id="${escapeHTML(a.id)}" aria-label="${escapeHTML(label)}" data-i18n-data-attrs="aria-label">${assetCardEnableControlHTML(a)}<div class="asset-card-top"><span class="asset-tile">${huiIcon(assetIconName())}</span><div class="asset-card-name"><h3 data-i18n-skip${disabled?' style="color:var(--hui-muted)"':''}>${escapeHTML(name)}</h3><code class="asset-mono">${escapeHTML(a.id)}</code></div></div><p class="asset-card-desc"${assetUserDataAttr(a.description)}>${escapeHTML(a.description||'暂无说明')}</p><div class="asset-meta">${assetMetaHTML(a)}</div><div class="asset-card-foot">${assetStatusHTML(a)}<span class="asset-card-go">${go}${huiIcon('chevron-right')}</span></div></article>`;
@@ -219,9 +275,10 @@ function renderAssetGrid(){
   renderAssetCountLine(items,scope);
   list.innerHTML=items.map(assetCardHTML).join('')||assetGridEmptyHTML();
   const emptyAction=list.querySelector('[data-empty-new]');
-  if($('#newAsset'))$('#newAsset').hidden=scope!=='project'||!!emptyAction;
+  if($('#newAsset'))$('#newAsset').hidden=(scope!=='project'&&!(scope==='shared'&&isPlatformAdmin()))||!!emptyAction;
   emptyAction?.addEventListener('click',()=>openAssetDetail('__new__'));
   bindCatalogMore(list,state.assetType);
+  bindCatalogCopy(list,state.assetType,items,scope);
   list.querySelectorAll('[data-asset-toggle-wrap]').forEach(wrap=>{
     wrap.onclick=e=>e.stopPropagation();
     wrap.onkeydown=e=>e.stopPropagation();
@@ -245,7 +302,7 @@ function renderAssetListChrome(){
   if($('#assetPageTitle'))$('#assetPageTitle').textContent=copy.page;
   if($('#assetPageDescription'))$('#assetPageDescription').textContent=scope==='skillhub'?lfT('从 SkillHub 搜索公开技能，查看质量评测与安全认证后安装到本项目。','Find public skills on SkillHub and review their quality and safety checks before installing them in this project.'):scope==='shared'?assetSharedDescription():copy.desc;
   if($('#newAssetLabel'))$('#newAssetLabel').textContent=copy.create;
-  if($('#newAsset'))$('#newAsset').hidden=scope!=='project';
+  if($('#newAsset'))$('#newAsset').hidden=scope!=='project'&&!(scope==='shared'&&isPlatformAdmin());
   if(typeof skillhubSyncChrome==='function')skillhubSyncChrome();
   $$('[data-asset-scope]').forEach(btn=>btn.classList.toggle('active',btn.dataset.assetScope===scope));
   $$('[data-asset-scope-count]').forEach(el=>el.textContent=String(assetScopeItems(el.dataset.assetScopeCount).length));
@@ -275,7 +332,7 @@ function assetCurrent(){
   return assetFindVisible(state.selectedAsset)?.asset||null;
 }
 function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
-  const kind=assetKindLabel(),copy=assetPageCopy(),readonly=!creating&&!catalogOwned(a.projectId);
+  const kind=assetKindLabel(),copy=assetPageCopy(),readonly=!creating&&!catalogOwned(a.projectId,a.shared)&&!catalogSharedAdmin(a);
   const badge=creating?'':readonly?`<span class="asset-badge is-from">来自 ${assetProjectNameHTML(a)}</span>`:`<span class="asset-badge ${a.shared?'is-on':''}">${a.shared?'已共享':'未共享'}</span>`;
   const title=creating?`新建${kind}`:assetDisplayName(a);
   const desc=creating?(state.assetType==='skills'
@@ -283,7 +340,7 @@ function assetDetailHeadHTML(a,{creating=false,dirty=false}={}){
     :'填写标识和名称后创建。'):(a.description||'暂无说明');
   let actions;
   if(creating)actions=`<button type="button" class="button" data-asset-cancel>取消</button><button type="submit" form="assetForm" class="button primary" data-asset-save>${huiIcon('plus')}创建${escapeHTML(kind)}</button>`;
-  else if(readonly)actions=`<span class="asset-badge is-ro">${huiIcon('lock')}只读 · 可直接在本项目使用</span>`;
+  else if(readonly)actions=`<span class="asset-badge is-ro">${huiIcon('lock')}只读 · 复制到本项目后使用</span>`;
   else{
     actions=`<span class="asset-dirty" data-asset-dirty ${dirty?'':'hidden'}><i></i>未保存</span>`+
       `<button type="button" class="button" data-asset-share>${huiIcon(a.shared?'close':'arrow-up')}${a.shared?'取消共享':'共享给其他项目'}</button>`+
@@ -331,12 +388,12 @@ function assetSkillSourceRowsHTML(a){
   return `<dt>来源</dt><dd>${homepage?`<a href="${escapeHTML(homepage)}" target="_blank" rel="noopener noreferrer">SkillHub · ${escapeHTML(src.slug)}</a>`:`SkillHub · ${escapeHTML(src.slug)}`}</dd><dt>版本</dt><dd>v${escapeHTML(src.version)}${latest&&latest!==src.version?` · 最新 v${escapeHTML(latest)}`:''}</dd><dt>安装于</dt><dd>${escapeHTML(date(src.installedAt))}</dd>${src.updatedAt&&src.updatedAt!==src.installedAt?`<dt>更新于</dt><dd>${escapeHTML(date(src.updatedAt))}</dd>`:''}`;
 }
 function assetSkillSourceActionHTML(a){
-  const src=assetSkillSource(a);if(!src||!catalogOwned(a.projectId))return '';
+  const src=assetSkillSource(a);if(!src||!catalogOwned(a.projectId,a.shared)&&!catalogSharedAdmin(a))return '';
   const latest=assetSkillLatest(src);
   return latest&&latest!==src.version?`<button type="button" class="button primary asset-source-btn" data-skillhub-source-update>${huiIcon('refresh')}${escapeHTML(lfT(`更新到 v${latest}`,`Update to v${latest}`))}</button>`:`<button type="button" class="button hui-btn-soft asset-source-btn" data-skillhub-source-check>${huiIcon('refresh')}${lfT('检查更新','Check for updates')}</button>`;
 }
 function assetOverviewCardHTML(a){
-  const readonly=!catalogOwned(a.projectId);
+  const readonly=!catalogOwned(a.projectId,a.shared)&&!catalogSharedAdmin(a);
   return `<h4>概览</h4><dl class="asset-kv"><dt>归属</dt><dd>${readonly?assetProjectNameHTML(a):'本项目'}</dd><dt>共享</dt><dd>${readonly?'其他项目共享':a.shared?'已共享':'未共享'}</dd>${assetIsBuiltin(a)?'<dt>类型</dt><dd>内置</dd>':''}${assetSkillSourceRowsHTML(a)}</dl>${assetSkillSourceActionHTML(a)}`;
 }
 function bindAssetSourceActions(a){
@@ -358,7 +415,7 @@ function renderAssetDetail({force=false}={}){
   renderAssetForm(a);
 }
 function markAssetDirty(){
-  if(!state.selectedAsset||(state.selectedAsset!=='__new__'&&!catalogOwned(assetCurrent()?.projectId)))return;
+  if(!state.selectedAsset||(state.selectedAsset!=='__new__'&&!catalogOwned(assetCurrent()?.projectId,assetCurrent()?.shared)))return;
   state.assetDirty=true;$('#assetDetailHead [data-asset-dirty]')?.removeAttribute('hidden');
 }
 function scrollAssetTop(){
@@ -386,7 +443,7 @@ async function createConversationSandbox(projectId){
 function openAssetDetail(id,defaults={}){
   if(!id||state.selectedAsset===id)return;
   const type=state.assetType;
-  if(id==='__new__'){state[assetScopeKey(type)]='project';state.assetCreateDefaults=defaults}
+  if(id==='__new__'){const shared=state[assetScopeKey(type)]==='shared'&&isPlatformAdmin();if(!shared)state[assetScopeKey(type)]='project';state.assetCreateDefaults={...defaults,...(shared?{shared:true,projectId:''}:{})}}
   state.selectedAsset=id;state.assetDirty=false;state.assetTab=null;state.assetDetailKey='';state.skillUploadStatus='';
   const next=assetViewHash(type,id);
   if(location.hash!==next)history.pushState({assetFrom:assetViewHash(type)},'',next);
@@ -405,17 +462,16 @@ async function closeAssetDetail({force=false}={}){
   scrollAssetTop();
   return true;
 }
-// A shared skill is installed into every conversation and scheduled task on
-// the platform, not only offered for binding, so sharing one asks first.
-const SHARED_SKILL_NOTICE='共享后，这个技能会自动装入平台上所有用户的对话和定时任务（包括其他项目和无项目的对话），模型可以直接调用。继续？';
+// Shared originals are copy sources; project conversations use private copies.
+const SHARED_SKILL_NOTICE='共享后，其他项目可以查看并复制这个技能。复制到本项目后才能绑定和使用，已有副本不受原件后续修改影响。继续？';
 function sharedSkillUnshareNotice(){
   return lfT(
-    '取消共享后，后续对话和定时任务不再自动加载此技能。技能仍留在原项目；如有共享角色或共享定时任务引用，请先解除引用。',
-    'After unsharing, future chats and scheduled tasks will stop loading this skill automatically. The skill stays in its project. Remove references from shared roles and scheduled tasks before unsharing.');
+    '取消共享后，其他项目不能再复制此技能，已有项目副本保持独立。如有共享角色或共享定时任务引用，请先解除引用。',
+    'After unsharing, other projects cannot copy this skill. Existing project copies remain independent. Remove references from shared roles and scheduled tasks before unsharing.');
 }
 async function toggleAssetShare(id){
   const item=(state.data[state.assetType]||[]).find(x=>x.id===id);
-  if(!item||!catalogOwned(item.projectId))return toast('只能共享本项目的资产');
+  if(!item||!catalogOwned(item.projectId,item.shared)&&!catalogSharedAdmin(item))return toast('只能共享本项目的资产');
   if(state.assetType==='skills'&&!(await afConfirm(item.shared
     ?{title:lfT('取消共享技能','Unshare skill'),message:sharedSkillUnshareNotice(),confirmText:lfT('取消共享','Unshare')}
     :{title:'共享技能',message:SHARED_SKILL_NOTICE,confirmText:'共享'})))return;
@@ -426,10 +482,10 @@ async function toggleAssetShare(id){
     if(state.selectedAsset===id){renderAssetDetailHead(item);refreshAssetAside(item)}
     else renderAssets();
     const agent=state.data.agents.find(a=>a.id===state.selectedAgent)||state.agentDraft;if(agent)renderAgentAssetsPanel(agent);
-    toast(saved.shared?(state.assetType==='skills'?'已共享，所有对话和定时任务会自动装入':'已共享，其他项目可绑定'):'已取消共享');
+    toast(saved.shared?'已共享，其他项目复制后可用':'已取消共享');
   }catch(e){toast(e.message)}
 }
-function assetEmptyHint(){return ({rules:'规则是写给 Agent 的行为约束，例如编码规范、禁止事项。建好后在「角色定义」里绑定到角色。',skills:'技能是 Agent 可按需加载的说明和附加文件，例如某个框架的操作手册。建好后在「角色定义」里绑定到角色。',sandboxes:'沙箱决定 LOOP 节点和对话工作区在什么隔离环境里执行：docker 沙箱自带 Dockerfile，native 沙箱使用执行机器上已安装的工具。建好后在流程设置里选用；也可以直接用「共享」里的现成配置。'})[state.assetType]||''}
+function assetEmptyHint(){return ({rules:'规则是写给 Agent 的行为约束，例如编码规范、禁止事项。建好后在「角色定义」里绑定到角色。',skills:'技能是 Agent 可按需加载的说明和附加文件，例如某个框架的操作手册。建好后在「角色定义」里绑定到角色。',sandboxes:'沙箱决定 LOOP 节点和对话工作区在什么隔离环境里执行：docker 沙箱自带 Dockerfile，native 沙箱使用执行机器上已安装的工具。建好后在流程设置里选用；也可以将「共享」里的配置复制到本项目后使用。'})[state.assetType]||''}
 function assetKindLabel(type=state.assetType){return ({rules:'规则',skills:'技能',sandboxes:'沙箱'})[type]||'资产'}
 function assetKindLabelEn(plural=false,type=state.assetType){return (plural?{rules:'rules',skills:'skills',sandboxes:'sandboxes'}:{rules:'rule',skills:'skill',sandboxes:'sandbox'})[type]||(plural?'assets':'asset')}
 function assetRefKindLabel(){return ({rules:'角色',skills:'角色',sandboxes:'流程'})[state.assetType]||'引用'}
@@ -444,7 +500,7 @@ function assetReferenceNames(a){
 function assetDeleteBlocked(a){
   if(!a?.id)return '无法删除';
   if(assetIsBuiltinProtected(a))return `内置沙箱 ${a.id} 不能删除`;
-  if(!catalogOwned(a.projectId)||!canManageAssetStatus(a))return '只能删除有管理权限的本项目资产';
+  if(!catalogOwned(a.projectId,a.shared)&&!catalogSharedAdmin(a)||!canManageAssetStatus(a))return '只能删除有管理权限的本项目资产';
   if(!a.disabled)return lfT('请先停用','Disable first');
   if(a.shared)return lfT(`共享状态的${assetKindLabel()}不能删除，请先取消共享`,`A shared ${assetKindLabelEn()} can't be deleted. Stop sharing it first`);
   const refs=assetReferenceNames(a);
@@ -468,7 +524,10 @@ async function deleteAsset(id){
 }
 function assetKind(){return assetKindLabel()}
 function ruleGlobalFields(a){const on=!!a.global;return `<div class="rule-global-block"><label class="rule-global-row"><span><b>作为全局规则</b><small>开启后选择要生效的 LOOP。该 LOOP 的每个节点执行时都会带上这条规则。</small></span><input name="global" type="checkbox" class="rule-global-input" role="switch" ${on?'checked':''}></label><div id="ruleSOPPickerWrap" class="rule-global-sops" ${on?'':'hidden'}><label>应用到 LOOP</label><div id="ruleSOPPicker" class="repo-picker"></div><div class="json-help">从下拉框添加，点击标签移除。选中的 LOOP 在运行时，其全部节点都会注入本规则。</div></div></div>`}
-function ruleSOPChoices(){return runnableWorkflowOptions()}
+function ruleSOPChoices(){
+  if(assetCurrent()?.shared)return (state.data.workflows||[]).filter(w=>w.shared&&!catalogGeneric(w)&&!w.disabled&&w.status!=='archived');
+  return runnableWorkflowOptions();
+}
 function ruleKnownWorkflows(){
   return new Map([
     ...catalogWorkflows().filter(w=>w.status!=='archived').map(w=>[w.id,w]),
@@ -675,7 +734,7 @@ function setAssetTab(key){
 }
 function renderAssetForm(a){
   const f=$('#assetForm');if(!f||!a)return;
-  const creating=state.selectedAsset==='__new__',readonly=!creating&&!catalogOwned(a.projectId);
+  const creating=state.selectedAsset==='__new__',readonly=!creating&&!catalogOwned(a.projectId,a.shared)&&!catalogSharedAdmin(a);
   const tabs=assetPaneTabs(),kind=assetKindLabel();
   const summary=state.assetType==='skills'&&!creating?`<span data-skill-summary>${skillFileSummary(a)}</span>`:'';
   const save=readonly||(!creating&&assetMetaLocked(a))?'':`<div class="asset-panel-foot"><button type="submit" class="button primary">${creating?`${huiIcon('plus')}创建${escapeHTML(kind)}`:`${huiIcon('save')}保存修改`}</button></div>`;
@@ -760,7 +819,7 @@ function skillFileRowsHTML(a){
   const refs=a.fileRefs||[];
   if(!refs.length)return '<p class="empty-inline">还没有文件。选择文件夹或 zip 后自动上传。</p>';
   const base=`/api/skills/${encodeURIComponent(a.id)}/files`;
-  const readonly=catalogForeign(a.projectId)||!!assetSkillSource(a);
+  const readonly=((a.shared||catalogForeign(a.projectId))&&!catalogSharedAdmin(a))||!!assetSkillSource(a);
   if(!(state.skillTreeCollapsed instanceof Set))state.skillTreeCollapsed=new Set();
   // 构建 VS Code 风格文件树：目录可折叠，文件带预览/下载；本项目技能才显示删除
   const root={dirs:{},files:[]};
@@ -1062,7 +1121,7 @@ async function openSkillFilePreview(skill, path, opener){
     toast(err.message,'err');
   }
 }
-async function saveAsset(e){e.preventDefault();const f=e.currentTarget,items=state.data[state.assetType]||[],projectScoped=isProjectSharedAsset(state.assetType),identity=resolveAssetSaveIdentity(items,state.selectedAsset,f.elements.id.value.trim());if(identity.error)return toast(identity.error);const existing=identity.existing;if(existing&&projectScoped&&catalogForeign(existing.projectId))return toast('共享资产只读');if(existing&&assetMetaLocked(existing))return toast('来自 SkillHub 的技能只读；如需新版本请点更新');let value={id:identity.id,name:f.elements.name.value.trim(),description:f.elements.description.value,projectId:existing?(existing.projectId||''):(state.projectFilter||''),shared:projectScoped&&!!existing?.shared};if(existing?.disabled)value.disabled=true;if(!value.id||!value.name)return toast('标识和名称不能为空');try{
+async function saveAsset(e){e.preventDefault();const f=e.currentTarget,items=state.data[state.assetType]||[],projectScoped=isProjectSharedAsset(state.assetType),identity=resolveAssetSaveIdentity(items,state.selectedAsset,f.elements.id.value.trim());if(identity.error)return toast(identity.error);const existing=identity.existing;if(existing&&projectScoped&&(existing.shared||catalogForeign(existing.projectId))&&!catalogSharedAdmin(existing))return toast('共享资产只读');if(existing&&assetMetaLocked(existing))return toast('来自 SkillHub 的技能只读；如需新版本请点更新');let value={id:identity.id,name:f.elements.name.value.trim(),description:f.elements.description.value,projectId:existing?(existing.projectId||''):(state.assetCreateDefaults?.shared?'':state.projectFilter||''),shared:projectScoped&&!!(existing?.shared||state.assetCreateDefaults?.shared)};if(existing?.disabled)value.disabled=true;if(!value.id||!value.name)return toast('标识和名称不能为空');if(!await confirmSharedOriginal(value))return;try{
   if(state.assetType==='rules'){const global=!!f.elements.global?.checked;Object.assign(value,{priority:Number(f.elements.priority.value),content:f.elements.content.value,global,workflowIds:global?selectedRuleWorkflowIds():[]})}
   if(state.assetType==='skills'){/* 文件经独立上传接口承载；此处只提交元数据。服务端会强制保留 Content/Files/FileRefs。 */}
   if(state.assetType==='sandboxes'){

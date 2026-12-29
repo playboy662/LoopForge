@@ -267,6 +267,8 @@ export function DraftCard({
                     : uiText("未采纳", "Declined")
               : draft.saved
               ? uiText("已执行", "Applied")
+			  : draft.tool === "issues_dispatch" && draft.saveError
+			    ? uiText("启动失败，原记录已保留", "Start failed; original record retained")
               : draft.resolved
                 ? uiText("已完成", "Completed")
                 : draft.inherited
@@ -375,6 +377,14 @@ export function DraftCard({
         </p>
       ))}
       {error ? <p className="error">{error}</p> : null}
+      {draft.tool === "issues_dispatch" && draft.saveError ? (
+        <div role="status">
+          <p className="error">{draft.saveError}</p>
+          <a className="quiet-button" target="_top" href={`/?projectId=${encodeURIComponent(context.projectId || "")}&issueId=${encodeURIComponent(draft.path?.id || "")}#/issues`}>
+            查看需求中的失败记录并明确重试
+          </a>
+        </div>
+      ) : null}
       {draft.decision === "expired" && !draft.inherited ? (
         <button type="button" className="quiet-button" disabled>
           已超时，AI 助手直接执行
@@ -384,7 +394,7 @@ export function DraftCard({
         <button
           className={draft.saved ? "quiet-button" : "primary-button"}
           disabled={
-            busy || uncertain || draft.saved || draft.resolved || !!validation
+            busy || uncertain || draft.saved || draft.resolved || !!validation || (draft.tool === "issues_dispatch" && !!draft.saveError)
           }
           onClick={async () => {
             setBusy(true);

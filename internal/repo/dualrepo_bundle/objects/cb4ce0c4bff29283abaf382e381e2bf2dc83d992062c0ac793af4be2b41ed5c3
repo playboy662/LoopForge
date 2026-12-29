@@ -1,0 +1,35 @@
+# 接口与 CRUD 示例
+
+## 接口设计
+
+- 输入和输出使用显式模型，声明类型、必填、长度、精度、枚举、单位、时区和空值语义。影响 Web 数值精度的 ID 和金额沿用已公开 JSON 类型，新契约先确认调用方能无损处理。
+- 分页先校验页大小，对排序字段做白名单，使用确定性排序和唯一字段兜底。游标分页按同一排序条件编码和解析游标。列表和详情使用同源的数据归属与可见性规则。
+- 路径、方法、响应与错误沿用目标 API 惯例。响应区分校验不通过、无权或不可见、状态冲突等失败。保留既有错误码和客户端依赖的字段，更新 API 文档。
+- 一个保存请求只能更新其明确允许的字段。由服务端维护的权限维度、审计字段和状态通过业务动作更新。跨服务查验按已有接口契约处理超时和未知结果。
+
+## 示例：更新运费模板名称
+
+现有接口接收模板 ID、名称及版本。名称在当前租户内唯一，数据库已有相应约束。示例流程为伪代码，方法、类型和错误码映射到目标项目。
+
+```text
+updateTemplateName(templateId, request, identity):
+    validateName(request.name)
+    scope = authorize(identity, UPDATE_FREIGHT_TEMPLATE)
+
+    transaction:
+        template = repository.findInScope(templateId, scope)
+        if template is absent:
+            return notVisible
+
+        changed = repository.renameIfVersionMatches(
+            templateId, scope, request.version, request.name
+        )
+        if changed != 1:
+            return versionConflict
+
+        return repository.viewInScope(templateId, scope)
+```
+
+更新使用同一租户和可见性条件，带当前版本执行原子更新并递增版本。遇到名称唯一约束冲突时，让事务回滚，再按该约束映射为重名错误。版本过期时客户端按契约重新获取数据。若项目已有幂等键来支持同一请求重放，沿用其校验和结果存储机制。
+
+验证同租户正常更新、其他租户不可见、名称重名、陈旧版本、并发写入只有一个成功。若对外使用分页列表，再验证名称变更后排序和旧版响应的兼容性。

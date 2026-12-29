@@ -1,0 +1,57 @@
+# c12-agent 敏感词 CRUD
+
+c12-agent 提交 `dbd5e41` 中的运营端敏感词模块展示了保存、详情、分页、启停和逻辑删除的分层。复用结构，业务字段和权限条件从目标模块取得。示例省略 imports、注入和非相关字段。
+
+| 步骤 | 在参考项目中定位 |
+|---|---|
+| HTTP、OpenAPI 与包装返回值 | biz `adapter/web/sensitive/AgentSensitiveWordController.java` |
+| 输入、分页条件和视图 | api `data/sensitive/dto/AgentSensitiveWordSaveRequest.java`、`AgentSensitiveWordPageCondition.java`、`AgentSensitiveWordView.java` |
+| 业务校验、状态转换和事务 | biz `core/sensitiveword/repository/AgentSensitiveWordApplicationService.java` |
+| 表映射 | biz `core/sensitiveword/entity/AgentSensitiveWordEntity.java`、`core/sensitiveword/mapper/AgentSensitiveWordMapper.java` |
+| 业务错误与提交后失效 | biz `common/exception/sensitive/AgentSensitiveExceptionEnum.java`、`adapter/event/sensitiveword/AgentSensitiveWordCacheRefreshListener.java` |
+
+c12-agent 的 `*-biz` 按职责放置 `adapter/web`、`core/<表模块>/repository`、`entity`、`mapper`。现有 `SourceBoundaryTest` 管理这些边界，涉及模块布局或 Feign 位置时一并核对。其他 C12 服务按其实现选择持久化方案。
+
+源代码路径以各模块的 `src/main/java/com/chinaservices/agent/` 为根。参考源码不可访问时，使用下方摘录判断边界，再和目标服务现有代码核对。
+
+## HTTP 与 DTO
+
+c12-agent 的同类管理 API 使用 `ModuleBaseController`、`ResponseData`、`PageResult` 和 `@Operation`。路径和 HTTP 方法沿用目标模块；已有 `POST /page`、`/getById/{id}`、`/save` 等契约保持兼容。
+
+```java
+@PostMapping("/save")
+@Operation(summary = "保存敏感词")
+public ResponseData<AgentSensitiveWordView> save(
+        @Valid @RequestBody AgentSensitiveWordSaveRequest request) {
+    return ResponseData.success(service.save(request));
+}
+```
+
+请求对象用 Bean Validation 检查必填、长度和取值。应用服务检查依赖数据库、授权、当前状态的条件。新增与编辑沿用对应接口协议；这个模块以 `id == null` 区分新增，编辑必须带 `version`。实体转换为 DTO 后返回。对已约定 JSON 字符串的 Long ID、乐观锁版本等字段，保持字符串序列化，前端类型也按字符串对接。
+
+```java
+@JsonSerialize(using = ToStringSerializer.class) Long id,
+@JsonSerialize(using = ToStringSerializer.class) Long version
+```
+
+## 分页、写入与异常
+
+- 分页用 `PageUtils.toPage(condition)`、`mapper.selectPage(page, wrapper)`、`PageUtils.toPageResult(page, views)`。用 `LambdaQueryWrapper` 表达过滤并给出稳定排序，包括必要的数据归属和逻辑删除过滤。
+- 保存方法用显式 `@Transactional`。编辑先校验请求版本，写入时再依赖实体 `@Version` 和实际影响行数判冲突。并发唯一性由数据库约束保证，将对应的 `DuplicateKeyException` 转成业务错误。逻辑删除按该模块的 Mapper 契约执行；需要并发保护时同时检查版本。
+- `common/exception/<业务>/*ExceptionEnum implements BizError` 定义稳定错误码，应用服务抛 C12 Core 的 `ServiceException`。发布后的码保留原义。REST 失败由 Core 统一处理为 `success=false`、数字 `code`、安全 `msg`、`data=null`。异常链留给服务端诊断。
+
+```java
+if (mapper.updateById(entity) != EXPECTED_AFFECTED_ROWS) {
+    throw new ServiceException(AgentSensitiveExceptionEnum.CONFIG_CONFLICT);
+}
+```
+
+参考验证：`AgentSensitiveWordControllerContractTest` 验证入口契约，`AgentSensitiveWordJsonContractTest` 验证 Long 字段，`AgentSensitiveWordApplicationServiceTest` 验证业务和并发结果。
+
+## 表结构与验证
+
+敏感词表由 `c12-agent-biz/src/main/resources/db/migration/V6__add_agent_sensitive_word_filter.sql` 创建。生成列仅对未删除记录提供归一化词唯一约束，删除行使用 `NULL` 表达不参与该约束。实体与 Mapper 复用现有 `BizEntity`、`BaseMapper` 和分布式 ID。相邻项目仍按自身迁移工具与基础实体维护表结构。
+
+更新完成后，应用服务在事务中发布缓存刷新事件，监听器在 `AFTER_COMMIT` 清理快照。回滚时验证缓存仍与旧数据库状态一致。c12-agent 的 `AgentRuntimeRemoteCache` 可参考显式空占位和短 TTL 的实现。
+
+改模块边界时执行 `SourceBoundaryTest`，改错误码契约时执行 `AgentExceptionContractTest`。按项目既有 Maven 参数风格选择相关测试，例如 `-pl c12-agent-biz -am -Dtest=SourceBoundaryTest,AgentExceptionContractTest -Dsurefire.failIfNoSpecifiedTests=false -DskipTests=false test`。

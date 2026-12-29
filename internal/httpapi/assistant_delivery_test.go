@@ -211,7 +211,7 @@ func TestAssistantDeliveryInheritedSave(t *testing.T) {
 	h, _ := workbenchFixture(t)
 	installDeliveryCatalog(t, h.repo)
 	issue := domain.Issue{ID: "bound", ProjectID: "workbench", Title: "existing", WorkflowID: repo.GenericFullDeliveryWorkflowID}
-	if err := h.repo.PutIssue(issue); err != nil {
+	if err := putHistoricalHTTPPayload(h.repo, "issues", issue.ID, issue.Title, issue); err != nil {
 		t.Fatal(err)
 	}
 	for _, body := range []map[string]any{{"autoDispatch": true}, {"id": issue.ID, "workflowId": " "}, {"sopBindings": []any{map[string]any{"workflowId": repo.DeliveryProductID}}}} {

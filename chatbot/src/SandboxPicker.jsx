@@ -32,7 +32,7 @@ function sandboxDisplayName(sandbox) {
 
 export function conversationSandboxOptions(sandboxes, project, selected = "") {
   const visible = (sandboxes || [])
-    .filter((s) => s.projectId === project?.id || s.shared);
+    .filter((s) => project?.id && s.projectId === project.id && !s.shared);
   const available = visible.filter((s) => !s.disabled)
     .sort((a, b) => SANDBOX_KINDS.indexOf(sandboxKind(a)) - SANDBOX_KINDS.indexOf(sandboxKind(b)));
   const options = [

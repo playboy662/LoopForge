@@ -184,9 +184,9 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			workflowProject = workflow.ProjectID
 		}
 		scope := scheduledAssetsFrom(r.Context())
-		scopedWorkflow := scope.Version.ID != "" && scope.ProjectID == req.ProjectID && scope.Version.HasAsset("sop", req.WorkflowID)
+		scopedWorkflow := scope.Version.ID != "" && scope.ProjectID == req.ProjectID && scope.hasReference("sop", req.WorkflowID)
 		if scopedWorkflow {
-			if err := h.repo.ValidateSharedScheduleAssets(scope.Version); err != nil {
+			if _, err := h.repo.ResolveSharedScheduleCopies(scope.Version, scope.ProjectID, append([]domain.AssistantReference{}, scope.References...)); err != nil {
 				respond(c, err)
 				return
 			}
@@ -232,6 +232,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 		executionContext.KnowledgeRefs = runKnowledgeRefs
 		if scopedWorkflow {
 			executionContext.SharedScheduleID, executionContext.SharedScheduleVersion = scope.Version.ID, scope.Version.Version
+			executionContext.ScheduleJobID = scope.JobID
 		}
 		if preflight {
 			var check engine.SOPRunPreflight
@@ -854,6 +855,20 @@ func reviewMaterials(run domain.Run, gate domain.WorkflowNode, project domain.Pr
 		return nil, nil
 	}
 	batch := source.ReviewBatch
+	if batch.Kind == "product-originals" {
+		files := engine.ProductReviewFiles(run)
+		if gate.ID != "product-approval" || gate.ReviewSource != "product-check" || len(files) == 0 {
+			return nil, nil
+		}
+		return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
+	}
+	if batch.Kind == "technical-originals" || batch.Kind == "case-originals-v2" {
+		files := engine.StageReviewFiles(run, gate.ID)
+		if len(files) == 0 {
+			return nil, nil
+		}
+		return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
+	}
 	refs := make(map[string]string, len(batch.Files))
 	for _, ref := range batch.Files {
 		refs[ref.ID] = ref.SHA256
@@ -897,6 +912,64 @@ func (d deps) allowReviewFile(c *gin.Context, id string) bool {
 		}
 	}
 	return false
+}
+
+// Keep the display contract usable without exposing the producer's executable
+// definition. Call only after reviewMaterials authorizes the frozen receipt.
+func addReviewDisplayContract(public *domain.WorkflowDefinition, frozen domain.WorkflowDefinition, gateID string) bool {
+	var gate domain.WorkflowNode
+	for _, node := range frozen.Nodes {
+		if node.ID == gateID {
+			gate = node
+			break
+		}
+	}
+	outputs, err := domain.ReviewDocumentOutputs(frozen, gate)
+	if err != nil {
+		return false
+	}
+	if len(outputs) == 0 {
+		return true
+	}
+	// A shortest dependency path is sufficient to prove each selected producer
+	// is upstream. Conditions, scripts and unrelated branches remain private.
+	next := map[string]string{gateID: ""}
+	queue := []string{gateID}
+	for i := 0; i < len(queue); i++ {
+		for _, edge := range frozen.Edges {
+			if _, seen := next[edge.Source]; edge.Target == queue[i] && !seen {
+				next[edge.Source] = edge.Target
+				queue = append(queue, edge.Source)
+			}
+		}
+	}
+	selected := map[string][]domain.ArtifactContract{}
+	wanted := []string{gate.ReviewSource}
+	for i, ref := range gate.ReviewDocuments {
+		selected[ref.NodeID] = append(selected[ref.NodeID], outputs[i])
+		wanted = append(wanted, ref.NodeID)
+	}
+	seen := map[string]bool{}
+	for _, producer := range wanted {
+		for id := producer; id != gateID; id = next[id] {
+			target, ok := next[id]
+			if !ok || target == "" {
+				return false
+			}
+			if !seen[id] {
+				public.Edges = append(public.Edges, domain.WorkflowEdge{Source: id, Target: target})
+				seen[id] = true
+			}
+		}
+	}
+	for i := range public.Nodes {
+		node := &public.Nodes[i]
+		if node.ID == gateID {
+			node.ReviewDocuments = append([]domain.WorkflowArtifactRef(nil), gate.ReviewDocuments...)
+		}
+		node.ArtifactOutputs = selected[node.ID]
+	}
+	return true
 }
 
 // A designated reviewer receives only the gate and its current review materials.
@@ -958,8 +1031,18 @@ func (h *runsHandlers) pendingApprovals(c *gin.Context) {
 				}
 				if full, ok := h.repo.RunView(run.ID); ok && full.UpdatedAt.Equal(run.UpdatedAt) {
 					if source, files := reviewMaterials(full, gate, project, user.ID); source != nil {
+						if !addReviewDisplayContract(&item.WorkflowSnapshot, full.WorkflowSnapshot, gate.ID) {
+							continue
+						}
 						item.Nodes[gate.ReviewSource] = source
 						item.Artifacts = files
+						if source.ReviewBatch.Kind == "product-originals" || source.ReviewBatch.Kind == "technical-originals" || source.ReviewBatch.Kind == "case-originals-v2" {
+							for _, a := range files {
+								if item.Nodes[a.NodeID] == nil {
+									item.Nodes[a.NodeID] = &domain.NodeRun{NodeID: a.NodeID, Status: "succeeded", Attempt: a.Attempt}
+								}
+							}
+						}
 						item.ExecutionContext.ParentRunID = ec.ParentRunID
 					}
 				}

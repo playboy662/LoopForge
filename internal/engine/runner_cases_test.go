@@ -329,7 +329,7 @@ func TestWorkspaceCheckpointHandlerRunnerValidation(t *testing.T) {
 func TestDeliveryRunnerStandards(t *testing.T) {
 	e, s := cvEEngine(t)
 	runner := cvERunner(t, e, "stage-runner", domain.RunnerStatusOnline, "terminal", "codex")
-	p := domain.Project{ID: "clean-project", Name: "Test", OwnerID: 1, WorkflowID: repo.DeliveryTestingTemplateID}
+	p := domain.Project{ID: "clean-project", Name: "Test", OwnerID: 1}
 	const skillID = "delivery-std-pc-admin-ui"
 	files := []repo.SkillFileInput{}
 	for _, name := range []string{"SKILL.md", "references/components.md", "references/reference-workflow.md", "references/visual-layout.md", "assets/rbac-reference/index.html", "assets/rbac-reference/style.css", "assets/rbac-reference/app.js", "assets/rbac-reference/codicon.ttf", "assets/rbac-reference/CODICON-LICENSE.txt", "scripts/build-single-html.py"} {
@@ -365,9 +365,13 @@ func TestDeliveryRunnerStandards(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.BindDeliveryProject(p, true, false); err != nil {
+	if err := s.PutProject(p); err != nil {
 		t.Fatal(err)
 	}
+	qa, _ := s.Workflow(repo.DeliveryTestingTemplateID)
+	qa.ID, qa.ProjectID, qa.Generic, qa.Shared = repo.DeliveryTestingID(p.ID), p.ID, false, false
+	qa.Tags = append(qa.Tags, "generic-source:"+repo.DeliveryTestingTemplateID)
+	putHistoricalEnginePayload(t, s, "workflows", qa.ID, qa.Name, qa)
 	parentRun := cvERunnerRun("full", runner.ID)
 	parentRun.ExecutionContext.ProjectID = p.ID
 	parentRun.WorkflowID, parentRun.WorkflowSnapshot.ID = repo.GenericFullDeliveryWorkflowID, repo.GenericFullDeliveryWorkflowID
@@ -440,7 +444,8 @@ func TestDeliveryRunnerStandards(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf, _ := s.Workflow(repo.DeliveryDevelopmentID)
-	if err := ValidateWorkflowEnabledForProject(s, wf, p.ID, ""); err == nil || !strings.Contains(err.Error(), "style.css") {
+	role, _ := workflowAgent(s, wf, wf.Nodes[0].AgentID)
+	if _, err := deliveryStandards(s, wf, &role); err == nil || !strings.Contains(err.Error(), "style.css") {
 		t.Fatalf("missing sample not blocked: %v", err)
 	}
 }

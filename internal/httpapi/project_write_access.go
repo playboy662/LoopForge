@@ -136,7 +136,7 @@ func (d deps) requireProjectReader(c *gin.Context, projectIDs ...string) bool {
 }
 
 func (d deps) workflowVisible(wf domain.WorkflowDefinition, allowedProjects map[string]bool, restricted bool) bool {
-	if !restricted || strings.TrimSpace(wf.ProjectID) == "" {
+	if !restricted || wf.Shared || strings.TrimSpace(wf.ProjectID) == "" {
 		return true
 	}
 	return allowedProjects[wf.ProjectID]
@@ -572,6 +572,9 @@ func (d deps) allowAssetWrite(c *gin.Context, path string) bool {
 		project, _, _ := d.assetOwner("knowledge", c.Param("id"))
 		return d.requireProjectWriter(c, project)
 	case "/api/skills/:id/files", "/api/skills/:id/files/*path":
+		if _, shared, exists := d.catalogStoredIdentity("skills", c.Param("id")); exists && shared {
+			return d.requirePlatformAdmin(c)
+		}
 		return d.allowStoredAsset(c, "skills", c.Param("id"))
 	}
 	kind := strings.TrimPrefix(path, "/api/")
@@ -586,6 +589,7 @@ func (d deps) allowAssetWrite(c *gin.Context, path string) bool {
 	var body struct {
 		ID        string `json:"id"`
 		ProjectID string `json:"projectId"`
+		Shared    bool   `json:"shared"`
 	}
 	limit := int64(defaultJSONBodyLimit)
 	if kind == "skills" {
@@ -595,6 +599,10 @@ func (d deps) allowAssetWrite(c *gin.Context, path string) bool {
 		return false
 	}
 	id, project := strings.TrimSpace(body.ID), strings.TrimSpace(body.ProjectID)
+	if kind != "schedule-jobs" {
+		_, ok := d.catalogWriteIdentity(c, kind, id, project, body.Shared)
+		return ok
+	}
 	if kind == "sandboxes" {
 		reserved, err := d.repo.IsReservedSandboxID(id)
 		if err != nil {

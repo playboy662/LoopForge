@@ -777,11 +777,26 @@ func (r *RunnersRepo) ClaimRunnerTask(runnerID string, providers []string, now t
 
 // StartRunnerTask moves a leased task into running.
 func (r *RunnersRepo) StartRunnerTask(id, runnerID string, now time.Time) error {
-	return r.DB.Transaction(func(tx *gorm.DB) error {
-		row, ok := r.takeRunnerTaskForLease(tx, id, runnerID)
+	clock := time.Now()
+	// Keep the claimed attempt stable across a deadlock rollback, including a
+	// deadlock on the first locking read. A later claim by the same runner is
+	// not authorization for this invocation to launch its old task.
+	var expected struct{ Attempt int }
+	snapshot := r.DB.Raw("SELECT attempt FROM runner_tasks WHERE id = ? AND lease_owner = ?", id, runnerID).Scan(&expected)
+	if snapshot.Error != nil {
+		return snapshot.Error
+	}
+	if snapshot.RowsAffected != 1 {
+		return ErrRunnerTaskLeaseLost
+	}
+	start := func(tx *gorm.DB) error {
+		row, err := r.lockRunnerTaskForLease(tx, id, runnerID)
+		if err != nil {
+			return err
+		}
 		// Preparing the sandbox may take longer than a cancellation. Keep
 		// the lease for completion, but do not authorize a late launch.
-		if !ok || row.DesiredState == domain.RunnerTaskDesiredCancel || !r.scopedTask(tx, runnerTaskFromRow(row), true) {
+		if row.Attempt != expected.Attempt || row.LeaseUntil == nil || !row.LeaseUntil.After(now.Add(time.Since(clock))) || row.DesiredState == domain.RunnerTaskDesiredCancel || !r.scopedTask(tx, runnerTaskFromRow(row), true) {
 			return ErrRunnerTaskLeaseLost
 		}
 		task := runnerTaskFromRow(row)
@@ -794,18 +809,28 @@ func (r *RunnersRepo) StartRunnerTask(id, runnerID string, now time.Time) error 
 		return tx.Model(&runnerTaskRow{}).Where("id = ?", id).Updates(map[string]any{
 			"status": task.Status, "payload": runnerTaskPayloadBytes(task), "updated_at": now,
 		}).Error
-	})
+	}
+	// Expiry scans can deadlock with the leased-to-running index update.
+	// Retry only a rolled-back transaction, rechecking the lease and grants.
+	return RetryDeadlock(func() error { return r.DB.Transaction(start) })
 }
 
 // takeRunnerTaskForLease loads a task that must currently be leased by runnerID.
 func (r *RunnersRepo) takeRunnerTaskForLease(tx *gorm.DB, id, runnerID string) (runnerTaskRow, bool) {
+	row, err := r.lockRunnerTaskForLease(tx, id, runnerID)
+	return row, err == nil
+}
+
+// Keep database errors distinct from a missing lease for transaction retries.
+func (r *RunnersRepo) lockRunnerTaskForLease(tx *gorm.DB, id, runnerID string) (runnerTaskRow, error) {
 	var row runnerTaskRow
-	if err := r.locking(tx).
+	err := r.locking(tx).
 		Where("id = ? AND lease_owner = ? AND status IN ?", id, runnerID, []string{domain.RunnerTaskLeased, domain.RunnerTaskRunning}).
-		Take(&row).Error; err != nil {
-		return runnerTaskRow{}, false
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return runnerTaskRow{}, ErrRunnerTaskLeaseLost
 	}
-	return row, true
+	return row, err
 }
 
 // RenewRunnerTaskLease extends the lease and returns the desired state so a

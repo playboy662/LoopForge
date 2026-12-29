@@ -134,11 +134,18 @@ func cliVersionFromOutput(provider, output string) string {
 }
 
 func probeHostCLIVersion(ctx context.Context, sandbox *processSandbox, command CommandSpec) string {
+	output, _ := probeHostCLI(ctx, sandbox, command)
+	return cliVersionFromOutput(command.Provider, output)
+}
+
+// Keep process success separate from version parsing. A working CLI can report
+// a vendor build or any other non-semver label.
+func probeHostCLI(ctx context.Context, sandbox *processSandbox, command CommandSpec) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, cliVersionTimeout)
 	defer cancel()
 	home, err := os.MkdirTemp("", "loopforge-cli-version-")
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer os.RemoveAll(home)
 	command.Argv = []string{command.Argv[0], "--version"}
@@ -153,12 +160,12 @@ func probeHostCLIVersion(ctx context.Context, sandbox *processSandbox, command C
 		cmd, err = sandbox.command(ctx, command, env)
 	}
 	if err != nil {
-		return ""
+		return "", err
 	}
 	// The sandbox profile and normal command can supply credentials and
 	// config paths. The version process only needs PATH and its scratch HOME.
 	cmd.Env = upsertEnv(env, "PATH", lookupEnvSlice(cmd.Env, "PATH"))
-	return cliVersionFromOutput(command.Provider, runCLIVersionProbe(cmd))
+	return runCLIExecutableProbe(cmd)
 }
 
 type cliVersionOutput struct{ buffer bytes.Buffer }
@@ -171,6 +178,11 @@ func (b *cliVersionOutput) Write(p []byte) (int, error) {
 }
 
 func runCLIVersionProbe(cmd *exec.Cmd) string {
+	output, _ := runCLIExecutableProbe(cmd)
+	return output
+}
+
+func runCLIExecutableProbe(cmd *exec.Cmd) (string, error) {
 	var output cliVersionOutput
 	cmd.Stdout, cmd.Stderr = &output, &output
 	cmd.WaitDelay = 200 * time.Millisecond
@@ -179,9 +191,9 @@ func runCLIVersionProbe(cmd *exec.Cmd) string {
 		_ = cmd.Cancel()
 	}
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return output.buffer.String()
+	return output.buffer.String(), nil
 }
 
 func (s *dockerSandbox) probeCLIVersion(ctx context.Context, provider, binary string) string {

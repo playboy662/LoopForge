@@ -15,6 +15,7 @@ const ref = {type:'integer', minimum:1}
 const keys = ['Enter','Escape','Tab','Shift+Tab','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Backspace']
 const tools = [
   ['prototype_open','Open or reopen the latest fixed offline draft in a fresh context. Storage and refs reset. Retest after edits. No URL or file parameters.'],
+  ['prototype_reload','Reload the unchanged fixed draft in the same page. Keeps viewport and browser storage, resets memory and refs. Compare documentId before and after. For edits use prototype_open.'],
   ['prototype_snapshot','Inspect visible text and fresh control references.'],
   ['prototype_click','Click a current control, including an in-page submit button.', {ref}],
   ['prototype_fill','Fill a text control or select an option by value. Synthetic data only.', {ref,value:{type:'string',maxLength:512}}],
@@ -25,7 +26,7 @@ const tools = [
   type:'object',properties,required:Object.keys(properties),additionalProperties:false
 }}))
 
-let browser, ctx, page, sha, blocked=false, sequence=0, generation=0
+let browser, ctx, page, sha, reloadPage, documentId, blocked=false, sequence=0, generation=0
 const controls = new Map()
 function requireSafe(ok) { if (!ok) throw Error('denied') }
 async function open(bytes,digest) {
@@ -47,12 +48,14 @@ async function open(bytes,digest) {
     blocked=true
     void active.close().catch(()=>{})
   }
-  let loaded=false
+  // One fixed response and main-frame commit per explicit navigation.
+  // Keep the renderer's navigate veto active even during page.reload().
+  let pending
   await ctx.route('**/*',async route=>{
     const request=route.request()
-    if (!loaded && request.url()===url && request.method()==='GET' && request.isNavigationRequest() &&
+    if (pending && !pending.request && request.url()===url && request.method()==='GET' && request.isNavigationRequest() &&
         request.frame()===page.mainFrame() && !request.redirectedFrom()) {
-      loaded=true
+      pending.request=request
       return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:bytes,
         headers:{'Content-Security-Policy':csp,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})
     }
@@ -64,10 +67,9 @@ async function open(bytes,digest) {
   ctx.on('page',deny)
   page.setDefaultTimeout(3000)
   for (const event of ['frameattached','popup','download','filechooser','dialog','worker','crash']) page.on(event,deny)
-  let navigated=false
   page.on('framenavigated',frame=>{
-    if (navigated || frame!==page.mainFrame() || frame.url()!==url) deny()
-    navigated=true
+    if (!pending?.request || pending.committed || frame!==page.mainFrame() || frame.url()!==url) return deny()
+    pending.committed=true
   })
   // CSP and the disconnected container are the security boundary. Fail even
   // on attempts Chromium suppresses before Playwright sees a network request.
@@ -82,8 +84,21 @@ async function open(bytes,digest) {
     }
     window.navigation?.addEventListener('navigate',event=>{event.preventDefault(); reject()})
   })
-  const response=await page.goto(url,{waitUntil:'load'})
-  requireSafe(loaded && navigated && response?.ok())
+  documentId=0
+  async function load() {
+    pending={}
+    try {
+      const response=documentId ? await page.reload({waitUntil:'load'}) : await page.goto(url,{waitUntil:'load'})
+      requireSafe(pending.committed && response?.ok() && response.request()===pending.request)
+      check()
+      documentId++
+    } catch (error) {
+      deny()
+      throw error
+    } finally { pending=null }
+  }
+  await load()
+  reloadPage=load
 }
 function check() {
   requireSafe(!blocked && page && !page.isClosed() && page.url()===url && ctx.pages().length===1 && page.frames().length===1)
@@ -118,7 +133,10 @@ async function action({name,arguments:a={}}, bytes, digest) {
   } else {
     check()
     requireSafe(sha===digest)
-    if (name==='prototype_click' || name==='prototype_fill') {
+    if (name==='prototype_reload') {
+      controls.clear()
+      await reloadPage()
+    } else if (name==='prototype_click' || name==='prototype_fill') {
       const el=controls.get(a.ref)
       requireSafe(el && await el.isVisible() && await el.isEnabled())
       const kind=await el.evaluate(e=>e.closest('a[href],area[href],input[type=file],input[type=password]')?'':e.localName)
@@ -139,7 +157,7 @@ async function action({name,arguments:a={}}, bytes, digest) {
   }
   await page.waitForTimeout(75)
   check()
-  const result={sha256:sha,generation,action:name,ref:a.ref,key:a.key,viewport:page.viewportSize(),...await snapshot()}
+  const result={sha256:sha,generation,documentId,action:name,ref:a.ref,key:a.key,viewport:page.viewportSize(),...await snapshot()}
   const content=[{type:'text',text:JSON.stringify(result)}]
   if (name==='prototype_screenshot') {
     const png=await page.screenshot({type:'png',timeout:3000})

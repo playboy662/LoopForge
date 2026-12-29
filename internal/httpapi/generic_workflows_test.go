@@ -2,13 +2,10 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,10 +39,13 @@ func newGenericTemplateServer(t *testing.T) (http.Handler, *repo.Store) {
 	if err := repo.SeedTestGenericTemplates(s); err != nil {
 		t.Fatal(err)
 	}
-	for _, project := range []domain.Project{{ID: "alpha", Key: "ALPHA", Name: "Alpha"}, {ID: "beta", Key: "BETA", Name: "Beta"}} {
+	for _, project := range []domain.Project{{ID: "alpha", Key: "ALPHA", Name: "Alpha", OwnerID: 1}, {ID: "beta", Key: "BETA", Name: "Beta", OwnerID: 1}} {
 		if err := s.PutProject(project); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := s.PutSandbox(domain.SandboxProfile{ID: repo.TestNativeSandboxID, Name: "Alpha test sandbox", ProjectID: "alpha", Driver: domain.SandboxDriverNative}); err != nil {
+		t.Fatal(err)
 	}
 	installTestTrackerMCPs(t, s, "alpha")
 	installTestTrackerMCPs(t, s, "beta")
@@ -134,242 +134,124 @@ func TestGenericTemplateIsListedAndReadOnly(t *testing.T) {
 
 func TestAdoptedTemplateRolesAreDeletableOnceTheCopyIsGone(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
-	requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
+	copied := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
 		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-		map[string]any{"id": "alpha-backend-delivery", "name": "后端交付（复制）", "projectId": "alpha"},
-		http.StatusCreated)
-	if agent, ok := s.Agent(repo.GenericAgentMR); !ok || agent.ProjectID != "alpha" {
-		t.Fatalf("expected alpha to own the plain template role id, got %+v ok=%v", agent, ok)
+		map[string]any{"id": "alpha-backend-delivery", "name": "后端交付（复制）", "projectId": "alpha"}, http.StatusCreated)
+	var mr string
+	for _, n := range copied.Nodes {
+		if n.ID == "mr" {
+			mr = n.AgentID
+		}
 	}
-	if code := doStatus(h, http.MethodDelete, "/api/agents/"+repo.GenericAgentMR); code != http.StatusConflict {
-		t.Fatalf("role still used by the adopted copy: delete status = %d, want 409", code)
+	agent, ok := s.Agent(mr)
+	if !ok || mr == repo.GenericAgentMR || agent.ProjectID != "alpha" || agent.CopyOrigin == nil {
+		t.Fatalf("project role was not independently copied: %+v", agent)
 	}
-	requestJSON[map[string]any](t, h, http.MethodPost, "/api/workflows/alpha-backend-delivery/enabled", map[string]bool{"enabled": false}, http.StatusOK)
-	if code := doStatus(h, http.MethodDelete, "/api/workflows/alpha-backend-delivery"); code != http.StatusNoContent && code != http.StatusOK {
-		t.Fatalf("delete adopted copy status = %d", code)
+	if code := doStatus(h, http.MethodDelete, "/api/agents/"+mr); code != http.StatusConflict {
+		t.Fatalf("referenced role delete status = %d", code)
 	}
-	// The generic template itself runs its built-in role, never alpha's copy,
-	// so it must not pin the project role forever.
-	requestJSON[map[string]any](t, h, http.MethodPost, "/api/agents/"+repo.GenericAgentMR+"/enabled", map[string]bool{"enabled": false}, http.StatusOK)
-	if code := doStatus(h, http.MethodDelete, "/api/agents/"+repo.GenericAgentMR); code != http.StatusNoContent {
-		t.Fatalf("delete orphaned adopted role status = %d, want 204", code)
+	if code := doStatus(h, http.MethodDelete, "/api/workflows/"+copied.ID); code != http.StatusNoContent && code != http.StatusOK {
+		t.Fatalf("delete copied workflow status = %d", code)
+	}
+	if code := doStatus(h, http.MethodDelete, "/api/agents/"+mr); code != http.StatusNoContent {
+		t.Fatalf("orphan role delete status = %d", code)
 	}
 	if _, ok := s.GenericAgentByID(repo.GenericAgentMR); !ok {
-		t.Fatal("template role must survive deleting the project copy")
+		t.Fatal("deleting a project role removed the built-in original")
 	}
 }
 
 func TestGenericTemplateCloneUsesSelectedSandbox(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
-	for _, profile := range []domain.SandboxProfile{
-		{ID: "project-native", Name: "Native", Driver: "native", ProjectID: "alpha"},
-		{ID: "shared-native", Name: "Shared native", Driver: "native", ProjectID: "beta", Shared: true},
-		{ID: "private-native", Name: "Private native", Driver: "native", ProjectID: "beta"},
-	} {
-		if err := s.PutSandbox(profile); err != nil {
-			t.Fatal(err)
-		}
+	selected := privateHTTPNativeSandbox(t, s, "alpha")
+	copied := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
+		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
+		map[string]any{"id": "sandbox-copy", "name": "Copy", "projectId": "alpha", "sandboxProfileId": selected}, http.StatusCreated)
+	box, ok := s.Sandbox(copied.SandboxProfileID)
+	if !ok || box.ProjectID != "alpha" || box.Shared || !box.Disabled || !copied.Disabled || box.CopyOrigin == nil || box.CopyOrigin.SourceID != repo.GenericDockerSandboxID {
+		t.Fatalf("copy must preserve a disabled private sandbox dependency: %+v / %+v", copied, box)
 	}
-	path := "/api/workflows/" + repo.GenericBackendDeliveryWorkflowID + "/clone"
-	for _, sandbox := range []string{"missing", "private-native", "local", "project-native", "shared-native"} {
-		id := "copy-" + sandbox
-		body := map[string]string{"id": id, "name": id, "projectId": "alpha", "sandboxProfileId": sandbox}
-		if sandbox == "missing" || sandbox == "private-native" || sandbox == "local" {
-			requestJSON[map[string]string](t, h, http.MethodPost, path, body, http.StatusBadRequest)
-			if workflowRowExists(t, s, id) {
-				t.Fatalf("created a draft for unavailable sandbox %q", sandbox)
-			}
-			continue
-		}
-		copy := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, path, body, http.StatusCreated)
-		if copy.SandboxProfileID != sandbox {
-			t.Fatalf("cloned with %q, want %q", copy.SandboxProfileID, sandbox)
-		}
+	// Copying does not silently adopt a caller's resource binding. Explicit
+	// editing selects a reviewed private resource without changing the source.
+	copied.SandboxProfileID = selected
+	saved := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPut, "/api/workflows", copied, http.StatusOK)
+	if saved.SandboxProfileID != selected || !saved.Disabled {
+		t.Fatal("explicit private binding not preserved")
+	}
+	original, _ := s.GenericWorkflowByID(repo.GenericBackendDeliveryWorkflowID)
+	if original.SandboxProfileID != repo.GenericDockerSandboxID {
+		t.Fatal("source sandbox was changed")
 	}
 }
 
 func TestGenericTemplateCloneCreatesProjectRolesAndRemapsNodes(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
-	gongfeng := domain.MCPServerDefinition{
-		ID: "mcp-61-project-alpha", Name: "Gongfeng MCP", Scope: "project", ProjectID: "alpha",
-		MarketID: "61", Transport: "http", URL: "https://mcp-gateway.example.com/gongfeng", Headers: map[string]string{"Authorization": "Bearer tapd-token"},
-	}
-	if err := s.PutMCPServer(gongfeng); err != nil {
-		t.Fatal(err)
-	}
-	clone := func(id string) domain.WorkflowDefinition {
+	clone := func(id, project string) domain.WorkflowDefinition {
 		return requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
 			"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-			map[string]any{"id": id, "name": "后端交付（复制）", "owner": "alpha-team", "projectId": "alpha"},
-			http.StatusCreated)
+			map[string]any{"id": id, "name": "后端交付（复制）", "projectId": project}, http.StatusCreated)
 	}
-	copied := clone("alpha-backend-delivery")
-	if copied.ProjectID != "alpha" || copied.Generic || copied.Shared {
-		t.Fatalf("adopted workflow scope = %+v", copied)
+	copied := clone("alpha-backend-delivery", "alpha")
+	if copied.ProjectID != "alpha" || copied.Generic || copied.Shared || !copied.Disabled || copied.Status != "draft" || copied.Version != 1 || len(copied.Requirements) == 0 {
+		t.Fatalf("wrong copied workflow: %+v", copied)
 	}
-	if copied.Status != "draft" || copied.Version != 1 {
-		t.Fatalf("adopted workflow must start as a fresh draft: %+v", copied)
-	}
-	if copied.SandboxProfileID != repo.GenericDockerSandboxID {
-		t.Fatalf("adopted sandbox = %q, want %s", copied.SandboxProfileID, repo.GenericDockerSandboxID)
-	}
-	if len(copied.Requirements) == 0 {
-		t.Fatal("adopted workflow must keep the dependency declaration")
-	}
-	if len(copied.Nodes) == 0 {
-		t.Fatal("adopted workflow lost its nodes")
-	}
-	remapped := map[string]string{}
-	for _, node := range copied.Nodes {
-		if node.Type != "agent" || node.AgentID == "" {
-			continue
+	check := func(w domain.WorkflowDefinition) map[string]bool {
+		t.Helper()
+		ids := map[string]bool{}
+		for _, n := range w.Nodes {
+			if n.Type != "agent" {
+				continue
+			}
+			a, ok := s.Agent(n.AgentID)
+			if !ok || a.ProjectID != w.ProjectID || a.Shared || !a.Disabled || a.CopyOrigin == nil {
+				t.Fatalf("node %s has invalid private role: %+v", n.ID, a)
+			}
+			ids[a.ID] = true
+			if len(a.MCPServers) != 0 || a.ExecutionRunnerID != "" {
+				t.Fatal("copied role carried an authorization")
+			}
+			for _, id := range a.Rules {
+				r, ok := s.Rule(id)
+				if !ok || r.ProjectID != w.ProjectID || r.Shared || !r.Disabled || r.CopyOrigin == nil || r.Content == "" {
+					t.Fatalf("invalid copied rule: %+v", r)
+				}
+				ids[id] = true
+			}
+			for _, id := range a.Skills {
+				skill, ok := s.Skill(id)
+				body, exists := s.SkillFileContent(id, "SKILL.md")
+				if !ok || skill.ProjectID != w.ProjectID || skill.Shared || !skill.Disabled || skill.CopyOrigin == nil || !exists || len(body) == 0 {
+					t.Fatalf("invalid copied skill: %+v", skill)
+				}
+				ids[id] = true
+			}
 		}
-		agent, found := s.Agent(node.AgentID)
-		if !found {
-			t.Fatalf("node %s references missing agent %q", node.ID, node.AgentID)
+		if len(ids) == 0 {
+			t.Fatal("copy lost roles and dependencies")
 		}
-		if agent.ProjectID != "alpha" {
-			t.Fatalf("node %s bound to agent from project %q", node.ID, agent.ProjectID)
-		}
-		remapped[node.AgentID] = node.ID
+		return ids
 	}
-	if len(remapped) == 0 {
-		t.Fatal("adopted workflow has no agent nodes")
+	first := check(copied)
+	before := len(s.Agents()) + len(s.Rules()) + len(s.Skills())
+	again := clone(copied.ID, "alpha")
+	if again.ID != copied.ID || before != len(s.Agents())+len(s.Rules())+len(s.Skills()) {
+		t.Fatal("same request was not idempotent")
 	}
-	// LoopForge rules and skills must be cloned into the project alongside the
-	// roles, and the role bindings must point at the cloned assets.
-	for _, id := range []string{repo.GenericRuleCore, repo.GenericRuleBackendProfile} {
-		rule, found := s.Rule(id)
-		if !found {
-			t.Fatalf("template rule %q was not cloned into the project", id)
-		}
-		if rule.ProjectID != "alpha" || rule.Shared || rule.Content == "" {
-			t.Fatalf("cloned rule %q = %+v", id, rule)
-		}
-	}
-	for _, id := range []string{repo.GenericSkillClarifyRequirements, repo.GenericSkillBrainstorming, repo.GenericSkillTechDesign, repo.GenericSkillWritingPlans, repo.GenericSkillKnowledgeDistill} {
-		skill, found := s.Skill(id)
-		if !found {
-			t.Fatalf("template skill %q was not cloned into the project", id)
-		}
-		if skill.ProjectID != "alpha" || skill.Shared || skill.Content != "" {
-			t.Fatalf("cloned skill %q = %+v", id, skill)
-		}
-		if body, found := s.SkillFileContent(id, "SKILL.md"); !found || len(body) == 0 {
-			t.Fatalf("cloned skill %q is missing its SKILL.md", id)
-		}
-	}
-	var coreBindings int
-	for _, agent := range s.Agents() {
-		if agent.ProjectID != "alpha" {
-			continue
-		}
-		for _, id := range agent.Rules {
-			if id == repo.GenericRuleCore {
-				coreBindings++
+	for _, w := range []domain.WorkflowDefinition{clone("alpha-second", "alpha"), clone("beta-copy", "beta")} {
+		for id := range check(w) {
+			if first[id] {
+				t.Fatal("independent copies share mutable dependencies", id)
 			}
 		}
 	}
-	if coreBindings != 7 {
-		t.Fatalf("LoopForge core rule bound by %d project roles, want 7", coreBindings)
-	}
-	var mrAgentID string
-	for _, node := range copied.Nodes {
-		if node.ID == "mr" {
-			mrAgentID = node.AgentID
-		}
-	}
-	if mrAgentID == "" {
-		t.Fatal("adopted workflow lost the MR node")
-	}
-	mrAgent, _ := s.Agent(mrAgentID)
-	foundMCP := false
-	for _, id := range mrAgent.MCPServers {
-		if id == gongfeng.ID {
-			foundMCP = true
-		}
-	}
-	if !foundMCP {
-		t.Fatalf("MR agent MCP wiring = %#v, want %q", mrAgent.MCPServers, gongfeng.ID)
-	}
-	// The template role ids stay stable, so re-adopting reuses the project roles
-	// instead of stacking duplicates or overwriting local edits.
-	agentsBefore := len(s.Agents())
-	if _, ok := s.Agent(repo.GenericAgentMR); !ok {
-		t.Fatalf("expected template role id %q in the project", repo.GenericAgentMR)
-	}
-	clone("alpha-backend-delivery-2")
-	if got := len(s.Agents()); got != agentsBefore {
-		t.Fatalf("re-adopting created duplicate roles: agents %d -> %d", agentsBefore, got)
-	}
-	// beta did not get the plain template ids (alpha owns them), so its clones
-	// use the deterministic <id>-beta suffix. Adopt now installs the default
-	// Gongfeng MCP into beta and wires the MR role to that project copy.
-	betaCopy := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
-		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-		map[string]any{"id": "beta-backend-delivery", "name": "后端交付（beta）", "projectId": "beta"},
-		http.StatusCreated)
-	if betaCopy.ProjectID != "beta" {
-		t.Fatalf("beta copy = %+v", betaCopy)
-	}
-	betaGongfeng, ok := s.MCPServer(mcpInstallID("61", "project", "beta"))
-	if !ok || betaGongfeng.MarketID != "61" || betaGongfeng.ProjectID != "beta" {
-		t.Fatalf("beta should receive the default Gongfeng MCP, got %+v ok=%v", betaGongfeng, ok)
-	}
-	betaMrAgentID := ""
-	for _, node := range betaCopy.Nodes {
-		if node.ID != "mr" {
-			continue
-		}
-		agent, _ := s.Agent(node.AgentID)
-		if len(agent.MCPServers) != 1 || agent.MCPServers[0] != betaGongfeng.ID {
-			t.Fatalf("beta MR agent MCP wiring = %#v, want %q", agent.MCPServers, betaGongfeng.ID)
-		}
-		betaMrAgentID = node.AgentID
-	}
-	if betaMrAgentID != repo.GenericAgentMR+"-beta" {
-		t.Fatalf("beta MR agent id = %q, want deterministic %q", betaMrAgentID, repo.GenericAgentMR+"-beta")
-	}
-	if _, found := s.Rule(repo.GenericRuleCore + "-beta"); !found {
-		t.Fatal("beta core rule must use the deterministic project-suffixed id")
-	}
-	// Re-adopting in beta must reuse the deterministic clones instead of
-	// stacking a fresh random-suffixed asset set on every adoption.
-	betaAssetsBefore := len(s.Agents()) + len(s.Rules()) + len(s.Skills())
-	requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
-		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-		map[string]any{"id": "beta-backend-delivery-2", "name": "后端交付（beta 2）", "projectId": "beta"},
-		http.StatusCreated)
-	betaCopy2 := requestEmptyJSON[domain.WorkflowDefinition](t, h, http.MethodGet,
-		"/api/workflows/beta-backend-delivery-2", http.StatusOK)
-	for _, node := range betaCopy2.Nodes {
-		if node.ID != "mr" {
-			continue
-		}
-		if node.AgentID != betaMrAgentID {
-			t.Fatalf("second beta adoption re-cloned the MR role: %q != %q", node.AgentID, betaMrAgentID)
-		}
-	}
-	if got := len(s.Agents()) + len(s.Rules()) + len(s.Skills()); got != betaAssetsBefore {
-		t.Fatalf("second beta adoption created duplicate assets: %d -> %d", betaAssetsBefore, got)
-	}
-	// Cloning a generic template requires a concrete project.
-	requestJSON[map[string]string](t, h, http.MethodPost,
-		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-		map[string]any{"id": "orphan", "name": "orphan"}, http.StatusBadRequest)
-	// ...and the project must actually exist.
-	requestJSON[map[string]string](t, h, http.MethodPost,
-		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-		map[string]any{"id": "ghost", "name": "ghost", "projectId": "ghost"}, http.StatusBadRequest)
+	requestJSON[map[string]any](t, h, http.MethodPost, "/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone", map[string]string{"id": "orphan", "name": "Orphan"}, http.StatusBadRequest)
+	requestJSON[map[string]any](t, h, http.MethodPost, "/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone", map[string]string{"id": "ghost-copy", "name": "Ghost", "projectId": "ghost"}, http.StatusConflict)
 }
 
-// No clone may occupy a generic template id: the store row would shadow the
-// built-in template in the detail endpoint. This covers both a regular source
-// LOOP and the template itself.
 func TestGenericTemplateIDCannotBeTakenByAnyClone(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
 	requestJSON[domain.WorkflowDefinition](t, h, http.MethodPut, "/api/workflows", domain.WorkflowDefinition{
-		ID: "regular-sop", Name: "普通 LOOP", SandboxProfileID: "test-native", ProjectID: "alpha", Nodes: []domain.WorkflowNode{}, Edges: []domain.WorkflowEdge{},
+		ID: "regular-sop", Name: "普通 LOOP", SandboxProfileID: privateHTTPNativeSandbox(t, s, "alpha"), ProjectID: "alpha", Nodes: []domain.WorkflowNode{}, Edges: []domain.WorkflowEdge{},
 	}, http.StatusOK)
 	requestJSON[map[string]string](t, h, http.MethodPost,
 		"/api/workflows/regular-sop/clone",
@@ -400,7 +282,7 @@ func TestGenericTemplateSurvivesLegacyCollidingRow(t *testing.T) {
 		ID: repo.GenericBackendDeliveryWorkflowID, Name: "历史同 ID LOOP", SandboxProfileID: "test-native",
 		ProjectID: "alpha", Status: "draft", Version: 1, Nodes: []domain.WorkflowNode{}, Edges: []domain.WorkflowEdge{},
 	}
-	if err := s.PutWorkflow(legacy); err != nil {
+	if err := putHistoricalHTTPPayload(s, "workflows", legacy.ID, legacy.Name, legacy); err != nil {
 		t.Fatal(err)
 	}
 	expected, _ := s.GenericWorkflowByID(repo.GenericBackendDeliveryWorkflowID)
@@ -455,104 +337,26 @@ func TestGenericTemplateSurvivesLegacyCollidingRow(t *testing.T) {
 // occupying the reserved id must never be executed — the catalog definition
 // is what runs, matching what Studio displays.
 func TestGenericTemplateRunsDirectlyByReference(t *testing.T) {
-	// The test only checks admission. Emulate a fresh Docker machine without
-	// a local image instead of depending on the developer's cache or CLI.
-	bin := t.TempDir()
-	t.Setenv("AGENTFLOW_ISOLATED_IMAGE", "")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(`#!/bin/sh
-if [ "$1" = image ] && [ "$2" = inspect ]; then
-  echo 'Error: No such image' >&2
-fi
-exit 1
-`), 0755); err != nil {
+	h, s := newGenericTemplateServer(t)
+	// A legacy physical collision must not turn a reserved template ID into an
+	// executable project copy.
+	legacy := domain.WorkflowDefinition{ID: repo.GenericBackendDeliveryWorkflowID, Name: "Legacy", ProjectID: "alpha", SandboxProfileID: privateHTTPNativeSandbox(t, s, "alpha")}
+	if err := putHistoricalHTTPPayload(s, "workflows", legacy.ID, legacy.Name, legacy); err != nil {
 		t.Fatal(err)
 	}
-	s, err := repo.OpenTest()
-	if err != nil {
-		t.Fatal(err)
+	detail := requestEmptyJSON[domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows/"+legacy.ID, http.StatusOK)
+	if !detail.Generic || detail.Name == legacy.Name {
+		t.Fatal("reserved template was shadowed")
 	}
-	t.Cleanup(func() { s.Close() })
-	if err := repo.SeedTestGenericTemplates(s); err != nil {
-		t.Fatal(err)
+	for _, project := range []string{"alpha", "beta"} {
+		requestJSON[map[string]any](t, h, http.MethodPost, "/api/runs",
+			map[string]any{"workflowId": legacy.ID, "projectId": project, "input": "inspect"}, http.StatusForbidden)
 	}
-	for _, project := range []domain.Project{{ID: "alpha", Key: "ALPHA", Name: "Alpha", OwnerID: 1, DefaultRepositoryID: "alpha-repo"}} {
-		if err := s.PutProject(project); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.PutRepository(domain.Repository{ID: "alpha-repo", ProjectID: "alpha", Name: "Repo", Provider: "gongfeng", CloneURL: "https://example.test/repo.git", DefaultBranch: "master"}); err != nil {
-		t.Fatal(err)
-	}
-	legacy := domain.WorkflowDefinition{
-		ID: repo.GenericBackendDeliveryWorkflowID, Name: "历史同 ID LOOP", SandboxProfileID: "test-native",
-		ProjectID: "alpha", Status: "draft", Version: 1, Nodes: []domain.WorkflowNode{}, Edges: []domain.WorkflowEdge{},
-	}
-	if err := s.PutWorkflow(legacy); err != nil {
-		t.Fatal(err)
-	}
-	eng := engine.New(s, runtime.NewManager(filepath.Join(t.TempDir(), "ws")))
-	eng.ConfigureExecution("template-admission-test", "", 0, false)
-	h := New(s, eng, tracker.NewService(), "", "")
-	path := "/api/workflows/" + repo.GenericBackendDeliveryWorkflowID + "/executor-requirements?projectId=alpha"
-	requirements := requestEmptyJSON[[]engine.SOPExecutorRequirement](t, h, http.MethodGet, path, http.StatusOK)
-	if len(requirements) != 1 || requirements[0].Configured || requirements[0].Kind != "" {
-		t.Fatalf("unconfigured account should see a generic executor requirement: %+v", requirements)
-	}
-	runInput := map[string]any{"workflowId": repo.GenericBackendDeliveryWorkflowID, "input": "x", "projectId": "alpha"}
-	if err := s.PutProject(domain.Project{ID: "no-repo", Name: "No repository", OwnerID: 1}); err != nil {
-		t.Fatal(err)
-	}
-	pending := requestJSON[domain.Run](t, h, http.MethodPost, "/api/runs",
-		map[string]any{"workflowId": repo.GenericBackendDeliveryWorkflowID, "input": "x", "projectId": "no-repo"}, http.StatusCreated)
-	if len(pending.Repositories) != 0 || pending.Repository.RepositoryID != "" {
-		t.Fatalf("run should be admitted without a repository: %+v", pending.Repository)
-	}
-	for _, node := range pending.WorkflowSnapshot.Nodes {
-		if node.Type != "agent" {
-			continue
-		}
-		choice, deferred := pending.WorkflowSnapshot.ExecutorDefaults[node.ID]
-		if !deferred || choice.Executor != "" {
-			t.Fatalf("node %s should defer executor selection: %+v", node.ID, choice)
-		}
-	}
-	defaults := domain.AssistantDefaults{Executor: "codex", Model: "fixture-model", Effort: "low"}
-	baseURL := "http://127.0.0.1:1/v1"
-	if _, err := s.UpdateUserCredentials(1, repo.UserCredentialUpdate{CodexAPIKey: "fixture-key", CodexBaseURL: &baseURL, AssistantDefaults: &defaults}); err != nil {
-		t.Fatal(err)
-	}
-	requirements = requestEmptyJSON[[]engine.SOPExecutorRequirement](t, h, http.MethodGet, path, http.StatusOK)
-	if len(requirements) != 1 || requirements[0] != (engine.SOPExecutorRequirement{Kind: "codex", Name: "Codex", Configured: true}) {
-		t.Fatalf("preflight must find the configured executor: %+v", requirements)
-	}
-	if err := s.SaveGitHTTPCredential(1, "", domain.GitHTTPCredentialSecret{
-		GitHTTPCredential: domain.GitHTTPCredential{Host: "example.test", Platform: domain.GitPlatformOther}, Token: "fixture-only",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	run := requestJSON[domain.Run](t, h, http.MethodPost, "/api/runs",
-		runInput, http.StatusCreated)
-	if run.WorkflowSnapshot.ID != repo.GenericBackendDeliveryWorkflowID || !run.WorkflowSnapshot.Generic {
-		t.Fatalf("run should snapshot the catalog template, not the legacy row: %+v", run.WorkflowSnapshot)
-	}
-	if run.WorkflowSnapshot.SandboxProfileID != repo.GenericDockerSandboxID {
-		t.Fatalf("direct generic run sandbox = %q, want %s", run.WorkflowSnapshot.SandboxProfileID, repo.GenericDockerSandboxID)
-	}
-	for _, node := range run.WorkflowSnapshot.Nodes {
-		if node.Type == "agent" && run.WorkflowSnapshot.ExecutorDefaults[node.ID] != defaults {
-			t.Fatalf("run did not freeze the selected executor and model for %s: %+v", node.ID, run.WorkflowSnapshot.ExecutorDefaults)
-		}
-	}
-	if run.ExecutionContext.ProjectID != "alpha" {
-		t.Fatalf("run should belong to the requesting project: %+v", run.ExecutionContext)
-	}
-	if run.Repository.RepositoryID != "alpha-repo" {
-		t.Fatalf("direct generic run should use the project default repository: %+v", run.Repository)
+	if len(s.Runs()) != 0 {
+		t.Fatal("direct template use created a run")
 	}
 }
 
-// Repository-free admission applies to every generic template and its copies.
 func TestGenericTemplatesAndCopiesRunWithoutRepository(t *testing.T) {
 	for _, id := range []string{repo.GenericProductDeliveryWorkflowID, repo.GenericBackendDeliveryWorkflowID, repo.GenericFrontendDeliveryWorkflowID} {
 		for _, clone := range []bool{false, true} {
@@ -580,6 +384,13 @@ func TestGenericTemplatesAndCopiesRunWithoutRepository(t *testing.T) {
 				if clone {
 					copied := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/"+id+"/clone", map[string]any{"id": "alpha-copy", "name": "Copy", "projectId": "alpha"}, http.StatusCreated)
 					workflowID = copied.ID
+					enableHTTPTestCopies(t, s, "single-"+copied.ID, "alpha")
+				} else {
+					requestJSON[map[string]any](t, h, http.MethodPost, "/api/runs", map[string]any{"workflowId": id, "input": "Inspect", "projectId": "alpha"}, http.StatusForbidden)
+					if len(s.Runs()) != 0 {
+						t.Fatal("direct template use created a run")
+					}
+					return
 				}
 				run := requestJSON[domain.Run](t, h, http.MethodPost, "/api/runs", map[string]any{"workflowId": workflowID, "input": "Run without a repository", "projectId": "alpha"}, http.StatusCreated)
 				if len(run.Repositories) != 0 || run.Repository.RepositoryID != "" {
@@ -610,74 +421,71 @@ func TestGenericTemplatesAndCopiesRunWithoutRepository(t *testing.T) {
 func TestGenericTemplateReadoptKeepsLocalMCPBinding(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
 	clone := func(id string) domain.WorkflowDefinition {
-		return requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
-			"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
+		return requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
 			map[string]any{"id": id, "name": id, "projectId": "alpha"}, http.StatusCreated)
 	}
-	clone("alpha-backend-delivery")
-	mrAgent, _ := s.Agent(repo.GenericAgentMR)
-	if len(mrAgent.MCPServers) != 1 || mrAgent.MCPServers[0] != mcpInstallID("61", "project", "alpha") {
-		t.Fatalf("first adoption should bind the default Gongfeng MCP: %#v", mrAgent.MCPServers)
+	copied := clone("alpha-backend-delivery")
+	var mrID string
+	for _, n := range copied.Nodes {
+		if n.ID == "mr" {
+			mrID = n.AgentID
+		}
 	}
-	mrAgent.MCPServers = []string{"custom-mcp"}
-	mrAgent.UpdatedAt = time.Now().UTC()
-	if err := s.PutAgent(mrAgent); err != nil {
+	mr, ok := s.Agent(mrID)
+	if !ok || len(mr.MCPServers) != 0 {
+		t.Fatal("copy imported source authorization")
+	}
+	if err := s.PutMCPServer(domain.MCPServerDefinition{ID: "custom-mcp", Name: "Custom", Scope: "project", ProjectID: "alpha", Transport: "http", URL: "https://fixture.invalid/mcp"}); err != nil {
 		t.Fatal(err)
 	}
-	clone("alpha-backend-delivery-2")
-	mrAgent, _ = s.Agent(repo.GenericAgentMR)
-	if len(mrAgent.MCPServers) != 1 || mrAgent.MCPServers[0] != "custom-mcp" {
-		t.Fatalf("re-adoption overwrote a local binding: %#v", mrAgent.MCPServers)
+	mr.MCPServers = []string{"custom-mcp"}
+	if err := s.PutAgent(mr); err != nil {
+		t.Fatal(err)
+	}
+	clone(copied.ID)
+	after, _ := s.Agent(mrID)
+	if len(after.MCPServers) != 1 || after.MCPServers[0] != "custom-mcp" {
+		t.Fatal("retry overwrote a local binding")
+	}
+	second := clone("alpha-second")
+	for _, n := range second.Nodes {
+		if n.ID == "mr" {
+			role, _ := s.Agent(n.AgentID)
+			if n.AgentID == mrID || len(role.MCPServers) != 0 {
+				t.Fatal("new copy borrowed another copy's authorization")
+			}
+		}
 	}
 }
 
-// A failed workflow persist keeps the cloned assets on purpose: a concurrent
-// adoption may already reference them, so deleting would break a healthy LOOP.
-// They are pre-created assets — the retry reuses them idempotently.
 func TestGenericTemplateAdoptFailureKeepsAssetsForRetry(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
-	// A colliding row with a higher revision makes PutWorkflow fail with a
-	// revision conflict after the assets were already cloned.
-	if err := s.PutWorkflow(domain.WorkflowDefinition{
-		ID: "conflicting-id", Name: "已有 LOOP", SandboxProfileID: "test-native", ProjectID: "alpha", Revision: 5,
-	}); err != nil {
+	original := domain.WorkflowDefinition{ID: "conflicting-id", Name: "已有 LOOP", ProjectID: "alpha", SandboxProfileID: privateHTTPNativeSandbox(t, s, "alpha")}
+	if err := s.PutWorkflow(original); err != nil {
 		t.Fatal(err)
 	}
-	requestJSON[map[string]string](t, h, http.MethodPost,
-		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-		map[string]any{"id": "conflicting-id", "name": "x", "projectId": "alpha"}, http.StatusBadRequest)
-	if _, ok := s.Agent(repo.GenericAgentMR); !ok {
-		t.Fatal("MR role must survive a failed adoption")
+	count := func() int {
+		return len(s.Agents()) + len(s.Rules()) + len(s.Skills()) + len(s.Sandboxes()) + len(s.Workflows())
 	}
-	if _, ok := s.Rule(repo.GenericRuleCore); !ok {
-		t.Fatal("core rule must survive a failed adoption")
+	before := count()
+	body := map[string]string{"id": original.ID, "name": "Copy", "projectId": "alpha"}
+	path := "/api/workflows/" + repo.GenericBackendDeliveryWorkflowID + "/clone"
+	requestJSON[map[string]any](t, h, http.MethodPost, path, body, http.StatusConflict)
+	if count() != before {
+		t.Fatal("failed transaction left orphaned copy assets")
 	}
-	if _, ok := s.Skill(repo.GenericSkillTechDesign); !ok {
-		t.Fatal("tech-design skill must survive a failed adoption")
+	saved, _ := s.Workflow(original.ID)
+	if saved.Name != original.Name {
+		t.Fatal("collision overwrote the existing workflow")
 	}
-	assetsAfterFailure := len(s.Agents()) + len(s.Rules()) + len(s.Skills())
-	// After the collision is gone, the retry succeeds and must reuse the
-	// pre-created assets instead of stacking duplicates.
-	if err := s.DeleteWorkflow("conflicting-id"); err != nil {
+	if err := s.DeleteWorkflow(original.ID); err != nil {
 		t.Fatal(err)
 	}
-	copied := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost,
-		"/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone",
-		map[string]any{"id": "alpha-backend-delivery", "name": "x", "projectId": "alpha"}, http.StatusCreated)
-	if got := len(s.Agents()) + len(s.Rules()) + len(s.Skills()); got != assetsAfterFailure {
-		t.Fatalf("retry created duplicate assets: %d -> %d", assetsAfterFailure, got)
-	}
-	if _, ok := s.Rule(repo.GenericRuleCore); !ok {
-		t.Fatal("retry must reuse the pre-created core rule id")
-	}
-	var mrAgentID string
-	for _, node := range copied.Nodes {
-		if node.ID == "mr" {
-			mrAgentID = node.AgentID
-		}
-	}
-	if mrAgentID != repo.GenericAgentMR {
-		t.Fatalf("retry must reuse the pre-created MR role: %q", mrAgentID)
+	copied := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, path, body, http.StatusCreated)
+	after := count()
+	retried := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, path, body, http.StatusCreated)
+	if copied.ID != retried.ID || count() != after {
+		t.Fatal("successful retry duplicated assets")
 	}
 }
 
@@ -857,7 +665,7 @@ func TestPlatformAdminsAPIIsConfigurable(t *testing.T) {
 func TestPutDeletedWorkflowIsRejected(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
 	created := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPut, "/api/workflows", domain.WorkflowDefinition{
-		ID: "deleted-sop", Name: "Issue修复·沙箱", ProjectID: "alpha", SandboxProfileID: "test-native",
+		ID: "deleted-sop", Name: "Issue修复·沙箱", ProjectID: "alpha", SandboxProfileID: privateHTTPNativeSandbox(t, s, "alpha"),
 	}, http.StatusOK)
 	if err := s.DeleteWorkflow(created.ID); err != nil {
 		t.Fatal(err)
@@ -871,7 +679,7 @@ func TestPutDeletedWorkflowIsRejected(t *testing.T) {
 		t.Fatal("deleted workflow was resurrected by a stale save")
 	}
 	recreated := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPut, "/api/workflows", domain.WorkflowDefinition{
-		ID: created.ID, Name: "Recreated", ProjectID: "alpha", SandboxProfileID: "test-native",
+		ID: created.ID, Name: "Recreated", ProjectID: "alpha", SandboxProfileID: privateHTTPNativeSandbox(t, s, "alpha"),
 	}, http.StatusOK)
 	if recreated.Revision != 1 || recreated.ProjectID != "alpha" {
 		t.Fatalf("recreate = %+v", recreated)
@@ -908,7 +716,7 @@ func installDeliveryCatalog(t *testing.T, s *repo.Store) {
 }
 
 func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -916,140 +724,35 @@ func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
 	e := engine.New(s, nil)
 	e.ConfigureExecution("isolated", "isolated", time.Minute, false)
 	h := New(s, e, tracker.NewService(), "", "")
-	parent, _ := s.Project("platform")
-	const main = repo.GenericFullDeliveryWorkflowID
 	installDeliveryCatalog(t, s)
 	installDeliveryCatalog(t, s)
 	if len(s.GenericTemplates()) != 6 {
-		t.Fatal("fresh catalog must install only six templates")
+		t.Fatal("legacy catalog installation is not idempotent")
 	}
-	root := requestEmptyJSON[domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows/"+main, 200)
+	root := requestEmptyJSON[domain.WorkflowDefinition](t, h, "GET", "/api/workflows/"+repo.GenericFullDeliveryWorkflowID, 200)
 	for _, node := range root.Nodes {
-		if node.Type != "sop" {
-			continue
-		}
-		child := requestEmptyJSON[domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows/"+node.SOPWorkflowID, 200)
-		if !child.Generic || child.ProjectID != "" || child.Shared || child.ID != node.SOPWorkflowID {
-			t.Fatalf("stage %s", node.ID)
-		}
-		if child.ID == repo.DeliveryTestingTemplateID && engine.ValidateWorkflowRoutingWithStore(s, child) == nil {
-			t.Fatal("generic QA must not file defects")
-		}
-	}
-	p := requestJSON[domain.Project](t, h, http.MethodPost, "/api/projects", domain.Project{ID: "local-demo", Key: "DEMO", Name: "Demo", OwnerID: parent.OwnerID}, 200)
-	if p.WorkflowID != main {
-		t.Fatalf("default %s", p.WorkflowID)
-	}
-	qa, ok := s.Workflow(repo.DeliveryTestingID(p.ID))
-	if !ok || !repo.IsProjectTestingStage(qa) || qa.ProjectID != p.ID || qa.Shared || qa.Generic {
-		t.Fatal("QA must belong to target project")
-	}
-	if err := engine.ValidateWorkflowRoutingWithStore(s, qa); err != nil {
-		t.Fatal(err)
-	}
-	clone := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/"+main+"/clone", map[string]string{"id": "demo-copy", "name": "Copy", "projectId": p.ID}, 201)
-	if clone.Generic || clone.ProjectID != p.ID || clone.Nodes[5].SOPWorkflowID != qa.ID || clone.Shared {
-		t.Fatalf("copy does not reference private QA")
-	}
-	if _, err := s.PublishWorkflow(clone.ID); err != nil {
-		t.Fatal(err)
-	}
-	sandbox := repo.GenericDockerSandbox()
-	sandbox.ID, sandbox.ProjectID, sandbox.Shared = "private-docker", p.ID, false
-	if err := s.PutSandbox(sandbox); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutRepository(domain.Repository{ID: "local-code", ProjectID: p.ID, Name: "Code", CloneURL: "https://example.test/demo.git", DefaultBranch: "main", PreferredSandboxID: sandbox.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutIssue(domain.Issue{ID: "demo-task", ProjectID: p.ID, Title: "Test", Source: "local", RepositoryID: "local-code"}); err != nil {
-		t.Fatal(err)
-	}
-	task, _ := s.Issue("demo-task")
-	if task.WorkflowID != main {
-		t.Fatalf("unexpected issue default %s", task.WorkflowID)
-	}
-	if _, err := s.UpdateUserCredentials(p.OwnerID, repo.UserCredentialUpdate{CodexAPIKey: "fixture-only", AssistantDefaults: &domain.AssistantDefaults{Executor: "codex"}}); err != nil {
-		t.Fatal(err)
-	}
-	deliveryProbeFixture(t, s, e, p)
-	ec := domain.TelemetryContext{ProjectID: p.ID, IssueID: task.ID, ResponsibleUserID: p.OwnerID}
-	repos := []domain.RepositoryContext{{RepositoryID: "local-code", CloneURL: "https://example.test/demo.git", BaseBranch: "main", WorkBranch: "test"}}
-	if _, err := e.PreflightSOPRun(t.Context(), main, repos, ec); err == nil || !strings.Contains(err.Error(), "令牌") {
-		t.Fatalf("Git check missing: %v", err)
-	}
-	if err := s.SaveGitHTTPCredential(p.OwnerID, "", domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Host: "example.test", Platform: domain.GitPlatformOther}, Token: "fixture-only"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutIssue(domain.Issue{ID: "private-stage", ProjectID: p.ID, Title: "no", WorkflowID: qa.ID}); err == nil {
-		t.Fatal("bound private stage directly")
-	}
-	for _, id := range []string{main, clone.ID} {
-		for _, bad := range []domain.TelemetryContext{{ProjectID: p.ID}, {ProjectID: parent.ID, IssueID: task.ID}} {
-			if _, err := e.PreflightSOPRun(t.Context(), id, repos, bad); err == nil {
-				t.Fatal("missing scope rejection")
+		if node.Type == "sop" {
+			child := requestEmptyJSON[domain.WorkflowDefinition](t, h, "GET", "/api/workflows/"+node.SOPWorkflowID, 200)
+			if !child.Generic || child.ID != node.SOPWorkflowID {
+				t.Fatal("legacy catalog changed")
 			}
 		}
-		if _, err := e.PreflightSOPRun(t.Context(), id, nil, ec); err == nil {
-			t.Fatal("missing repository rejection")
-		}
-		check, err := e.PreflightSOPRun(t.Context(), id, repos, ec)
-		if err != nil {
-			t.Fatalf("preflight %s: %v", id, err)
-		}
-		if len(check.Executors) != 1 || check.Executors[0].Kind != "codex" || !check.Executors[0].Configured {
-			t.Fatalf("stage executors: %+v", check.Executors)
+	}
+	p := requestJSON[domain.Project](t, h, "POST", "/api/projects", domain.Project{ID: "demo", Name: "Demo", OwnerID: 1}, 200)
+	if p.WorkflowID != "" {
+		t.Fatal("new project selected a legacy default")
+	}
+	for _, id := range []string{repo.GenericFullDeliveryWorkflowID, repo.DeliveryProductID, repo.DeliveryArchitectureID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID, repo.DeliveryAcceptanceID} {
+		requestJSON[map[string]any](t, h, "POST", "/api/workflows/"+id+"/clone", map[string]string{"id": "no-legacy-copy", "name": "No", "projectId": p.ID}, 409)
+		if _, err := e.StartWithRepositoriesContext(id, "new use", nil, domain.TelemetryContext{ProjectID: p.ID}); err == nil {
+			t.Fatalf("legacy start accepted %s", id)
 		}
 	}
-	plan := requestEmptyJSON[engine.SOPRunPreflight](t, h, http.MethodPost, "/api/issues/demo-task/dispatch-preflight", 200)
-	if plan.Blocker != "" || plan.WorkflowID != main || len(plan.Executors) != 1 {
-		t.Fatalf("dispatch plan: %+v", plan)
+	if _, exists := s.Workflow(repo.DeliveryTestingID(p.ID)); exists || len(s.Runs()) != 0 {
+		t.Fatal("rejected use created QA or a run")
 	}
-	if len(s.Runs()) != 0 {
-		t.Fatal("preflight wrote a run")
-	}
-	sent := requestEmptyJSON[domain.Task](t, h, http.MethodPost, "/api/issues/demo-task/dispatch", 201)
-	if rr, ok := s.Run(sent.RunID); !ok || rr.WorkflowSnapshot.Nodes[5].SOPWorkflowID != qa.ID || rr.ExecutionContext.IssueID != task.ID {
-		t.Fatal("dispatch lost issue scope")
-	}
-	for _, kind := range []string{"issue", "requirement"} {
-		bug := domain.Issue{ID: "issue-" + kind, ProjectID: p.ID, Source: "local", Kind: kind, Title: "test", Status: "todo"}
-		if kind == "requirement" {
-			bug.SOPMode = domain.IssueSOPNone
-		}
-		if err := s.PutIssue(bug); err != nil {
-			t.Fatal(err)
-		}
-		if saved, _ := s.Issue(bug.ID); saved.WorkflowID != "" {
-			t.Fatal("unexpected implicit workflow")
-		}
-		for _, endpoint := range []string{"dispatch-preflight", "dispatch"} {
-			rejected := requestEmptyJSON[map[string]any](t, h, http.MethodPost, "/api/issues/"+bug.ID+"/"+endpoint, 400)
-			if !strings.Contains(rejected["error"].(string), "选择") {
-				t.Fatalf("missing selection reason: %v", rejected)
-			}
-		}
-		if s.IssueHasTask(bug.ID) {
-			t.Fatal("unselected defect or no-LOOP item was dispatched")
-		}
-	}
-	for _, id := range []string{main, clone.ID} {
-		run, err := e.StartWithRepositoriesContext(id, "isolated", repos, ec)
-		if err != nil {
-			t.Fatalf("admit %s: %v", id, err)
-		}
-		if run.WorkflowSnapshot.Nodes[5].SOPWorkflowID != qa.ID || run.ExecutionContext.ProjectID != p.ID || run.WorkflowSnapshot.SandboxProfileID != sandbox.ID {
-			t.Fatal("admission did not pin project QA and sandbox")
-		}
-	}
-	for _, id := range []string{qa.ID, repo.DeliveryTestingTemplateID, main + "-product"} {
-		if _, err := e.StartWithRepositoriesContext(id, "isolated", repos, ec); err == nil {
-			t.Fatal("stage started without required handoff or description")
-		}
-	}
-	original, _ := s.Workflow(main)
-	if original.Nodes[5].SOPWorkflowID != repo.DeliveryTestingTemplateID {
-		t.Fatal("generic definition rewritten")
+	if _, exists := s.Workflow("no-legacy-copy"); exists {
+		t.Fatal("rejected copy wrote a workflow")
 	}
 }
 
@@ -1058,7 +761,7 @@ func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
 	const main = repo.GenericFullDeliveryWorkflowID
 	old, _ := s.Project("alpha")
 	old.WorkflowID = repo.GenericProductDeliveryWorkflowID
-	if err := s.PutProject(old); err != nil {
+	if err := s.DB.Table("projects").Where("id = ?", old.ID).Update("payload", mustJSONTest(old)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutGenericTemplate(repo.GenericTemplate{Workflow: domain.WorkflowDefinition{ID: "issue-fix-production", Name: "legacy"}}); err != nil {
@@ -1074,10 +777,9 @@ func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
 			t.Fatalf("cannot resolve %s", id)
 		}
 	}
-	requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/"+main+"/clone", map[string]string{"id": "other-copy", "name": "Copy", "projectId": "beta"}, 201)
-	repeated := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/other-copy/clone", map[string]string{"id": "again", "name": "Again", "projectId": "alpha"}, 201)
-	if repeated.Nodes[5].SOPWorkflowID != repo.DeliveryTestingID("alpha") {
-		t.Fatal("cross-project copy retained original QA dependency")
+	requestJSON[map[string]any](t, h, "POST", "/api/workflows/"+main+"/clone", map[string]string{"id": "other-copy", "name": "Copy", "projectId": "beta"}, 409)
+	if _, ok := s.Workflow("other-copy"); ok {
+		t.Fatal("legacy clone persisted")
 	}
 	list := requestEmptyJSON[[]domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows", 200)
 	count := 0
@@ -1109,7 +811,7 @@ func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
 			t.Fatalf("no selection prompt: %v", err)
 		}
 		saved.WorkflowID = "issue-fix-production"
-		if err := s.PutIssue(saved); err != nil {
+		if err := s.DB.Table("issues").Where("id = ?", saved.ID).Update("payload", mustJSONTest(saved)).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := s.PutSyncedIssue(bug); err != nil {
@@ -1142,7 +844,15 @@ func TestFullDeliveryProjectPermissionsAndRollback(t *testing.T) {
 	if workflowRowExists(t, s, repo.DeliveryTestingID(project.ID)) {
 		t.Fatal("unauthorized side effect")
 	}
-	requestJSONAuthed[domain.WorkflowDefinition](t, h, owner, "POST", "/api/workflows/"+main+"/clone", payload, 201)
+	requestJSONAuthed[map[string]any](t, h, owner, "POST", "/api/workflows/"+main+"/clone", payload, 409)
+	if workflowRowExists(t, s, "only-copy") || workflowRowExists(t, s, repo.DeliveryTestingID(project.ID)) {
+		t.Fatal("refused legacy copy left assets")
+	}
+	qa, _ := s.Workflow(repo.DeliveryTestingTemplateID)
+	qa.ID, qa.ProjectID, qa.Generic = repo.DeliveryTestingID(project.ID), project.ID, false
+	if err := putHistoricalHTTPPayload(s, "workflows", qa.ID, qa.Name, qa); err != nil {
+		t.Fatal(err)
+	}
 	other := domain.User{ID: 92, LoginName: "outsider"}
 	if err := s.PutUser(other); err != nil {
 		t.Fatal(err)
@@ -1163,7 +873,7 @@ func TestFullDeliveryProjectPermissionsAndRollback(t *testing.T) {
 // Exercise the real structured reply parser, confirmation drafts and HTTP
 // dispatch. No model, network checkout or executor should run in this test.
 func TestAssistantDeliverySelectionAndDispatch(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1190,7 +900,7 @@ func TestAssistantDeliverySelectionAndDispatch(t *testing.T) {
 	if err := s.SaveGitHTTPCredential(p.OwnerID, "", domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Host: "example.test", Platform: domain.GitPlatformOther}, Token: "fixture-only"}); err != nil {
 		t.Fatal(err)
 	}
-	version := deliveryProbeFixture(t, s, e, p)
+	deliveryProbeFixture(t, s, e, p)
 	draft := func(text string, d assistantDraft) (assistantDraft, error) {
 		t.Helper()
 		ses := &AgentToolSession{ProjectID: p.ID, ChatOwnerID: p.OwnerID, turnMessages: []assistantMessage{{Role: "user", Content: "列表需要支持按日期筛选并且可以清空条件"}, {Role: "user", Content: text}}}
@@ -1249,144 +959,18 @@ func TestAssistantDeliverySelectionAndDispatch(t *testing.T) {
 			}
 			var issue domain.Issue
 			if json.Unmarshal(card.Body, &issue) != nil || issue.WorkflowID != tc.id || card.Auto || card.Proposal != nil {
-				t.Fatalf("unexpected save card %s", card.Body)
+				t.Fatalf("intent changed: %s", card.Body)
 			}
-			issue.ProjectID = p.ID
-			if tc.id != repo.DeliveryProductID && tc.id != repo.DeliveryArchitectureID {
-				issue.RepositoryID = "stage-code"
-			}
-			if tc.id == repo.DeliveryTestingTemplateID {
-				issue.RepositoryBranches = map[string]string{"stage-code": "topic"}
-			}
-			issue = requestJSON[domain.Issue](t, h, "PUT", "/api/issues", issue, 200)
-			if issue.WorkflowID != tc.id || s.IssueHasTask(issue.ID) {
-				t.Fatal("save changed scope or started task")
-			}
-			d := assistantDraft{Tool: "issues_dispatch", Path: map[string]any{"id": issue.ID}, Body: json.RawMessage(`{}`)}
-			if _, err := draft("已完成保存", d); err == nil {
-				t.Fatal("a receipt cannot authorize implicit dispatch")
-			}
-			gateway := &agentToolGateway{deps: a.deps}
-			auto := &AgentToolSession{Mode: AgentToolAssistant, ExecMode: assistantExecMode{AutoWrite: true}, ProjectID: p.ID}
-			if _, err := gateway.dispatch(t.Context(), auto, agentToolDescriptor{Kind: "agentflow", UpstreamName: "issues_dispatch"}, map[string]any{"path": d.Path}); err == nil || !strings.Contains(err.Error(), "确认卡") {
-				t.Fatalf("implicit auto dispatch not intercepted: %v", err)
-			}
-			dispatch, err := draft(tc.text, d)
-			if err != nil || assistantProposalWorkflowForTest(dispatch) != tc.id {
-				t.Fatalf("dispatch %s: %v", dispatch.Body, err)
-			}
-			endpoint := "/api/issues/" + issue.ID + "/dispatch"
-			preview := func() engine.SOPRunPreflight {
-				return requestJSON[engine.SOPRunPreflight](t, h, "POST", endpoint+"-preflight", dispatch.Body, 200)
-			}
-			if tc.id == repo.DeliveryAcceptanceID || tc.id == repo.DeliveryTestingTemplateID || tc.id == repo.DeliveryDevelopmentID {
-				if check := preview(); check.Blocker == "" {
-					t.Fatal("missing input not blocked")
-				}
-				requestJSON[map[string]any](t, h, "POST", endpoint, dispatch.Body, 409)
-				if s.IssueHasTask(issue.ID) {
-					t.Fatal("task reserved despite missing handoff")
-				}
-				if tc.id == repo.DeliveryAcceptanceID {
-					return
-				}
-				files := []repo.IssueAttachment{}
-				for i, name := range []string{"design.md", "architecture.md", "schema.md", "cases.md", "build.md", "commits.md", "development.json"} {
-					data := []byte("reviewed fixture")
-					if name == "development.json" {
-						data = []byte(`{"ready":true,"versions":{"stage-code":"0123456789012345678901234567890123456789"}}`)
-					}
-					files = append(files, repo.IssueAttachment{ID: fmt.Sprintf("att-%d-%d", issue.Number, i), Name: name, Data: data, Kind: repo.IssueAttachmentKindFile, Size: int64(len(data))})
-				}
-				if _, err := s.AddIssueAttachments(issue.ID, files, 10, 1<<20); err != nil {
-					t.Fatal(err)
-				}
-				if check := preview(); check.Blocker == "" {
-					t.Fatal("unconfirmed attachments accepted")
-				}
-				prev := repo.DeliveryArchitectureID
-				if tc.id == repo.DeliveryTestingTemplateID {
-					prev = repo.DeliveryDevelopmentID
-				}
-				w, _ := s.Workflow(prev)
-				source := domain.Run{ID: "source-" + issue.ID, Status: "succeeded", WorkflowID: prev, WorkflowSnapshot: w, ExecutionContext: domain.TelemetryContext{IssueID: issue.ID, ProjectID: p.ID}, Nodes: map[string]*domain.NodeRun{}, CreatedAt: time.Now()}
-				for _, n := range w.Nodes {
-					source.Nodes[n.ID] = &domain.NodeRun{NodeID: n.ID, Attempt: 1, Status: "succeeded"}
-				}
-				add := func(node, name, path, body string) domain.ReviewFile {
-					a := domain.Artifact{ID: fmt.Sprintf("f-%s-%d", issue.ID, len(source.Artifacts)), RunID: source.ID, NodeID: node, Name: name, Path: path, Attempt: 1, Content: body, Size: int64(len(body)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(body)))}
-					source.Artifacts = append(source.Artifacts, a)
-					return domain.ReviewFile{ID: a.ID, SHA256: a.SHA256}
-				}
-				if prev == repo.DeliveryArchitectureID {
-					source.Nodes["lock"].ReviewBatch = &domain.ReviewBatch{Accepted: true, NoDatabaseChange: true, Kind: "technical", Files: []domain.ReviewFile{}}
-					f := add("review-pack", fmt.Sprintf("review-%x", sha256.Sum256([]byte("cases/main.md"))), "delivery/confirmed/cases/main.md", "取消后保留仓库")
-					source.Nodes["review-pack"].ReviewBatch = &domain.ReviewBatch{Accepted: true, Kind: "cases", Files: []domain.ReviewFile{f}}
-				} else {
-					add("delivery-input", fmt.Sprintf("review-%x", sha256.Sum256([]byte("cases/main.md"))), "delivery/confirmed/cases/main.md", "取消后保留仓库")
-					for _, f := range files {
-						if f.Name == "development.json" || f.Name == "build.md" || f.Name == "commits.md" {
-							add("handoff", f.Name, "delivery/"+f.Name, string(f.Data))
-						}
-					}
-				}
-				if err := s.PutRun(source); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.id == repo.DeliveryProductID || tc.id == repo.GenericFullDeliveryWorkflowID {
-				*version = "0.171.0"
-				prior := len(s.Runs())
-				if blocked := preview(); !strings.Contains(blocked.Blocker, "实测 0.171.0") {
-					t.Fatalf("missing preview blocker: %s", blocked.Blocker)
-				}
-				rejected := requestJSON[map[string]any](t, h, "POST", endpoint, dispatch.Body, 409)
-				if !strings.Contains(fmt.Sprint(rejected["error"]), "0.177.4") || s.IssueHasTask(issue.ID) || len(s.Runs()) != prior {
-					t.Fatalf("reserved work with incompatible sandbox or lost reason: %v", rejected)
-				}
-				*version = "0.177.4"
-			}
-			check := preview()
-			if check.Blocker != "" || check.WorkflowID != tc.id {
-				t.Fatalf("preflight %s: %s", check.WorkflowID, check.Blocker)
-			}
-			task := requestJSON[domain.Task](t, h, "POST", endpoint, dispatch.Body, 201)
-			run, ok := s.RunState(task.RunID)
-			effective := tc.id
-			if effective == repo.DeliveryTestingTemplateID {
-				effective = repo.DeliveryTestingID(p.ID)
-			}
-			if !ok || task.WorkflowID != tc.id || run.WorkflowID != effective || run.WorkflowSnapshot.ID != effective {
-				t.Fatalf("unexpected task/run %s/%s", task.WorkflowID, run.WorkflowID)
-			}
-			if effective == repo.GenericFullDeliveryWorkflowID {
-				if run.WorkflowSnapshot.Nodes[5].SOPWorkflowID != repo.DeliveryTestingID(p.ID) {
-					t.Fatal("QA mismatch")
-				}
-			} else {
-				for _, n := range run.WorkflowSnapshot.Nodes {
-					if n.Type == "sop" {
-						t.Fatal("escaped standalone workflow")
-					}
-				}
-				if len(run.Artifacts) == 0 || run.WorkflowSnapshot.Nodes[0].ID != "receive" || run.WorkflowSnapshot.Nodes[len(run.WorkflowSnapshot.Nodes)-1].ID != "handoff" {
-					t.Fatal("handoff missing")
-				}
-				for _, a := range run.Artifacts {
-					if a.Name == "approved.json" || a.Name == "prd.md" {
-						t.Fatal("fabricated upstream product")
-					}
-				}
-				if _, err := draft("帮我实现这个功能", d); err == nil {
-					t.Fatal("existing stage upgraded silently")
-				}
+			requestJSON[map[string]any](t, h, "PUT", "/api/issues", issue, 400)
+			if len(s.ProjectIssues(p.ID)) != 0 || len(s.Runs()) != 0 {
+				t.Fatal("refused draft caused side effects")
 			}
 		})
 	}
 }
 
 func TestAssistantDeliveryPreservesSelections(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1396,7 +980,7 @@ func TestAssistantDeliveryPreservesSelections(t *testing.T) {
 	p, _ := s.Project("platform")
 	p.WorkflowID = repo.DeliveryArchitectureID
 	p.SOPBindings, p.SOPPlaybooks = nil, nil
-	if err := s.PutProject(p); err != nil {
+	if err := s.DB.Table("projects").Where("id = ?", p.ID).Update("payload", mustJSONTest(p)).Error; err != nil {
 		t.Fatal(err)
 	}
 	check := func(issue domain.Issue, selected string) error {
@@ -1425,7 +1009,7 @@ func TestAssistantDeliveryPreservesSelections(t *testing.T) {
 	}
 	p, _ = s.Project(p.ID)
 	p.BusinessModules = []domain.BusinessModule{{Name: "日期筛选", WorkflowID: repo.DeliveryArchitectureID, RepositoryIDs: []string{"fixture"}, ProductRepositoryID: "fixture", ProductDir: "docs"}}
-	if err := s.PutProject(p); err != nil {
+	if err := s.DB.Table("projects").Where("id = ?", p.ID).Update("payload", mustJSONTest(p)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := check(domain.Issue{}, repo.DeliveryProductID); err == nil || !strings.Contains(err.Error(), "业务模块") {
@@ -1440,200 +1024,6 @@ func assistantProposalWorkflowForTest(d assistantDraft) string {
 	var v struct{ WorkflowID string }
 	_ = json.Unmarshal(d.Body, &v)
 	return v.WorkflowID
-}
-
-// Exercise the actual script and approval gates, replacing only the model
-// nodes with deterministic local fixture producers in an isolated database.
-func TestStandalonePlansStopAtHandoff(t *testing.T) {
-	s, err := repo.OpenTest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	installDeliveryCatalog(t, s)
-	p, _ := s.Project("platform")
-	for _, id := range []string{repo.DeliveryProductID, repo.DeliveryArchitectureID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID, repo.DeliveryAcceptanceID, repo.GenericFullDeliveryWorkflowID} {
-		row, ok := s.GenericTemplateByWorkflow(id)
-		if !ok {
-			t.Fatal("missing template")
-		}
-		row.Workflow.AutoSelectSandbox = false
-		row.Workflow.SandboxProfileID = repo.TestNativeSandboxID
-		for i, n := range row.Workflow.Nodes {
-			if n.Type != "agent" {
-				continue
-			}
-			n.Type, n.AgentID, n.NodePrompt, n.ScriptLanguage = "script", "", "", "python"
-			n.Script = "from pathlib import Path\n"
-			for _, out := range n.ArtifactOutputs {
-				body := "review fixture"
-				switch out.Name {
-				case "decision":
-					body = `{"ready":true,"reason":"reviewed"}`
-				case "results":
-					body = `{"executed":1,"defects":[],"port":0,"manualSteps":"verify filter"}`
-				}
-				n.Script += fmt.Sprintf("Path(%q).write_text(%q)\n", out.Path, body)
-			}
-			row.Workflow.Nodes[i] = n
-		}
-		if err := s.PutGenericTemplate(row); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A local-only fixture supplies a distinct, already published working
-	// branch. No workflow writes a remote repository.
-	dir := gitRepo(t)
-	for _, args := range [][]string{{"checkout", "-qb", "topic"}, {"commit", "--allow-empty", "-qm", "隔离测试受测版本"}} {
-		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("fixture: %v %s", err, out)
-		}
-	}
-	p.WorkflowID = repo.DeliveryTestingTemplateID
-	if err := s.BindDeliveryProject(p, false, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutRepository(domain.Repository{ID: "fixture", ProjectID: p.ID, Name: "Test", DefaultBranch: "main", LocalPath: dir}); err != nil {
-		t.Fatal(err)
-	}
-	e := engine.New(s, runtime.NewManagerWithLimit(t.TempDir(), 1))
-	for _, issueID := range []string{"plans", "technical"} {
-		if err := s.PutIssue(domain.Issue{ID: issueID, ProjectID: p.ID, Title: "Filter", Description: "Filter by date", Source: "local", Kind: "requirement"}); err != nil {
-			t.Fatal(err)
-		}
-		ec := domain.TelemetryContext{ProjectID: p.ID, IssueID: issueID, ResponsibleUserID: p.OwnerID}
-		for _, id := range []string{repo.DeliveryProductID, repo.DeliveryArchitectureID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID, repo.DeliveryAcceptanceID} {
-			if issueID == "technical" && id != repo.DeliveryArchitectureID {
-				continue
-			}
-			var repos []domain.RepositoryContext
-			if id == repo.DeliveryDevelopmentID || id == repo.DeliveryTestingTemplateID || id == repo.DeliveryAcceptanceID {
-				repos = []domain.RepositoryContext{{RepositoryID: "fixture", Name: "Test", LocalPath: dir, BaseBranch: "main", DefaultBranch: "main", WorkBranch: "topic", RequireExistingWorkBranch: true}}
-			}
-			if _, err := e.PreflightSOPRun(t.Context(), id, repos, ec); err != nil {
-				t.Fatalf("%s: %v", id, err)
-			}
-			started, err := e.StartWithRepositoriesContext(id, "Filter by date", repos, ec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			approvals := 0
-			deadline := time.Now().Add(35 * time.Second)
-			for {
-				time.Sleep(30 * time.Millisecond)
-				run, ok := s.RunState(started.ID)
-				if !ok || time.Now().After(deadline) {
-					t.Fatalf("%s timeout %s", id, run.Status)
-				}
-				if run.Status == "failed" || run.Status == "cancelled" {
-					for _, node := range run.Nodes {
-						if node.Error != "" {
-							t.Log(node.NodeID, node.Error)
-						}
-					}
-					t.Fatalf("%s %s", id, run.Status)
-				}
-				if run.OwnerInstanceID != "" {
-					continue
-				}
-				if run.Status == "waiting" {
-					if id == repo.DeliveryAcceptanceID {
-						if run.Nodes["accept"].Status != "waiting_approval" || run.Nodes["mr"].Status == "succeeded" {
-							t.Fatal("owner approval bypassed")
-						}
-						if err := e.Cancel(run.ID); err != nil {
-							t.Fatal(err)
-						}
-						break
-					}
-					for _, n := range run.Nodes {
-						if n.Status == "waiting_approval" {
-							if n.Error != "" {
-								t.Fatal(n.Error)
-							}
-							if err := e.ApproveBy(p.OwnerID, run.ID, n.NodeID, "fixture review"); err != nil {
-								t.Fatal(n.NodeID, err)
-							}
-							approvals++
-							break
-						}
-					}
-				}
-				if run.Status == "succeeded" {
-					if id == repo.DeliveryAcceptanceID {
-						t.Fatal("did not stop for Owner")
-					}
-					expected := map[string]int{repo.DeliveryProductID: 1, repo.DeliveryArchitectureID: 2}[id]
-					if run.Nodes["handoff"].Status != "succeeded" || approvals != expected {
-						t.Fatalf("%s handoff/review mismatch %d", id, approvals)
-					}
-					approved := false
-					for _, a := range run.Artifacts {
-						if a.Path == "delivery/approved.json" {
-							approved = true
-						}
-					}
-					if (issueID == "plans") != approved {
-						t.Fatal("wrong or fabricated upstream review")
-					}
-					break
-				}
-			}
-		}
-	}
-	if len(s.Runs()) != 6 {
-		t.Fatal("unexpected follow-up")
-	}
-	// 00 must still execute the same five definitions, in order. Keep MR
-	// and completion out of this fixture by stopping at the Owner gate.
-	if err := s.PutIssue(domain.Issue{ID: "full", ProjectID: p.ID, Title: "Filter", Description: "Filter by date", Source: "local", Kind: "requirement"}); err != nil {
-		t.Fatal(err)
-	}
-	repositories := []domain.RepositoryContext{{RepositoryID: "fixture", Name: "Test", LocalPath: dir, BaseBranch: "main", DefaultBranch: "main", WorkBranch: "topic", RequireExistingWorkBranch: true}}
-	root, err := e.StartWithRepositoriesContext(repo.GenericFullDeliveryWorkflowID, "Filter by date", repositories, domain.TelemetryContext{ProjectID: p.ID, IssueID: "full", ResponsibleUserID: p.OwnerID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approvals := 0
-	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); {
-		time.Sleep(60 * time.Millisecond)
-		runs := s.Runs()
-		for _, r := range runs {
-			if r.ExecutionContext.IssueID != "full" {
-				continue
-			}
-			if r.Status == "failed" || r.Status == "cancelled" {
-				for _, n := range r.Nodes {
-					if n.Error != "" {
-						t.Log(n.NodeID, n.Error)
-					}
-				}
-				t.Fatalf("00 / %s: %s", r.WorkflowID, r.Status)
-			}
-			if r.OwnerInstanceID != "" || r.Status != "waiting" || r.ExecutionContext.ParentRunID != root.ID {
-				continue
-			}
-			for _, n := range r.Nodes {
-				if n.Status != "waiting_approval" {
-					continue
-				}
-				if r.WorkflowID == repo.DeliveryAcceptanceID {
-					if approvals != 3 || n.NodeID != "accept" || len(runs) != 12 {
-						t.Fatalf("wrong 00 approvals %d, %s, runs %d", approvals, n.NodeID, len(runs))
-					}
-					if err := e.Cancel(root.ID); err != nil {
-						t.Fatal(err)
-					}
-					return
-				}
-				if err := e.ApproveBy(p.OwnerID, r.ID, n.NodeID, "fixture review"); err != nil {
-					t.Fatal(err)
-				}
-				approvals++
-			}
-		}
-	}
-	t.Fatalf("00 timed out after %d approvals", approvals)
 }
 
 // Synthetic transient Runner transport, no task claims or model calls.
@@ -1658,4 +1048,12 @@ func deliveryProbeFixture(t *testing.T, s *repo.Store, e *engine.Engine, p domai
 		return domain.RunnerWorkspaceResponse{Status: 200, Payload: raw}, nil
 	}
 	return &version
+}
+
+func mustJSONTest(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

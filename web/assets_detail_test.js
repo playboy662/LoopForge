@@ -21,9 +21,10 @@ const ctx = {
   escapeHTML: v => String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c])),
   lfT: zh => zh,
   huiIcon: name => `<i data-icon="${name}"></i>`,
-  catalogOwned: projectId => !!ctx.state.projectFilter && projectId === ctx.state.projectFilter,
+  catalogOwned: (projectId, shared) => !shared && !!ctx.state.projectFilter && projectId === ctx.state.projectFilter,
   catalogForeign: projectId => !!projectId && projectId !== ctx.state.projectFilter,
-  catalogShared: (projectId, shared) => !projectId || (!!shared && projectId !== ctx.state.projectFilter),
+  catalogShared: (projectId, shared) => !projectId || !!shared,
+  catalogSharedAdmin: () => false,
   catalogVisible: (projectId, shared) => ctx.catalogOwned(projectId) || ctx.catalogShared(projectId, shared),
   catalogGeneric: () => false,
   workflowDisplayName: workflow => workflow.name || workflow.id,
@@ -33,6 +34,7 @@ const ctx = {
   toast: msg => calls.push(['toast', msg]),
   api: async (url, opts) => { calls.push(['api', url, opts]); return {}; },
   afConfirm: async () => true,
+  confirmSharedOriginal: async () => true,
   activeViewName: () => ctx.state.assetType,
   $: () => null,
   $$: () => [],
@@ -72,14 +74,14 @@ assert.ok(own.includes('编辑<i data-icon="chevron-right">'), own);
 assert.ok(own.includes('data-icon="gate"'), 'rules use the gate icon');
 assert.ok(own.includes('优先级 110') && own.includes('全局 · 2 个 LOOP') && own.includes('1 个角色引用'), own);
 const shared = ctx.assetCardHTML(ctx.state.data.rules[1]);
-assert.ok(shared.includes('<span class="asset-status is-on"><i></i>已共享</span>'), shared);
+assert.ok(shared.includes('来自 <span data-i18n-skip>本项目</span>') && shared.includes('查看<i'), shared);
 assert.ok(shared.includes('暂无说明') && shared.includes('未被引用'), shared);
 const foreign = ctx.assetCardHTML(ctx.state.data.rules[2]);
 assert.ok(foreign.includes('<span class="asset-status is-from"><i></i>来自 <span data-i18n-skip>平台公共</span></span>'), foreign);
 assert.ok(foreign.includes('查看<i data-icon="chevron-right">'), foreign);
 for (const html of [own, shared, foreign]) {
-  assert.strictEqual(html.includes('data-catalog-more'),html!==foreign);
-  if (html !== foreign) {
+  assert.strictEqual(html.includes('data-catalog-more'),html===own);
+  if (html === own) {
     const more = html.match(/<button[^>]*data-catalog-more[^>]*>.*?<\/button>/)?.[0] || '';
     assert.ok(more.includes('class="catalog-more"'), 'use the compact button without global button styles');
     assert.strictEqual((more.match(/<circle /g) || []).length, 3, 'show dots before icon hydration');
@@ -92,9 +94,11 @@ for (const [type, icon] of [['rules', 'gate'], ['skills', 'skills'], ['sandboxes
 }
 
 // ---------- Search filter and scope counts ----------
-assert.deepStrictEqual(ctx.assetFilteredItems().map(a => a.id), ['core', 'go-sql']);
+assert.deepStrictEqual(ctx.assetFilteredItems().map(a => a.id), ['core']);
+ctx.state.ruleScope = 'shared';
 ctx.state.assetQuery = 'GO';
 assert.deepStrictEqual(ctx.assetFilteredItems().map(a => a.id), ['go-sql']);
+ctx.state.ruleScope = 'project';
 ctx.state.assetQuery = '纪律';
 assert.deepStrictEqual(ctx.assetFilteredItems().map(a => a.id), ['core'], 'description matches');
 ctx.state.assetQuery = 'zzz';
@@ -103,11 +107,11 @@ assert.ok(ctx.assetGridEmptyHTML().includes('没有匹配「zzz」的规则'), '
 ctx.state.assetQuery = '';
 assert.ok(ctx.assetGridEmptyHTML().includes('当前项目还没有规则') && ctx.assetGridEmptyHTML().includes('data-empty-new'));
 ctx.state.ruleScope = 'shared';
-assert.deepStrictEqual(ctx.assetFilteredItems().map(a => a.id), ['tapd']);
+assert.deepStrictEqual(ctx.assetFilteredItems().map(a => a.id), ['go-sql', 'tapd']);
 assert.ok(ctx.assetGridEmptyHTML().includes('其他项目还没有共享规则'));
 assert.ok(!ctx.assetGridEmptyHTML().includes('data-empty-new'), 'no create in shared scope');
-assert.strictEqual(ctx.assetScopeItems('project').length, 2);
-assert.strictEqual(ctx.assetScopeItems('shared').length, 1);
+assert.strictEqual(ctx.assetScopeItems('project').length, 1);
+assert.strictEqual(ctx.assetScopeItems('shared').length, 2);
 assert.deepStrictEqual({ ...ctx.assetFindVisible('tapd') }.scope, 'shared');
 assert.deepStrictEqual({ ...ctx.assetFindVisible('core') }.scope, 'project');
 assert.strictEqual(ctx.assetFindVisible('missing'), null);
@@ -124,10 +128,11 @@ assert.ok(!head.includes('data-asset-delete'));
 assert.ok(ctx.assetDetailHeadHTML({ id: 'plain', name: 'Plain', projectId: 'p1' }, { dirty: true }).includes('data-asset-dirty >'));
 
 head = ctx.assetDetailHeadHTML({ id: 'go-sql', name: 'Go', projectId: 'p1', shared: true }, {});
-assert.ok(head.includes('取消共享') && head.includes('asset-badge is-on">已共享'));
+assert.deepStrictEqual(buttons(head), ['back']);
+assert.ok(head.includes('只读 · 复制到本项目后使用'));
 assert.ok(!head.includes('data-asset-delete'));
 assert.match(ctx.assetDeleteBlocked(ctx.state.data.rules[0]),/请先停用/);
-assert.match(ctx.assetDeleteBlocked({...ctx.state.data.rules[1],disabled:true}),/请先取消共享/);
+assert.match(ctx.assetDeleteBlocked({...ctx.state.data.rules[1],disabled:true}),/管理权限/);
 assert.match(ctx.assetDeleteBlocked({...ctx.state.data.rules[0],disabled:true}),/仍被 1 个角色引用（需求澄清）/);
 
 reset('sandboxes', { sandboxes: [{ id: 'generic-docker', name: '通用 Docker', projectId: 'p1', driver: 'docker' }] });
@@ -149,7 +154,7 @@ assert.ok(!head.includes('asset-badge'), 'no status badge while creating');
 reset('rules', { rules: [{ id: 'tapd', name: 'TAPD', projectId: 'p2', shared: true }] });
 head = ctx.assetDetailHeadHTML(ctx.state.data.rules[0], {});
 assert.deepStrictEqual(buttons(head), ['back']);
-assert.ok(head.includes('来自 <span data-i18n-skip>平台公共</span>') && head.includes('只读 · 可直接在本项目使用'));
+assert.ok(head.includes('来自 <span data-i18n-skip>平台公共</span>') && head.includes('只读 · 复制到本项目后使用'));
 
 // ---------- Routes ----------
 const route = hash => { ctx.location.hash = hash; return ctx.assetRouteId(); };
@@ -196,9 +201,9 @@ async function save(type, existing, values) {
     'environment', 'id', 'memoryMiB', 'name', 'privileged', 'readOnlyRootFS', 'storageMiB', 'toolchain',
   ];
   const cases = [
-    ['rules', { id: 'r', projectId: 'p1', shared: true, priority: 100, content: 'x' },
+    ['rules', { id: 'r', projectId: 'p1', shared: false, priority: 100, content: 'x' },
       { id: 'r', ...base, priority: '120', content: '# hi', global: false },
-      { id: 'r', name: 'N', description: 'D', projectId: 'p1', shared: true, priority: 120, content: '# hi', global: false, workflowIds: [] },
+      { id: 'r', name: 'N', description: 'D', projectId: 'p1', shared: false, priority: 120, content: '# hi', global: false, workflowIds: [] },
       ['content', 'description', 'global', 'id', 'name', 'priority']],
     ['skills', { id: 's', projectId: 'p1', fileRefs: [{ path: 'SKILL.md', size: 3 }], content: 'c', files: {} },
       { id: 's', ...base },

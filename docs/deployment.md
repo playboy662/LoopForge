@@ -7,7 +7,7 @@
 For a native installation, use Node.js 22+ on the API host and install the CLI you plan to use. Example with Codex:
 
 ```bash
-npm install --global @openai/codex@0.177.4
+npm install --global @openai/codex@0.162.1
 codex --version
 ```
 

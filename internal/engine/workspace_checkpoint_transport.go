@@ -63,10 +63,6 @@ func (e *Engine) requestWorkspaceCheckpoint(ctx context.Context, run domain.Run,
 			return e.WorkspaceCheckpointTransport(ctx, run, request)
 		}
 		base = apiBase
-		if request.Operation == domain.RunnerWorkspaceOperationCodexProbe &&
-			ctx.Value(queuedCodexChecksKey{}) != nil {
-			request.CodexProbeRunnerID = run.ExecutionContext.ExecutionRunnerID
-		}
 	} else if e.foreignWorkspaceBind(run) {
 		base = e.repo.WorkspaceHostControlURL(run.WorkspaceHost)
 	}
@@ -133,10 +129,6 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "invalid request", 400)
 		return
 	}
-	if request.CodexProbeRunnerID != "" && request.Operation != domain.RunnerWorkspaceOperationCodexProbe {
-		http.Error(w, "invalid sandbox probe target", 400)
-		return
-	}
 	run, ok := e.repo.RunState(request.RunID)
 	if !ok {
 		http.Error(w, "run not found", 404)
@@ -164,15 +156,23 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	transfer := domain.IsWorkspaceCheckpointTransferOperation(request.Operation)
-	if request.Operation == domain.RunnerWorkspaceOperationCodexProbe {
-		if request.CodexProbeRunnerID != "" {
-			ec, eligible := e.queuedCodexProbeTarget(run, request.CodexProbeRunnerID)
-			if !eligible {
-				http.Error(w, "sandbox probe target unavailable", http.StatusConflict)
-				return
-			}
-			run.ExecutionContext = ec
+	if request.Operation == domain.RunnerWorkspaceOperationCodexPrepare {
+		runnerID := e.defaultExecutionRunner(run)
+		runner, found := e.repo.Runner(runnerID)
+		if request.CodexProbe == nil || !found || runnerID == "" || runner.OwnerUserID != request.CodexProbe.OwnerID || !runner.SupportsCodexPrepare() || !e.repo.AllowsExecution(run) || (runner.OwnerUserID > 0 && !e.repo.CanUseRunner(runner, run.ExecutionContext.ProjectID, run.ExecutionContext.ResponsibleUserID)) {
+			http.Error(w, "sandbox preparation unavailable", http.StatusConflict)
+			return
 		}
+		// Do not accept a detached worker's build recipe. Resolve it from
+		// this run's frozen workflow graph and compare the requested key.
+		spec, err := e.codexPreparationSpec(r.Context(), run, *request.CodexProbe)
+		if err != nil || spec == nil {
+			http.Error(w, "sandbox preparation does not match the run", http.StatusConflict)
+			return
+		}
+		request = domain.RunnerWorkspaceRequest{Operation: request.Operation, CodexProbe: request.CodexProbe, Sandbox: spec}
+	}
+	if request.Operation == domain.RunnerWorkspaceOperationCodexProbe {
 		runnerID := e.defaultExecutionRunner(run)
 		runner, found := e.repo.Runner(runnerID)
 		if request.CodexProbe == nil || !found || runnerID == "" || runner.OwnerUserID != request.CodexProbe.OwnerID || !runner.SupportsCodexProbe() || !e.repo.AllowsExecution(run) || (runner.OwnerUserID > 0 && !e.repo.CanUseRunner(runner, run.ExecutionContext.ProjectID, run.ExecutionContext.ResponsibleUserID)) {
@@ -181,7 +181,7 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 		}
 		request = domain.RunnerWorkspaceRequest{Operation: request.Operation, CodexProbe: request.CodexProbe}
 	}
-	probe := request.Operation == domain.RunnerWorkspaceOperationCodexProbe || request.Operation == domain.RunnerWorkspaceOperationCheckpointStatus ||
+	probe := request.Operation == domain.RunnerWorkspaceOperationCodexProbe || request.Operation == domain.RunnerWorkspaceOperationCodexPrepare || request.Operation == domain.RunnerWorkspaceOperationCheckpointStatus ||
 		request.Operation == domain.RunnerWorkspaceOperationCheckouts && e.defaultExecutionRunner(run) != ""
 	if !probe && !transfer && request.Operation != domain.RunnerWorkspaceOperationPreparationRecord && request.Operation != domain.RunnerWorkspaceOperationPrepare && request.Operation != domain.RunnerWorkspaceOperationPreparationStatus && request.Operation != domain.RunnerWorkspaceOperationTerminal && request.Operation != domain.RunnerWorkspaceOperationCheckpoint && request.Operation != domain.RunnerWorkspaceOperationRestore && request.Operation != domain.RunnerWorkspaceOperationReclaim && request.Operation != domain.RunnerWorkspaceOperationArtifacts {
 		http.Error(w, "unsupported operation", 400)

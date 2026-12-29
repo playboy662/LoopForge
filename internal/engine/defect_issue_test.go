@@ -25,7 +25,7 @@ func TestDefectIssueNode(t *testing.T) {
 	if err := store.PutIssue(source); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "file-defect", Name: "File defect", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+	wf := domain.WorkflowDefinition{ID: "file-defect", Name: "File defect", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "qa", Type: "script",
 				Script: `printf '%s' '{"submitDefectIssue":true,"ticketId":"test-defect","defects":[{"priority":"P2"},{"priority":"P1"}]}' > routing.json

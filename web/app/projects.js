@@ -109,10 +109,9 @@ function parseProjectAdminRoute(hash){
 }
 function projectAdminHash(id,tab){return id?`#/projects/${encodeURIComponent(id)}${id!=='new'&&tab&&tab!=='basic'?'/'+(tab==='tapd'?'advanced':tab):''}`:'#/projects'}
 function projectPeopleIds(p){return [...new Set([p?.ownerId,...(p?.members||[]).map(m=>m.userId)].map(Number).filter(Boolean))]}
-function defaultNewProjectWorkflowId(){
-  const workflows=state.data?.workflows||[];
-  const templates=workflows.filter(w=>w.generic&&!w.disabled&&(!w.status||w.status==='published'));
-  return (templates.find(w=>w.id==='generic-full-delivery')||templates.find(w=>w.id==='generic-backend-delivery')||templates.find(w=>!w.id.startsWith('generic-full-delivery-')))?.id||'';
+function defaultNewProjectWorkflowId(){return ''}
+function projectWorkflowAvailable(workflow,projectId){
+  return !!projectId&&!!workflow&&!workflow.generic&&!workflow.shared&&workflow.projectId===projectId&&!workflow.disabled&&workflow.status==='published';
 }
 function blankProjectDraft(){return {id:'',key:'',name:'',description:'',color:PROJECT_SWATCHES[0],ownerId:Number(state.currentUser?.id)||'',workflowId:defaultNewProjectWorkflowId(),defaultRepositoryId:'',businessDomainId:'',members:[],runEval:defaultRunEval(),tapdWorkspaceId:'',tapdIterationId:'',tapdClear:false}}
 const PROJECT_MEMBER_ROLES=[{id:'maintainer',label:'维护者'},{id:'member',label:'成员'},{id:'viewer',label:'只读'}];
@@ -259,7 +258,7 @@ function projectAdminFormHTML(d,ctx){
       ${paRow('项目说明','可选，简要说明项目范围，Agent 会把它作为上下文。',`<textarea class="pa-input" name="description" rows="3" placeholder="这个项目负责什么？">${escapeHTML(d.description||'')}</textarea>`,{stack:true})}
     </div>`)+paSection('默认设置','新建需求时自动带上的流程与仓库。',`<div class="pa-rows">
       ${creating&&!Number(state.currentUser?.id)?paRow('项目 Owner','项目的默认责任人，创建后可在「项目成员」中调整。',userCombobox('ownerId',d.ownerId,'请选择项目 Owner'),{required:true}):''}
-      ${paRow('默认 LOOP','用于新需求的默认流程；已关联 LOOP 的需求保留原绑定。',projectDefaultSOPField(d),{required:true})}
+      ${paRow('默认 LOOP','用于新需求的默认流程；已关联 LOOP 的需求保留原绑定。',projectDefaultSOPField(d))}
       ${paRow('默认代码仓库',repoDesc,`<select name="defaultRepositoryId" class="select" ${repos.length?'':'disabled'}><option value="">暂未绑定</option>${repoOptions}</select>`)}
     </div>`);
   const configured=!!(saved?.tapdWorkspaceId||saved?.tapdIterationId);
@@ -421,8 +420,7 @@ function bindProjectAdminForm(form){
   form.addEventListener('invalid',e=>projectAdminRevealField(e.target),true);
   form.addEventListener('click',e=>{
     const t=e.target instanceof Element?e.target:null;if(!t)return;
-    const sample=t.closest('[data-bm-demo]');
-    if(sample||t.closest('[data-bm-preview]')){previewProjectModules(form,sample?.dataset.bmDemo);return}
+    if(t.closest('[data-bm-preview]')){previewProjectModules(form);return}
     const remove=t.closest('[data-bm-remove]');
     if(remove||t.closest('[data-bm-add]')){
       const rows=state.projectDraft.businessModules??=[];
@@ -792,21 +790,18 @@ function workflowStepDisplayName(workflow,node){
   return name===builtinName?lfT(name,englishName):name;
 }
 function projectDefaultSOPField(project){
-  const current=String(project.workflowId||(!project.id?defaultNewProjectWorkflowId():'')).trim();
-  const visible=(state.data.workflows||[]).filter(w=>w.generic||!w.projectId||w.projectId===project.id||w.shared);
-  const choices=visible.filter(w=>w.status!=='archived'&&!w.disabled);
-  const currentDef=current?visible.find(w=>w.id===current):null;
+  const current=String(project.workflowId||'').trim();
+  const all=state.data.workflows||[];
+  const choices=all.filter(w=>projectWorkflowAvailable(w,project.id));
+  const currentDef=current?all.find(w=>w.id===current):null;
   const staleCurrent=current&&!choices.some(w=>w.id===current);
-  const staleOption=!staleCurrent?'':project.id&&retainedTemplate(current)
-    ?`<option value="${escapeHTML(current)}" selected data-i18n-skip>${escapeHTML(current)}${lfT('（原绑定）',' (existing binding)')}</option>`
-    :currentDef?.disabled&&project.id
-    ?`<option value="${escapeHTML(current)}" selected data-i18n-skip>${currentDef.generic?lfT('通用 · ','General · '):''}${escapeHTML(workflowDisplayName(currentDef))}${lfT('（已禁用，请启用或重新选择）',' (disabled — enable or choose another)')}</option>`
-    :`<option value="${escapeHTML(current)}" selected disabled>${currentDef?.disabled?lfT(`已禁用：${workflowDisplayName(currentDef)}（请重新选择）`,`Disabled: ${workflowDisplayName(currentDef)} (choose another)`):`已失效：${escapeHTML(current)}（请重新选择）`}</option>`;
+  const retained=project.id&&(state.data.projects||[]).some(p=>p.id===project.id&&p.workflowId===current);
+  const staleOption=!staleCurrent?'':`<option value="${escapeHTML(current)}" selected${retained?'':' disabled'} data-i18n-skip>${escapeHTML(currentDef?workflowDisplayName(currentDef):current)}${retained?lfT('（原绑定）',' (existing binding)'):lfT('（不可用，请重新选择）',' (unavailable — choose another)')}</option>`;
   const options=choices.map(w=>{
     const name=workflowDisplayName(w);
     return `<option value="${escapeHTML(w.id)}" ${w.id===current?'selected':''} data-i18n-skip>${w.generic?lfT('通用 · ','General · '):''}${escapeHTML(name)}</option>`;
   }).join('');
-  return `<select name="workflowId" class="select" required><option value="">请选择默认 LOOP</option>${staleOption}${options}</select>`;
+  return `<select name="workflowId" class="select"><option value="">${lfT('暂不设置默认 LOOP','No default LOOP')}</option>${staleOption}${options}</select>`;
 }
 function applyProjectDefaultSOP(project,workflowId){
   project.workflowId=workflowId;
@@ -841,8 +836,12 @@ function validateProjectPayload(value,{creating,projects=[],workflows=[],saved}=
   if(creating&&(value.id.toLowerCase()==='new'||projects.some(p=>String(p.id).toLowerCase()===value.id.toLowerCase())))return {field:'id',message:lfT(`项目标识「${value.id}」已被占用，请换一个`,`Project ID “${value.id}” is already in use. Choose another.`)};
   if(!creating&&!saved)return {field:'',message:'项目不存在或无权访问'};
   const selectedWf=workflows.find(w=>w.id===value.workflowId);
-  if(!value.workflowId||(!selectedWf&&(creating||value.workflowId!==saved?.workflowId||!retainedTemplate(value.workflowId))))return {field:'workflowId',message:'请选择有效的默认 LOOP'};
-  if(selectedWf?.disabled&&(creating||value.workflowId!==saved?.workflowId))return {field:'workflowId',message:lfT(`LOOP「${workflowDisplayName(selectedWf)}」已禁用，请先启用或选择其他默认 LOOP`,`LOOP “${workflowDisplayName(selectedWf)}” is disabled. Enable it or choose another default LOOP.`)};
+  if(value.workflowId&&(creating||value.workflowId!==saved?.workflowId)&&!projectWorkflowAvailable(selectedWf,value.id))return {field:'workflowId',message:lfT('请选择本项目已发布且启用的私有 LOOP','Choose a published, enabled private LOOP in this project')};
+  for(const module of value.businessModules||[]){
+    if(!module.workflowId)continue;
+    const previous=(saved?.businessModules||[]).find(m=>m.name===module.name);
+    if((creating||module.workflowId!==previous?.workflowId)&&!projectWorkflowAvailable(workflows.find(w=>w.id===module.workflowId),value.id))return {field:'workflowId',message:lfT('模块请选择本项目已发布且启用的私有 LOOP','Choose a published, enabled private LOOP in this project for the module')};
+  }
   if(!value.ownerId)return {field:'ownerId',message:'请选择项目 Owner'};
   if(value.members.some(m=>!m.userId))return {field:'members',message:'请选择有效的项目成员'};
   if(new Set(value.members.map(m=>m.userId)).size!==value.members.length)return {field:'members',message:'项目成员不能重复'};
@@ -895,7 +894,7 @@ async function saveProjectAdmin(e){
 function projectModulesHTML(d,repos){
   const rows=d.businessModules||[], e=escapeHTML;
   const allWorkflows=state.data.workflows||[];
-  const choices=allWorkflows.filter(w=>w.status==='published'&&!w.disabled&&(w.generic||w.shared||!w.projectId||w.projectId===d.id));
+  const choices=allWorkflows.filter(w=>w.status==='published'&&projectWorkflowAvailable(w,d.id));
   const options=(items,id,isWorkflow=false)=>items.map(x=>`<option value="${e(x.id)}" ${x.id===id?'selected':''}>${e(x.name||x.id)}</option>`).join('')+
     (id&&!items.some(x=>x.id===id)?(()=>{const wf=isWorkflow?allWorkflows.find(w=>w.id===id):null;return wf?.disabled?`<option selected value="${e(id)}">${e(lfT(`已禁用 · ${wf.name||id}（请启用或改选）`,`Disabled · ${wf.name||id} (enable or choose another)`))}</option>`:`<option selected disabled value="${e(id)}">已失效 · ${e(id)}</option>`})():'');
   const cards=rows.map((m,i)=>{
@@ -913,13 +912,9 @@ function projectModulesHTML(d,repos){
         <div><button type="button" class="button ghost small" data-bm-remove="${i}">移除模块</button></div>
       </div></details>`;
   }).join('');
-  const preview=`<div class="bm-preview"><div class="bm-samples"><span>试用示例</span>
-    <button type="button" class="button ghost small" data-bm-demo="WMS 入库时增加批次校验">WMS 入库</button>
-    <button type="button" class="button ghost small" data-bm-demo="TMS 运输途中更新运单状态">TMS 运输</button>
-    <button type="button" class="button ghost small" data-bm-demo="WMS 出库后自动生成 TMS 运输单">跨模块</button>
-    </div><div class="bm-search"><input class="pa-input" data-bm-text aria-label="预览需求" placeholder="输入需求，按本项目配置匹配"><button class="button primary" type="button" data-bm-preview>匹配预览</button></div>
+  const preview=`<div class="bm-preview"><div class="bm-search"><input class="pa-input" data-bm-text aria-label="预览需求" placeholder="输入需求，按本项目配置匹配"><button class="button primary" type="button" data-bm-preview>匹配预览</button></div>
     <div data-bm-result aria-live="polite"></div></div>`;
-  return paSection('需求匹配预览','示例使用模拟仓库和流程。预览不会保存配置、创建需求或启动 LOOP。',preview)+
+  return paSection('需求匹配预览','预览不会保存配置、创建需求或启动 LOOP。',preview)+
     paSection('业务模块','按模块名称或关键词匹配。业务说明仅作上下文，跨模块需求需确认。',cards||'<div class="bm-empty">尚未配置业务模块，继续使用原有流程与仓库设置。</div>','<button type="button" class="button ghost small" data-bm-add>＋ 添加模块</button>')+
     '<p class="bm-note">启用后，未命中时需手选模块。旧版自定义脚本会被拦截，请先预览并在流程副本适配产品交付。</p>';
 }
@@ -945,12 +940,11 @@ function changeModuleField(t){
   row.querySelector('[data-bm-path]').textContent=m.productRepositoryId?moduleLanding(m):'待绑定交付仓';
   syncProjectAdminSaveBar();
 }
-async function previewProjectModules(form,example){
+async function previewProjectModules(form){
   const box=form.querySelector('[data-bm-result]'),input=form.querySelector('[data-bm-text]'),d=state.projectDraft;
-  if(example)input.value=example;
-  const text=input.value.trim(),demo=!!example,modules=d.businessModules||[];
+  const text=input.value.trim(),demo=false,modules=d.businessModules||[];
   if(!text||(!demo&&!modules.length)){
-    box.textContent=!text?'请先输入需求。':'当前项目尚未配置，点击上方示例试用，或先添加模块。';return;
+    box.textContent=!text?'请先输入需求。':'当前项目尚未配置，请先添加模块。';return;
   }
   const run=Symbol();box.request=run;box.textContent='正在匹配…';
   try{

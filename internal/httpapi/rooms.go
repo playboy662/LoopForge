@@ -244,7 +244,7 @@ func (h *roomsHandlers) dispatchRoomIssue(c *gin.Context, room domain.ChatRoom, 
 	workflowNames := make([]string, len(workflowIDs))
 	for i, id := range workflowIDs {
 		wf, found := h.repo.Workflow(id)
-		if !found || (!wf.Generic && !catalogVisible(wf.ProjectID, wf.Shared, room.ProjectID)) {
+		if !found || !domain.CatalogPrivate(wf.ProjectID, wf.Shared || wf.Generic, room.ProjectID) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "LOOP 不存在或不属于当前项目，请重新选择流程"})
 			return roomIssueResult{}, false
 		}

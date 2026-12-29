@@ -39,7 +39,7 @@ func TestSOPScriptUsesProjectCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf := domain.WorkflowDefinition{
-		ID: "credential-sop", Name: "Credential LOOP", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "credential-sop", Name: "Credential LOOP", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, st, project.ID),
 		ProjectCredentialIDs: []string{credentialID},
 		Nodes: []domain.WorkflowNode{{ID: "script", Name: "Script", Type: "script", MaxAttempts: 1,
 			Script: `test -n "$PROJECT_TEST_TOKEN" && printf '%s\n' "$PROJECT_TEST_TOKEN"`}},

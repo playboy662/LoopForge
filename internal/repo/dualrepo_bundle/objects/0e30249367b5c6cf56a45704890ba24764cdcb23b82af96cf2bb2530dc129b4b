@@ -1,0 +1,15 @@
+# Agent 运行边界
+
+这些约定适用于 c12-agent 的运行链，普通 CRUD 任务查对应表模块即可。
+
+| 改动 | 参考与边界 |
+|---|---|
+| 会话、附件、运行归属 | `SessionConversationScopeResolver` 从 Core 已认证的 `SessionUserInfo` 取 `userId + systemCode`。 `AgentConversationApplicationService` 查归属后读取或修改。请求体、历史消息、Prompt 和对象 ID 不提供权限。 |
+| SSE、取消、恢复 | `AgentRuntimeSseController`、`AgentRuntimeSseService`、`AgentRuntimeSseRunStore`。流内使用既有事件与序号，异步执行传递可信作用域；查询结果和取消都检查归属。验证断开连接、取消、重复终态和可查询的最终结果。 |
+| 模型、工具和 Skill | 模型走 `AgentChatModelFactory` 和 `PrivacyProtectingChatModel`；外部配置用已有适配器。沿用授权、审批、审计和幂等链路，Skill 指令及模型输出不授予新工具权限。 |
+| Prompt | 内部模板放 biz 的 `src/main/resources/prompts/`，在 `AgentPromptTemplate` 登记模板和所需变量。动态内容作为数据填入 `{{variableName}}`，保持原有的一次替换和启动校验。 |
+| 异常 | 运行链用 `AgentServiceException` 传递运行上下文，保留已有 `AgentWarningCode` 字符串和 `BLOCKED`、`FAILED`、`NEEDS_CLARIFICATION` 等状态。远端错误正文和原始模型凭据留在受控边界。 |
+
+修改平台型行为时，核对同步与 SSE 是否走同一治理入口。生产配置由既有 Spring/Nacos 配置和可信的凭据管理提供。本地联调使用已授权的测试账号及资源，不关闭 Core 的登录处理。
+
+开发者用的本 Skill 与项目运行时 Skill 分开。若需要向 c12-agent 应用导入同一套正文，按项目 `docs/skill-packages.md` 使用 Markdown 虚拟文件包及草稿发布流程。内置系统 Skill 需 Java 明确注册和注入，单独添加文件不会使其生效。

@@ -263,8 +263,8 @@ function projectWizardBasicHTML(w){
     +pwField('品牌色',swatches)
     +pwField('项目说明',`<textarea class="pw-input" id="pwDescription" name="description" rows="3" placeholder="${pwText('可选，这个项目负责什么？Agent 会把它作为上下文。','Optional context about what this project covers.')}">${escapeHTML(d.description||'')}</textarea>`,{for:'pwDescription'}));
   const owner=Number(state.currentUser?.id)?'':pwField('项目 Owner',userCombobox('ownerId',d.ownerId,'请选择项目 Owner'),{required:true,hint:'项目的默认责任人，创建后可在项目成员中调整。'});
-  const defaults=pwCard('默认设置','新建需求时自动带上的流程',pwPill('已预选','ok'),
-    `${pwField('默认 LOOP',pwSelect(projectDefaultSOPField(d)),{required:true})}${owner}`);
+  const defaults=pwCard('默认设置','新建需求时自动带上的流程',pwPill('可选',''),
+    `${pwField('默认 LOOP',pwSelect(projectDefaultSOPField(d)))}${owner}`);
   return projectWizardHeadHTML(w,'基本信息','只需填写项目名称即可创建，其余都有默认值。')+`<div class="pw-pane">${identity}${defaults}</div>`;
 }
 function projectWizardRepoHint(url){
@@ -312,7 +312,7 @@ function projectWizardSummary(project,repos){
 function projectWizardDoneHTML(){
   const project=projectWizardProject()||{},items=projectWizardSummary(project,projectWizardRepos());
   const list=items.map(i=>`<li class="${i.ok?'is-ok':'is-warn'}" data-pw-summary="${i.key}">${pwIcon(i.ok?'check':'warn',13,i.ok?2.6:2.2)}<span><b>${i.label}</b> · ${i.value}</span></li>`).join('');
-  return `<div class="pw-success-mark">${pwIcon('check',24,2.4)}</div><h3 class="pw-title" id="projectWizardTitle" tabindex="-1">${pwText(`项目「${escapeHTML(project.name||'')}」已创建`,`Project “${escapeHTML(project.name||'')}” was created`)}</h3><p class="pw-lede">${pwText('默认 LOOP 已就绪，现在就可以开始第一条需求。跳过的配置随时可以在项目设置里补充。','The default LOOP is ready. Create your first requirement now. You can complete skipped steps in project settings.')}</p>
+  return `<div class="pw-success-mark">${pwIcon('check',24,2.4)}</div><h3 class="pw-title" id="projectWizardTitle" tabindex="-1">${pwText(`项目「${escapeHTML(project.name||'')}」已创建`,`Project “${escapeHTML(project.name||'')}” was created`)}</h3><p class="pw-lede">${pwText('项目已就绪，配置好流程后即可开始需求。跳过的配置随时可以在项目设置里补充。','The project is ready. Configure a LOOP to start a requirement. You can complete skipped steps in project settings.')}</p>
     <section class="pw-summary"><div class="pw-summary-title">${pwText('已生效配置','Current configuration')}</div><ul class="pw-status-list">${list}</ul></section>
     <div class="pw-actions"><button type="button" class="pw-action is-primary" data-pw-action="start"><span class="pw-action-icon">${pwIcon('play',16)}</span><span><strong>${pwText('开始第一条需求','Create your first requirement')}</strong><small>${pwText('切换到该项目，去需求列表新建或导入需求','Open the project to create or import a requirement')}</small></span>${pwIcon('next',14,2.2)}</button><button type="button" class="pw-action" data-pw-action="settings"><span class="pw-action-icon">${pwIcon('gear',16,1.9)}</span><span><strong>${pwText('进入项目设置','Open project settings')}</strong><small>${pwText('修改基本信息，补充仓库、成员和 TAPD','Edit project details, repositories, members, or TAPD settings')}</small></span>${pwIcon('next',14,2.2)}</button></div>`;
 }

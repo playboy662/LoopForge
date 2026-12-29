@@ -285,12 +285,12 @@ func TestBotDraftChoosesSOPAndStartsIt(t *testing.T) {
 	s, h, _, ask, last := confirmModeFixtureFor(t, domain.BotChannelFeishu)
 	setTestDispatchRepository(t, s, "p")
 	member, _ := s.User(43)
-	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发", ProjectID: "p"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, wf := range []domain.WorkflowDefinition{
-		{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}},
-		{ID: "wf-fix", Name: "缺陷修复", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "修复", Type: "agent", AgentID: "dev-agent"}}},
+		{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}},
+		{ID: "wf-fix", Name: "缺陷修复", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "修复", Type: "agent", AgentID: "dev-agent"}}},
 		{ID: "wf-other", Name: "别的项目", ProjectID: "q", Status: "published"},
 	} {
 		if err := s.PutWorkflow(wf); err != nil {
@@ -381,10 +381,10 @@ func toStrings(v any) []string {
 func TestFeishuDraftCardButtons(t *testing.T) {
 	s, h, bot, ask, _ := confirmModeFixtureFor(t, domain.BotChannelFeishu)
 	setTestDispatchRepository(t, s, "p")
-	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发", ProjectID: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
 		t.Fatal(err)
 	}
 	project, _ := s.Project("p")
@@ -436,7 +436,7 @@ func TestBotDraftDefaultSOPOption(t *testing.T) {
 	s, h, _, _, _ := confirmModeFixtureFor(t, domain.BotChannelFeishu)
 	member, _ := s.User(43)
 	for _, wf := range []domain.WorkflowDefinition{
-		{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published"},
+		{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native"},
 		{ID: "wf-fix", Name: "缺陷修复", ProjectID: "p", Status: "draft"},
 	} {
 		if err := s.PutWorkflow(wf); err != nil {
@@ -484,7 +484,7 @@ func TestBotDraftDefaultSOPOption(t *testing.T) {
 func TestBotDraftRequirementWithoutSOP(t *testing.T) {
 	s, h, bot, _, _ := confirmModeFixtureFor(t, domain.BotChannelFeishu)
 	member, _ := s.User(43)
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published"}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native"}); err != nil {
 		t.Fatal(err)
 	}
 	project, _ := s.Project("p")
@@ -526,12 +526,12 @@ func TestFeishuDraftCardUsesPickedSOP(t *testing.T) {
 	s, h, bot, ask, _ := confirmModeFixtureFor(t, domain.BotChannelFeishu)
 	setTestDispatchRepository(t, s, "p")
 	member, _ := s.User(43)
-	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发", ProjectID: "p"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, wf := range []domain.WorkflowDefinition{
-		{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}},
-		{ID: "wf-fix", Name: "缺陷修复", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "修复", Type: "agent", AgentID: "dev-agent"}}},
+		{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}},
+		{ID: "wf-fix", Name: "缺陷修复", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "修复", Type: "agent", AgentID: "dev-agent"}}},
 	} {
 		if err := s.PutWorkflow(wf); err != nil {
 			t.Fatal(err)

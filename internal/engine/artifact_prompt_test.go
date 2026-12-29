@@ -23,7 +23,7 @@ func TestDownstreamPromptRendersArtifactBody(t *testing.T) {
 		{name: "chunked", content: "PLAN-BODY-123" + strings.Repeat("x", domain.MaxInlineRunnerArtifactBytes)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store, err := repo.OpenTest()
+			store, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -41,18 +41,18 @@ func TestDownstreamPromptRendersArtifactBody(t *testing.T) {
 func runArtifactPromptSOP(t *testing.T, store *repo.Store, content string) domain.Run {
 	t.Helper()
 	const sandboxID = "artifact-prompt-sandbox"
-	if err := store.PutSandbox(domain.SandboxProfile{ID: sandboxID, Name: "Artifact prompt sandbox", Driver: domain.SandboxDriverNative}); err != nil {
+	if err := store.PutSandbox(domain.SandboxProfile{ID: sandboxID, Name: "Artifact prompt sandbox", ProjectID: "platform", Driver: domain.SandboxDriverNative}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PutExecutor(domain.ExecutorDefinition{ID: "mock", Name: "Mock executor", Kind: "mock", Protocol: "events-v1"}); err != nil {
 		t.Fatal(err)
 	}
 	putGateTestAgent(t, store, "writer-agent", nil)
-	if err := store.PutAgent(domain.AgentDefinition{ID: "reader-agent", Name: "reader-agent", ExecutorID: "mock", Prompt: "READ<<{{artifact.writer.plan}}>>END"}); err != nil {
+	if err := store.PutAgent(domain.AgentDefinition{ID: "reader-agent", ProjectID: "platform", Name: "reader-agent", ExecutorID: "mock", Prompt: "READ<<{{artifact.writer.plan}}>>END"}); err != nil {
 		t.Fatal(err)
 	}
 	workflow := domain.WorkflowDefinition{
-		ID: fmt.Sprintf("artifact-prompt-%d", time.Now().UnixNano()), Name: "Artifact prompt", SandboxProfileID: sandboxID,
+		ID: fmt.Sprintf("artifact-prompt-%d", time.Now().UnixNano()), ProjectID: "platform", Name: "Artifact prompt", SandboxProfileID: sandboxID,
 		Nodes: []domain.WorkflowNode{
 			{ID: "writer", Name: "Writer", Type: "agent", AgentID: "writer-agent", MaxAttempts: 1,
 				ArtifactOutputs: []domain.ArtifactContract{{Name: "plan", Path: "plan.md", Required: true}}},

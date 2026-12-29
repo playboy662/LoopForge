@@ -43,13 +43,37 @@ func TestCodexLoopBrowserGrants(t *testing.T) {
 	if c, err = build(); err != nil || strings.Contains(strings.Join(c.Args, " "), BrowserMCPServerID) {
 		t.Fatalf("disabled browser: %v", err)
 	}
-	for _, version := range []string{"", "0.100.1", "0.177.3", "0.177.4-beta", "1.0.0"} {
-		if checkCodexToolVersion(version) == nil {
-			t.Errorf("unexpected support for %q", version)
-		}
+}
+
+func TestCodexExecutableChecksDoNotGateVersionLabels(t *testing.T) {
+	for _, version := range []string{"", "0.100.1", "0.177.3", "0.177.4-beta", "1.0.0", "custom nightly build"} {
+		t.Run(version, func(t *testing.T) {
+			binary := filepath.Join(t.TempDir(), "codex")
+			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s'\n", version)
+			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckHostCodexTools(t.Context(), CommandSpec{Provider: "codex", Argv: []string{binary}, checkCodexTools: true}); err != nil {
+				t.Fatalf("working CLI rejected by label: %v", err)
+			}
+		})
 	}
-	if err := checkCodexToolVersion("0.177.4"); err != nil {
+	if err := CheckHostCodexTools(t.Context(), CommandSpec{Argv: []string{filepath.Join(t.TempDir(), "missing-codex")}, checkCodexTools: true}); err == nil || !strings.Contains(err.Error(), "无法执行") {
+		t.Fatal("missing executable accepted")
+	}
+}
+
+func TestCodexRuntimePreservesRealApprovalFailures(t *testing.T) {
+	workspace := t.TempDir()
+	binary := filepath.Join(workspace, "codex")
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo vendor-build; exit 0; fi\necho 'Codex approval protocol unsupported' >&2\nexit 3\n"
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
+	}
+	sandbox := &localSandbox{workspace: workspace}
+	out, err := sandbox.Exec(t.Context(), CommandSpec{Provider: "codex", Argv: []string{binary, "exec"}, checkCodexTools: true}, nil)
+	if err == nil || !strings.Contains(out, "approval protocol unsupported") {
+		t.Fatalf("real approval failure hidden: %s %v", out, err)
 	}
 }
 

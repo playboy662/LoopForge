@@ -16,6 +16,7 @@ const pageSize = 40;
 
 export default function MessageHistory({
   messages,
+  messageOffset = 0,
   renderMessage,
   scroll,
   follow,
@@ -32,8 +33,8 @@ export default function MessageHistory({
   const columnRef = useRef(null);
   const pendingJumpRef = useRef(null);
   const jumpLockRef = useRef(null);
-  const jumpTimerRef = useRef(null);
   const lastScrollTopRef = useRef(0);
+  const lastSizeRef = useRef(null);
   const measureFrameRef = useRef(0);
   const highlightTimerRef = useRef(null);
   const highlightedNodeRef = useRef(null);
@@ -49,7 +50,9 @@ export default function MessageHistory({
     return limit;
   }, [messages, limit]);
   const tailStart = Math.max(0, messages.length - tailSize);
-  const first = Math.min(readingFrom ?? tailStart, tailStart);
+  // A recent transcript and the full history share absolute message indices.
+  // Prepending older messages must not turn the current passage into another.
+  const first = Math.max(0, Math.min((readingFrom ?? messageOffset + tailStart) - messageOffset, tailStart));
 
   const turns = useMemo(
     () => extractConversationTurns(messages, { live, busy, generation }),
@@ -65,10 +68,6 @@ export default function MessageHistory({
 
   const clearJumpLock = useCallback(() => {
     jumpLockRef.current = null;
-    if (jumpTimerRef.current) {
-      clearTimeout(jumpTimerRef.current);
-      jumpTimerRef.current = null;
-    }
   }, []);
 
   useEffect(
@@ -88,7 +87,7 @@ export default function MessageHistory({
       return;
     }
     const lock = jumpLockRef.current;
-    if (lock && performance.now() < lock.until) {
+    if (lock) {
       setActiveTurnIndex(Math.min(lock.index, turns.length - 1));
       return;
     }
@@ -100,7 +99,7 @@ export default function MessageHistory({
     const containerRect = scroller.getBoundingClientRect();
     const positions = new Map();
     for (const node of scroller.querySelectorAll("[data-message-index]")) {
-      positions.set(Number(node.dataset.messageIndex), {
+      positions.set(Number(node.dataset.messageIndex) - messageOffset, {
         top: node.getBoundingClientRect().top - containerRect.top,
       });
     }
@@ -110,7 +109,7 @@ export default function MessageHistory({
       clientHeight: scroller.clientHeight,
     });
     setActiveTurnIndex((prev) => (prev === next ? prev : next));
-  }, [scroll, turns, clearJumpLock]);
+  }, [scroll, turns, messageOffset, clearJumpLock]);
 
   const scheduleMeasure = useCallback(() => {
     if (measureFrameRef.current) return;
@@ -119,6 +118,20 @@ export default function MessageHistory({
       measureActiveTurn();
     });
   }, [measureActiveTurn]);
+
+  const followEnd = useCallback(() => {
+    const scroller = scroll.current;
+    if (!scroller?.clientHeight) return;
+    if (follow.current && !jumpLockRef.current && !anchor.current) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+    lastScrollTopRef.current = scroller.scrollTop;
+    lastSizeRef.current = { height: scroller.scrollHeight, client: scroller.clientHeight };
+  }, [scroll, follow]);
+
+  useLayoutEffect(() => {
+    followEnd();
+  }, [messages, loading, earlier, live, busy, generation, followEnd]);
 
   useEffect(() => {
     measureActiveTurn();
@@ -132,7 +145,7 @@ export default function MessageHistory({
       clearJumpLock();
       if (event.deltaY < 0) {
         follow.current = false;
-        if (first > 0) setReadingFrom((prev) => prev ?? first);
+        setReadingFrom((prev) => prev ?? messageOffset + first);
       }
       scheduleMeasure();
     };
@@ -149,24 +162,37 @@ export default function MessageHistory({
 
     let observer;
     if (typeof ResizeObserver === "function") {
-      observer = new ResizeObserver(scheduleMeasure);
+      observer = new ResizeObserver(() => {
+        followEnd();
+        scheduleMeasure();
+      });
       observer.observe(scroller);
       if (columnRef.current) observer.observe(columnRef.current);
     }
+    const onVisible = () => {
+      if (!document.hidden) {
+        followEnd();
+        scheduleMeasure();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
     return () => {
       scroller.removeEventListener("wheel", onWheel);
       scroller.removeEventListener("touchstart", onTouchStart);
       scroller.removeEventListener("scrollend", onScrollEnd);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
       observer?.disconnect();
     };
-  }, [scroll, follow, first, clearJumpLock, measureActiveTurn, scheduleMeasure]);
+  }, [scroll, follow, first, messageOffset, clearJumpLock, measureActiveTurn, scheduleMeasure, followEnd]);
 
   const performJump = useCallback(
     (jump) => {
       const scroller = scroll.current;
       if (!scroller || !jump) return false;
       const target = scroller.querySelector(
-        `[data-message-index="${jump.localIndex}"]`,
+        `[data-message-index="${jump.messageIndex}"]`,
       );
       if (!target) return false;
 
@@ -178,24 +204,20 @@ export default function MessageHistory({
       const reduced =
         typeof window !== "undefined" &&
         window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-      const targetFollow = maxScroll - nextTop < 110;
+      // An explicit history jump is a reading position, including near the end.
+      const targetFollow = false;
       const alreadyThere = Math.abs(scroller.scrollTop - nextTop) <= 2;
 
       follow.current = targetFollow;
-      if (!follow.current) setReadingFrom(first);
-      lastScrollTopRef.current = scroller.scrollTop;
+      if (!follow.current) setReadingFrom(messageOffset + first);
+      lastScrollTopRef.current = nextTop;
       clearJumpLock();
       if (!jump.instant && !reduced && !alreadyThere) {
         jumpLockRef.current = {
           index: jump.turnIndex,
           follow: targetFollow,
           nextTop,
-          until: performance.now() + 550,
         };
-        jumpTimerRef.current = window.setTimeout(() => {
-          clearJumpLock();
-          measureActiveTurn();
-        }, 560);
       }
       setActiveTurnIndex(jump.turnIndex);
 
@@ -227,36 +249,42 @@ export default function MessageHistory({
       }
       return true;
     },
-    [scroll, follow, first, clearJumpLock, measureActiveTurn],
+    [scroll, follow, first, messageOffset, clearJumpLock, measureActiveTurn],
   );
 
   const handleJump = useCallback(
     (turn, turnIndex, { fromKeyboard = false } = {}) => {
       const jump = {
-        localIndex: turn.localIndex,
+        messageIndex: messageOffset + turn.localIndex,
         turnIndex,
-        instant: turn.localIndex < first,
+        // A pending full transcript can move the loading header during a
+        // native smooth scroll, whose destination uses the old coordinates.
+        instant: earlier || turn.localIndex < first,
         fromKeyboard,
       };
       if (turn.localIndex < first) {
+        follow.current = false;
+        clearJumpLock();
         anchor.current = null;
         pendingJumpRef.current = jump;
         const nextStart = Math.max(0, turn.localIndex - 4);
-        setReadingFrom(nextStart);
+        setReadingFrom(messageOffset + nextStart);
         setLimit(messages.length - nextStart);
         return;
       }
       pendingJumpRef.current = null;
       performJump(jump);
     },
-    [first, messages.length, performJump],
+    [first, earlier, messageOffset, messages.length, performJump, follow, clearJumpLock],
   );
 
   function showEarlier() {
+    follow.current = false;
+    clearJumpLock();
     const row = scroll.current.querySelector("[data-message-index]");
     if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
     const start = Math.max(0, first - pageSize);
-    setReadingFrom(start);
+    setReadingFrom(messageOffset + start);
     setLimit(messages.length - start);
   }
 
@@ -270,31 +298,38 @@ export default function MessageHistory({
     const saved = anchor.current;
     if (saved?.row.isConnected) {
       scroll.current.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
+      lastScrollTopRef.current = scroll.current.scrollTop;
     }
     anchor.current = null;
   }, [first, messages.length, scroll, performJump]);
 
   function onScroll(event) {
     const el = event.currentTarget;
+    if (!el.clientHeight) return;
     const prevTop = lastScrollTopRef.current;
+    const prevSize = lastSizeRef.current;
+    const layoutChanged = prevSize && (prevSize.height !== el.scrollHeight || prevSize.client !== el.clientHeight);
     lastScrollTopRef.current = el.scrollTop;
+    lastSizeRef.current = { height: el.scrollHeight, client: el.clientHeight };
     const lock = jumpLockRef.current;
-    const jumping = lock && performance.now() < lock.until;
+    const jumping = !!lock;
     if (jumping) {
       follow.current = lock.follow;
       if (Math.abs(el.scrollTop - lock.nextTop) <= 2) {
         clearJumpLock();
       }
-      setReadingFrom(lock.follow ? null : first);
+      setReadingFrom(lock.follow ? null : messageOffset + first);
       scheduleMeasure();
       return;
     }
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const scrollingUp = el.scrollTop < prevTop - 2;
     const atBottom = scrollingUp ? distFromBottom < 12 : distFromBottom < 110;
-    follow.current = atBottom;
+    // Layout anchoring and fractional scroll clamping also emit scroll events.
+    // They must preserve an explicit reading position, including near the end.
+    if (!layoutChanged && Math.abs(el.scrollTop - prevTop) > 2) follow.current = atBottom;
     // Keep the passage on screen if another message arrives while reading.
-    setReadingFrom(atBottom ? null : first);
+    setReadingFrom(follow.current ? null : messageOffset + first);
     scheduleMeasure();
   }
 

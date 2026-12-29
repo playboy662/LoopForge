@@ -10,7 +10,6 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
@@ -31,7 +30,7 @@ func TestToolResultRedactionKeepsTheBody(t *testing.T) {
 }
 
 func TestWorkflowGetReturnsFullDefinition(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

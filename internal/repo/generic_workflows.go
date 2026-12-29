@@ -110,10 +110,13 @@ const (
 // Workflow/Agent catalog lookups as a custom LOOP. The Generic flag on the
 // workflow payload is only a marker for listing and clone/edit policy.
 type GenericTemplate struct {
-	Workflow domain.WorkflowDefinition
-	Agents   []domain.AgentDefinition
-	Rules    []domain.RuleDefinition
-	Skills   []domain.SkillDefinition
+	// SkillFiles keeps the complete template-owned binary snapshot. Older
+	// templates omit it and retain their existing text-only copy behavior.
+	SkillFiles map[string][]SkillFileInput `json:",omitempty"`
+	Workflow   domain.WorkflowDefinition
+	Agents     []domain.AgentDefinition
+	Rules      []domain.RuleDefinition
+	Skills     []domain.SkillDefinition
 	// VerdictGateSeedVersion is retained so stored blobs keep decoding.
 	VerdictGateSeedVersion int
 	// PlaybookSeedVersion is retained so stored blobs keep decoding.

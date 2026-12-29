@@ -69,8 +69,8 @@ printf '%s\n' '{"type":"result","result":"好"}'
 	if _, err := os.Stat(filepath.Join(other, ".codebuddy", "skills", "notes", "SKILL.md")); !os.IsNotExist(err) {
 		t.Fatal("a conversation without a project received a project skill", err)
 	}
-	if _, err := os.Stat(filepath.Join(other, ".codebuddy", "skills", "shared-notes", "SKILL.md")); err != nil {
-		t.Fatal("a conversation without a project did not receive the shared skill", err)
+	if _, err := os.Stat(filepath.Join(other, ".codebuddy", "skills", "shared-notes", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatal("a conversation without a project received a shared original", err)
 	}
 	if assistantConversationRoot(u.ID, "same") == assistantConversationRoot(u.ID+1, "same") {
 		t.Fatal("a reused session ID reaches another user's root")
@@ -145,16 +145,17 @@ func TestProjectConversationIsolatesReferencesAndOffersProjectRoles(t *testing.T
 		t.Fatalf("project roles not offered unmentioned: %+v %v", req.roles, err)
 	}
 	for _, ref := range []domain.AssistantReference{{Type: "agent", ID: "ops"}, {Type: "issue", ID: "other-issue"}} {
-		if _, err := prepare("workbench", ref); err != errForeignReference {
+		if _, err := prepare("workbench", ref); err == nil {
 			t.Fatalf("%s from another project accepted: %v", ref.ID, err)
 		}
 	}
-	req, err = prepare("workbench", domain.AssistantReference{Type: "agent", ID: "reviewer"})
+	copyPrivateScheduleAsset(t, h.repo, "agents", "reviewer", "workbench", "private-reviewer")
+	req, err = prepare("workbench", domain.AssistantReference{Type: "agent", ID: "private-reviewer"})
 	if err != nil || len(req.roles) != 2 {
 		t.Fatalf("shared role rejected or not offered: %+v %v", req.roles, err)
 	}
-	if _, err := prepare("", domain.AssistantReference{Type: "issue", ID: "other-issue"}); err != nil {
-		t.Fatal("a personal conversation lost cross-project references", err)
+	if _, err := prepare("", domain.AssistantReference{Type: "issue", ID: "other-issue"}); err == nil {
+		t.Fatal("a projectless conversation accepted a project reference")
 	}
 }
 
@@ -166,9 +167,6 @@ func TestPiRoleMentionRunsInTheCurrentSession(t *testing.T) {
 		Rules: []string{"review-rule"}, Skills: []string{"review-guide"},
 	}
 	history := domain.AgentDefinition{ID: "history", Name: "History", ProjectID: "workbench", Prompt: "Historical role only."}
-	if err := h.repo.PutAgent(role); err != nil {
-		t.Fatal(err)
-	}
 	if err := h.repo.PutAgent(history); err != nil {
 		t.Fatal(err)
 	}
@@ -176,6 +174,9 @@ func TestPiRoleMentionRunsInTheCurrentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := h.repo.PutSkill(domain.SkillDefinition{ID: "review-guide", Name: "Review guide", ProjectID: "workbench", Content: "Use the review checklist."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.PutAgent(role); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.repo.PutAssistantPreferences(user.ID, domain.AssistantPreferences{ProactiveRoles: true}); err != nil {
@@ -231,6 +232,7 @@ func TestSkillMentionsAreScopedHintedAndWrittenToHome(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	copyPrivateScheduleAsset(t, h.repo, "skills", "Shared_Doc", "workbench", "Shared_Doc_Copy")
 	c, rec := workbenchContext(u, "GET", "/api/assistant/references?projectId=workbench&type=skill", bytes.NewBuffer(nil))
 	h.workbenchReferences(c)
 	var found []domain.AssistantReference
@@ -239,15 +241,15 @@ func TestSkillMentionsAreScopedHintedAndWrittenToHome(t *testing.T) {
 	for _, item := range found {
 		ids[item.ID] = true
 	}
-	if !ids["lint"] || !ids["Shared_Doc"] || ids["deploy"] {
+	if !ids["lint"] || !ids["Shared_Doc_Copy"] || ids["Shared_Doc"] || ids["deploy"] {
 		t.Fatalf("project skill search=%s", rec.Body.String())
 	}
 	c, _ = workbenchContext(u, "POST", "/", bytes.NewBuffer(nil))
-	req := assistantRequest{ProjectID: "workbench", Messages: []assistantMessage{{Role: "user", Content: "写一下", References: []domain.AssistantReference{{Type: "skill", ID: "Shared_Doc"}}}}}
+	req := assistantRequest{ProjectID: "workbench", Messages: []assistantMessage{{Role: "user", Content: "写一下", References: []domain.AssistantReference{{Type: "skill", ID: "Shared_Doc_Copy"}}}}}
 	if err := h.prepareWorkbenchContext(c, &req, u); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(req.contextText, "skill=shareddoc") || req.Messages[0].References[0].Name != "写文档" {
+	if !strings.Contains(req.contextText, "skill=shareddoccopy") || req.Messages[0].References[0].Name != "写文档" {
 		t.Fatalf("skill hint missing: %s", req.contextText)
 	}
 	root := t.TempDir()
@@ -256,7 +258,7 @@ func TestSkillMentionsAreScopedHintedAndWrittenToHome(t *testing.T) {
 	if err := h.writeConversationAssets(root, plain, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"lint", "shareddoc"} {
+	for _, name := range []string{"lint", "shareddoccopy"} {
 		if _, err := os.Stat(filepath.Join(root, "home", ".codebuddy", "skills", name, "SKILL.md")); err != nil {
 			t.Fatalf("skill %s not written: %v", name, err)
 		}
@@ -265,7 +267,7 @@ func TestSkillMentionsAreScopedHintedAndWrittenToHome(t *testing.T) {
 		t.Fatalf("another project's private skill was installed: %v", err)
 	}
 	req.Messages[0].References = []domain.AssistantReference{{Type: "skill", ID: "deploy"}}
-	if err := h.prepareWorkbenchContext(c, &req, u); err != errForeignReference {
+	if err := h.prepareWorkbenchContext(c, &req, u); err == nil {
 		t.Fatalf("another project's skill accepted: %v", err)
 	}
 	run := domain.Run{WorkflowSnapshot: domain.WorkflowDefinition{Nodes: []domain.WorkflowNode{{ID: "n", AgentID: "dev"}}}}
@@ -275,10 +277,8 @@ func TestSkillMentionsAreScopedHintedAndWrittenToHome(t *testing.T) {
 	}
 }
 
-// Every shared skill on the platform reaches the CLI home, whichever project
-// owns it, while private skills of other projects stay out; a conversation
-// without a project gets the same shared set. A shared skill nobody mentioned
-// brings only its SKILL.md; mentioning it installs its other files too.
+// Explicit project copies provide the full skill package, including binary
+// files, while shared originals and other projects stay outside the CLI home.
 func TestEverySharedSkillIsInstalledWithItsSkillMD(t *testing.T) {
 	h, u := workbenchFixture(t)
 	for _, project := range []string{"docs", "ops"} {
@@ -306,15 +306,17 @@ func TestEverySharedSkillIsInstalledWithItsSkillMD(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	stored, ok := h.repo.Skill("ops-runbook")
+	for _, id := range []string{"docs-writer", "ops-runbook", "repository-navigation"} {
+		copyPrivateScheduleAsset(t, h.repo, "skills", id, "workbench", "copy-"+id)
+	}
+	stored, ok := h.repo.Skill("copy-ops-runbook")
 	if !ok {
 		t.Fatal("ops-runbook not stored")
 	}
 	// The test store also seeds the platform's shared skills; they must be
 	// installed too, so only the skills created here are pinned.
 	for project, want := range map[string]map[string]bool{
-		"workbench": {"own": true, "docs-writer": true, "ops-runbook": true, "repository-navigation": true, "docs-draft": false, "ops-secret": false},
-		"":          {"own": false, "docs-writer": true, "ops-runbook": true, "repository-navigation": true, "docs-draft": false, "ops-secret": false},
+		"workbench": {"own": true, "copy-docs-writer": true, "copy-ops-runbook": true, "copy-repository-navigation": true, "docs-writer": false, "ops-runbook": false, "docs-draft": false, "ops-secret": false},
 	} {
 		for _, mentioned := range []bool{false, true} {
 			req := assistantRequest{ProjectID: project}
@@ -339,16 +341,13 @@ func TestEverySharedSkillIsInstalledWithItsSkillMD(t *testing.T) {
 					t.Fatalf("project %q skill %s installed=%v, want %v (all: %v)", project, name, got[name], installed, got)
 				}
 			}
-			if data, err := os.ReadFile(filepath.Join(dir, "ops-runbook", "SKILL.md")); err != nil || !bytes.Contains(data, []byte("Run scripts/check.sh.")) {
+			if data, err := os.ReadFile(filepath.Join(dir, "copy-ops-runbook", "SKILL.md")); err != nil || !bytes.Contains(data, []byte("Run scripts/check.sh.")) {
 				t.Fatalf("project %q mentioned=%v shared SKILL.md = %q %v", project, mentioned, data, err)
 			}
 			for path, content := range map[string][]byte{"assets/check.bin": asset, "scripts/check.sh": []byte("echo ok")} {
-				data, err := os.ReadFile(filepath.Join(dir, "ops-runbook", filepath.FromSlash(path)))
-				if mentioned && (err != nil || !bytes.Equal(data, content)) {
+				data, err := os.ReadFile(filepath.Join(dir, "copy-ops-runbook", filepath.FromSlash(path)))
+				if err != nil || !bytes.Equal(data, content) {
 					t.Fatalf("project %q mentioned shared skill file %s = %v %v", project, path, data, err)
-				}
-				if !mentioned && !os.IsNotExist(err) {
-					t.Fatalf("project %q unmentioned shared skill file %s was installed: %v", project, path, err)
 				}
 			}
 		}
@@ -383,12 +382,18 @@ func TestEverySharedSkillIsInstalledHoweverManyAreShared(t *testing.T) {
 	if len(shared) < 120 {
 		t.Fatalf("fixture has %d shared skills, want at least 120", len(shared))
 	}
+	for _, id := range shared {
+		copyPrivateScheduleAsset(t, h.repo, "skills", id, "workbench", "copy-"+id)
+	}
 	for _, project := range []string{"workbench", ""} {
 		root := t.TempDir()
 		if err := h.writeConversationAssets(root, assistantRequest{ProjectID: project}, nil); err != nil {
 			t.Fatal(err)
 		}
 		entries, err := os.ReadDir(filepath.Join(root, "home", ".codebuddy", "skills"))
+		if project == "" && os.IsNotExist(err) {
+			entries, err = nil, nil
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -403,7 +408,7 @@ func TestEverySharedSkillIsInstalledHoweverManyAreShared(t *testing.T) {
 			t.Fatalf("project %q installed another project's private skill", project)
 		}
 		for _, id := range shared {
-			if !got[id] {
+			if got[id] || got["copy-"+id] != (project == "workbench") {
 				t.Fatalf("project %q shared skill %s not installed (installed %d of %d)", project, id, len(got), len(shared))
 			}
 		}

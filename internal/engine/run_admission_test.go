@@ -7,29 +7,28 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
 func TestQueuedSOPDoesNotStartAndCancelDoesNotOccupy(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "queue-command", Name: "Queue", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "work", Type: "command", Command: "true", MaxAttempts: 1}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "queue-command", Name: "Queue", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "work", Type: "command", Command: "true", MaxAttempts: 1}}}
 	if err := s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("held-%d", i), Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}}); err != nil {
+		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("held-%d", i), Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "platform"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	e := New(s, runtime.NewManager(t.TempDir()))
 	e.ConfigureExecution("queue-worker", "queue-host", time.Minute, true)
-	r, err := e.StartWithRepositoriesContext(wf.ID, "", nil, domain.TelemetryContext{ProjectID: "p"})
+	r, err := e.StartWithRepositoriesContext(wf.ID, "", nil, domain.TelemetryContext{ProjectID: "platform"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,20 +58,20 @@ func TestQueuedSOPDoesNotStartAndCancelDoesNotOccupy(t *testing.T) {
 
 func TestQueuedSOPAutomaticallyStartsAfterSuccess(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "queue-approval", Name: "Queue", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "gate", Name: "Gate", Type: "approval", MaxAttempts: 1}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "queue-approval", Name: "Queue", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "gate", Name: "Gate", Type: "approval", MaxAttempts: 1}}}
 	if err := s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("occupied-%d", i), Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "p"}}); err != nil {
+		if err := s.PutRun(domain.Run{ID: fmt.Sprintf("occupied-%d", i), Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "platform"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	e := New(s, runtime.NewManager(t.TempDir()))
 	e.ConfigureExecution("queue-worker", "queue-host", time.Minute, true)
-	r, err := e.StartWithRepositoriesContext(wf.ID, "", nil, domain.TelemetryContext{ProjectID: "p"})
+	r, err := e.StartWithRepositoriesContext(wf.ID, "", nil, domain.TelemetryContext{ProjectID: "platform"})
 	if err != nil || r.Status != "queued" {
 		t.Fatalf("run=%+v err=%v", r, err)
 	}

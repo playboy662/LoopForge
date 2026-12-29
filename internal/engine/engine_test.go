@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 
 func putGateTestAgent(t *testing.T, s *repo.Store, id string, gates []domain.VerificationGate) {
 	t.Helper()
-	if err := s.PutAgent(domain.AgentDefinition{ID: id, Name: id, ExecutorID: "mock", Verification: gates}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ID: id, Name: id, ProjectID: "platform", ExecutorID: "mock", Verification: gates}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -337,6 +338,11 @@ func TestGlobalRuleInjectsIntoEveryNodeOfBoundWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	for _, id := range []string{"sop-a", "sop-b"} {
+		if err := st.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, ProjectID: "p1", SandboxProfileID: privateNativeTestSandbox(t, st, "p1")}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, rule := range []domain.RuleDefinition{
 		{ID: "bound", Name: "Bound", ProjectID: "p1", Content: "already on the role", Priority: 10},
 		{ID: "global-sop", Name: "Global LOOP", ProjectID: "p1", Content: "applies to every node", Priority: 80, Global: true, WorkflowIDs: []string{"sop-a", " sop-a "}},
@@ -345,6 +351,12 @@ func TestGlobalRuleInjectsIntoEveryNodeOfBoundWorkflow(t *testing.T) {
 		{ID: "foreign", Name: "Foreign", ProjectID: "p2", Content: "foreign", Global: true, WorkflowIDs: []string{"sop-a"}},
 		{ID: "shared-global", Name: "Shared global", ProjectID: "p2", Content: "shared", Shared: true, Global: true, WorkflowIDs: []string{"sop-a"}},
 	} {
+		if rule.ID == "foreign" || rule.ID == "shared-global" {
+			// Historical resolver behavior stays readable; these bindings cannot
+			// be created now and cannot pass new-run admission.
+			putHistoricalEnginePayload(t, st, "rules", rule.ID, rule.Name, rule)
+			continue
+		}
 		if err := st.PutRule(rule); err != nil {
 			t.Fatal(err)
 		}
@@ -492,12 +504,12 @@ func TestProjectSandboxNeverCrossesProjectBoundary(t *testing.T) {
 
 func TestShellAndPythonScriptNodesExecuteInOrder(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "script-languages", Name: "Script languages", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "shell", Name: "Shell", Type: "script", ScriptLanguage: "shell", Script: "printf shell > value.txt", MaxAttempts: 1},
@@ -547,7 +559,7 @@ func TestScriptNodeCanCallProjectMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf := domain.WorkflowDefinition{
-		ID: "mcp-script", Name: "MCP script", SandboxProfileID: "test-native", ProjectID: "dns",
+		ID: "mcp-script", Name: "MCP script", SandboxProfileID: privateNativeTestSandbox(t, s, "dns"), ProjectID: "dns",
 		Nodes: []domain.WorkflowNode{{
 			ID: "list", Name: "List", Type: "script", ScriptLanguage: "shell",
 			Script: "agentflow mcp list > mcp.json", MaxAttempts: 1,
@@ -599,8 +611,13 @@ func TestVerificationGateCanCallProjectMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	putGateTestAgent(t, s, "mcp-validator", []domain.VerificationGate{{ID: "mcp", Name: "mcp", Mode: "command", Required: true, ExecutionScope: domain.ExecutionScopeRun, Commands: []string{"agentflow mcp list > gate-mcp.json"}}})
+	role, _ := s.Agent("mcp-validator")
+	role.ProjectID = "dns"
+	if err := s.PutAgent(role); err != nil {
+		t.Fatal(err)
+	}
 	wf := domain.WorkflowDefinition{
-		ID: "mcp-gate", Name: "MCP gate", SandboxProfileID: "test-native", ProjectID: "dns",
+		ID: "mcp-gate", Name: "MCP gate", SandboxProfileID: privateNativeTestSandbox(t, s, "dns"), ProjectID: "dns",
 		Nodes: []domain.WorkflowNode{
 			{ID: "prep", Name: "Prep", Type: "command", Command: "printf ready > evidence.txt", MaxAttempts: 1},
 			{ID: "validate", Name: "Validate", Type: "agent", AgentID: "mcp-validator", ExecutorID: "mock", MaxAttempts: 1,
@@ -1123,7 +1140,7 @@ func assertCheckedOutWorkBranch(t *testing.T, workspace, workBranch, wantContent
 
 func TestStartUsesFreshWorkBranchPerSOP(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1133,7 +1150,7 @@ func TestStartUsesFreshWorkBranchPerSOP(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := New(s, runtime.NewManager(t.TempDir()))
-	wf := domain.WorkflowDefinition{ID: "branch-test", Name: "Branch test", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "gate", Name: "Gate", Type: "approval", MaxAttempts: 1}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "branch-test", Name: "Branch test", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "gate", Name: "Gate", Type: "approval", MaxAttempts: 1}}}
 	if err := s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}
@@ -1445,7 +1462,7 @@ func TestPrepareRepositoryWithTokenKeepsCleanOrigin(t *testing.T) {
 func TestRunWaitsForGateAndCompletes(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1470,13 +1487,13 @@ func TestRunWaitsForGateAndCompletes(t *testing.T) {
 func TestHumanGateFailureWaitsForApprove(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
 	putGateTestAgent(t, s, "human-gate-agent", []domain.VerificationGate{{ID: "strict", Name: "strict", Mode: "command", Required: true, Commands: []string{"false"}, OnFailure: "human", ExecutionScope: domain.ExecutionScopeRun}})
-	wf := domain.WorkflowDefinition{ID: "human-gate-lab", Name: "human gate lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "human-gate-lab", Name: "human gate lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "write", Name: "write", Type: "command", Command: "printf 'ok\\n' > out.md", ArtifactOutputs: []domain.ArtifactContract{{Name: "out", Path: "out.md", Required: true}}, MaxAttempts: 1},
 		{ID: "check", Name: "check", Type: "agent", AgentID: "human-gate-agent", ExecutorID: "mock", RejectTo: "write", OnFailure: "human", MaxAttempts: 1, MaxReworks: 3},
 	}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "write", Target: "check", When: "success"}}}
@@ -1502,15 +1519,15 @@ func TestHumanGateFailureWaitsForApprove(t *testing.T) {
 func TestSubmitReworkWithoutRejectToDegradesToFail(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err := s.PutAgent(domain.AgentDefinition{ID: "rework-no-target-agent", Name: "rework-no-target-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "rework-no-target-agent", Name: "rework-no-target-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework]]"}); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "rework-no-target", Name: "rework no target", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "solo", Name: "solo", Type: "agent", AgentID: "rework-no-target-agent", ExecutorID: "mock", MaxAttempts: 1}},
 	}
@@ -1539,17 +1556,20 @@ func TestSubmitReworkWithoutRejectToDegradesToFail(t *testing.T) {
 func TestSubmitReworkRejectsUpstreamInsteadOfRetrying(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
 	// Attempt 1 submits rework; if the node (wrongly) retries locally, attempt
 	// 2 would pass and the upstream node would never be reworked.
-	if err := s.PutAgent(domain.AgentDefinition{ID: "rework-upstream-agent", Name: "rework-upstream-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework,pass]]"}); err != nil {
+	// This is the actual upstream-design verdict that used to be mistaken for
+	// an executor timeout merely because its business reason mentions TCP 超时.
+	const reason = "本轮批准输入及双仓实现摘要均与保留记录一致。真实Core ApplicationRun无条件设置四项Nacos导入，现有local禁用配置此前实包仍外连；本次沙箱对既有Nacos 8848/9848均TCP超时，不能据此认定隔离成功。批准方案要求真实ApplicationRun、独立H2与local Nacos不外连，现缺少经验证且受支持的接入方案，属于应由上游修订的技术设计阻塞。未改Core或批准版本，未读取共享业务数据库，双仓实现和暂存边界保持原样。"
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "rework-upstream-agent", Name: "rework-upstream-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework,pass]][[mock:reason=" + reason + "]]"}); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "rework-upstream", Name: "rework upstream", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "rework-upstream", Name: "rework upstream", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "repair", Name: "repair", Type: "script", ScriptLanguage: "shell", Script: "true", MaxAttempts: 1},
 		{ID: "review", Name: "review", Type: "agent", AgentID: "rework-upstream-agent", ExecutorID: "mock", MaxAttempts: 3, MaxReworks: 3, RejectTo: "repair"},
 	}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "repair", Target: "review", When: "success"}}}
@@ -1566,22 +1586,21 @@ func TestSubmitReworkRejectsUpstreamInsteadOfRetrying(t *testing.T) {
 	if repair := current.Nodes["repair"]; repair.ReworkCount != 1 {
 		t.Fatalf("rework decision must reject upstream instead of retrying the node locally: repair reworkCount=%d", repair.ReworkCount)
 	}
-	rejected := false
+	rejected := 0
 	for _, event := range current.Telemetry {
 		if event.Name == "gate.rejected" {
-			rejected = true
-			break
+			rejected++
 		}
 	}
-	if !rejected {
-		t.Fatal("rework decision must emit gate.rejected")
+	if rejected != 1 || current.Nodes["review"].Attempt != 2 {
+		t.Fatalf("rework must reject exactly once, then review again: rejected=%d review=%+v", rejected, current.Nodes["review"])
 	}
 }
 
 func TestSubmitReworkBudgetExhaustedWaitsForHuman(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1589,10 +1608,10 @@ func TestSubmitReworkBudgetExhaustedWaitsForHuman(t *testing.T) {
 	// The agent keeps asking for rework; MaxReworks=1 allows a single reject.
 	// The second rework verdict must park the node on a human gate instead of
 	// terminating the run as failed: approve accepts the upstream output.
-	if err := s.PutAgent(domain.AgentDefinition{ID: "rework-budget-agent", Name: "rework-budget-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "rework-budget-agent", Name: "rework-budget-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework]][[mock:reason=TCP超时，需上游修订隔离设计]]"}); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "rework-budget", Name: "rework budget", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "rework-budget", Name: "rework budget", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "repair", Name: "repair", Type: "script", ScriptLanguage: "shell", Script: "true", MaxAttempts: 1},
 		{ID: "review", Name: "review", Type: "agent", AgentID: "rework-budget-agent", ExecutorID: "mock", MaxAttempts: 3, MaxReworks: 1, RejectTo: "repair"},
 	}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "repair", Target: "review", When: "success"}}}
@@ -1626,7 +1645,7 @@ func TestSubmitReworkBudgetExhaustedWaitsForHuman(t *testing.T) {
 func TestSubmitTerminalDecisionSkipsGatesTelemetry(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1639,7 +1658,7 @@ func TestSubmitTerminalDecisionSkipsGatesTelemetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wf := domain.WorkflowDefinition{ID: "rework-with-gates", Name: "rework with gates", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "rework-with-gates", Name: "rework with gates", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "repair", Name: "repair", Type: "script", ScriptLanguage: "shell", Script: "true", MaxAttempts: 1},
 		{ID: "review", Name: "review", Type: "agent", AgentID: "rework-with-gates-agent", ExecutorID: "mock", MaxAttempts: 1, MaxReworks: 1, RejectTo: "repair"},
 	}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "repair", Target: "review", When: "success"}}}
@@ -1676,13 +1695,13 @@ func TestSubmitTerminalDecisionSkipsGatesTelemetry(t *testing.T) {
 func TestSubmitGateMissingStopsWithoutReplay(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
 	putGateTestAgent(t, s, "submit-gate-agent", nil)
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "submit-gate-lab", Name: "submit gate lab", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{
 			ID: "review", Name: "review", Type: "agent", AgentID: "submit-gate-agent", ExecutorID: "mock", MaxAttempts: 1,
@@ -1711,15 +1730,15 @@ func TestSubmitGateMissingStopsWithoutReplay(t *testing.T) {
 
 func TestInvalidSubmitGatePersistsMissingResultRecovery(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err := s.PutAgent(domain.AgentDefinition{ID: "invalid-gate-agent", Name: "Invalid gate", ExecutorID: "mock", Prompt: "[[mock:gate=fail]][[mock:route=next]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "invalid-gate-agent", Name: "Invalid gate", ExecutorID: "mock", Prompt: "[[mock:gate=fail]][[mock:route=next]]"}); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "invalid-gate", Name: "Invalid gate", SandboxProfileID: "test-native",
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "invalid-gate", Name: "Invalid gate", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "review", Type: "agent", AgentID: "invalid-gate-agent", ExecutorID: "mock", MaxAttempts: 1}},
 	}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -1741,15 +1760,15 @@ func TestInvalidSubmitGatePersistsMissingResultRecovery(t *testing.T) {
 func TestLostCLISessionDoesNotRestartMissingGate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err := s.PutAgent(domain.AgentDefinition{ID: "lost-session-agent", Name: "lost-session-agent", ExecutorID: "mock", Prompt: "[[mock:session=lost]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "lost-session-agent", Name: "lost-session-agent", ExecutorID: "mock", Prompt: "[[mock:session=lost]]"}); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "lost-session-lab", Name: "lost session lab", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{
 			ID: "fix", Name: "fix", Type: "agent", AgentID: "lost-session-agent", ExecutorID: "mock", MaxAttempts: 1,
@@ -1779,13 +1798,13 @@ func TestLostCLISessionDoesNotRestartMissingGate(t *testing.T) {
 func TestHumanGateFailureRetryRerunsNode(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
 	putGateTestAgent(t, s, "human-retry-agent", []domain.VerificationGate{{ID: "strict", Name: "strict", Mode: "command", Required: true, Commands: []string{"false"}, OnFailure: "human", ExecutionScope: domain.ExecutionScopeRun}})
-	wf := domain.WorkflowDefinition{ID: "human-retry-lab", Name: "human retry lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "human-retry-lab", Name: "human retry lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "check", Name: "check", Type: "agent", AgentID: "human-retry-agent", ExecutorID: "mock", OnFailure: "human", MaxAttempts: 1},
 	}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -1810,12 +1829,12 @@ func TestHumanGateFailureRetryRerunsNode(t *testing.T) {
 func TestCancelMarksActiveNodeCancelled(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "cancel-active", Name: "cancel active", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "cancel-active", Name: "cancel active", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "echo started; sleep 5; echo finished", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -1852,12 +1871,12 @@ func TestCancelMarksActiveNodeCancelled(t *testing.T) {
 func TestRetryCancelledRunFromNodeAfterImmediateCleanup(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "resume-cancelled", Name: "resume cancelled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "resume-cancelled", Name: "resume cancelled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "analyze", Name: "analyze", Type: "command", Command: "printf 'plan\\n' > fix-plan.md", ArtifactOutputs: []domain.ArtifactContract{{Name: "plan", Path: "fix-plan.md", Required: true}}, MaxAttempts: 1},
 		{ID: "fix", Name: "fix", Type: "command", Command: "sleep 2; test -f .agentflow/inputs/analyze/plan.md", MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "analyze-fix", Source: "analyze", Target: "fix", When: "success"}}}
@@ -1902,12 +1921,12 @@ func TestRetryCancelledRunFromNodeAfterImmediateCleanup(t *testing.T) {
 func TestRetrySucceededRunFromNodeAfterCleanup(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "replay-succeeded", Name: "replay succeeded", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "replay-succeeded", Name: "replay succeeded", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "first", Name: "first", Type: "command", Command: "printf one > first.txt", ArtifactOutputs: []domain.ArtifactContract{{Name: "first", Path: "first.txt", Required: true}}, MaxAttempts: 1},
 		{ID: "second", Name: "second", Type: "command", Command: "printf two > second.txt", ArtifactOutputs: []domain.ArtifactContract{{Name: "second", Path: "second.txt", Required: true}}, MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "first-second", Source: "first", Target: "second", When: "success"}}}
@@ -1943,12 +1962,12 @@ func TestRetrySucceededRunFromNodeAfterCleanup(t *testing.T) {
 func TestRetryLegacySucceededRunAfterMainBotMissingSnapshot(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "replay-succeeded", Name: "replay succeeded", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "replay-succeeded", Name: "replay succeeded", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "first", Name: "first", Type: "command", Command: "printf one > first.txt", ArtifactOutputs: []domain.ArtifactContract{{Name: "first", Path: "first.txt", MediaType: "text/plain", Required: true}}, MaxAttempts: 1},
 		{ID: "second", Name: "second", Type: "command", Command: "test -s .agentflow/inputs/first/first.txt && printf two > second.txt", ArtifactOutputs: []domain.ArtifactContract{{Name: "second", Path: "second.txt", Required: true}}, MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "first-second", Source: "first", Target: "second", When: "success"}}}
@@ -2002,7 +2021,7 @@ func TestRetryLegacySucceededRunAfterMainBotMissingSnapshot(t *testing.T) {
 func TestRejectResetsTargetAndDescendants(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2132,7 +2151,7 @@ func TestCompileTaskPromptFillsDeliverablesFromNodeContracts(t *testing.T) {
 func TestParallelNodesDoNotOverwriteEachOther(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2176,7 +2195,7 @@ func TestParallelNodesDoNotOverwriteEachOther(t *testing.T) {
 
 func testDeliveryWorkflow() domain.WorkflowDefinition {
 	return domain.WorkflowDefinition{
-		ID: "delivery", Name: "Delivery", SandboxProfileID: "test-native",
+		ID: "delivery", Name: "Delivery", ProjectID: "platform", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "implement", Name: "Implement", Type: "agent", AgentID: "developer", ExecutorID: "mock", MaxAttempts: 2, MaxReworks: 3},
 			{ID: "verify", Name: "Verify", Type: "command", Command: "printf 'verification passed\\n'", RejectTo: "implement", MaxAttempts: 1, MaxReworks: 3},
@@ -2223,12 +2242,12 @@ func TestRolePromptCompilesTaskbook(t *testing.T) {
 func TestNodeFailureAutomaticallyRejectsToConfiguredTarget(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "auto-reject", Name: "auto reject", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "auto-reject", Name: "auto reject", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "repair", Name: "repair", Type: "script", ScriptLanguage: "shell", Script: "true", MaxAttempts: 1},
 		{ID: "verify", Name: "verify", Type: "script", ScriptLanguage: "python", Script: "raise SystemExit(1)", MaxAttempts: 1, MaxReworks: 1, OnFailure: "reject", RejectTo: "repair"},
 	}, Edges: []domain.WorkflowEdge{{ID: "next", Source: "repair", Target: "verify", When: "success"}}}
@@ -2259,12 +2278,12 @@ func TestNodeFailureAutomaticallyRejectsToConfiguredTarget(t *testing.T) {
 func TestPassFailedScriptContinuesDownstream(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "pass-fail-stop", Name: "pass fail stop", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "pass-fail-stop", Name: "pass fail stop", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "hard", Name: "hard", Type: "script", ScriptLanguage: "shell", Script: "exit 1", OnFailure: "fail", MaxAttempts: 1},
 		{ID: "next", Name: "next", Type: "script", ScriptLanguage: "shell", Script: "printf 'ok\\n'", MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "hard", Target: "next", When: "success"}}}
@@ -2304,12 +2323,12 @@ func TestPassFailedScriptContinuesDownstream(t *testing.T) {
 func TestPassAfterReworkLimitReached(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "pass-rework-limit", Name: "pass rework limit", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "pass-rework-limit", Name: "pass rework limit", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "repair", Name: "repair", Type: "script", ScriptLanguage: "shell", Script: "true", MaxAttempts: 1},
 		{ID: "verify", Name: "verify", Type: "script", ScriptLanguage: "shell", Script: "exit 1", MaxAttempts: 1, MaxReworks: 1, OnFailure: "reject", RejectTo: "repair"},
 		{ID: "done", Name: "done", Type: "script", ScriptLanguage: "shell", Script: "printf 'done\\n'", MaxAttempts: 1},
@@ -2387,12 +2406,12 @@ func TestPassRejectsActiveRun(t *testing.T) {
 func TestArtifactsAreVersionedAndMaterializedForDownstreamNode(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "artifacts", Name: "artifact handoff", Version: 1, SandboxProfileID: "test-native",
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "artifacts", Name: "artifact handoff", Version: 1, SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "produce", Name: "produce", Type: "command", Command: "mkdir -p docs && printf '# Plan\\n\\naccepted\\n' > docs/plan.md", ArtifactOutputs: []domain.ArtifactContract{{Name: "plan", Path: "docs/plan.md", MediaType: "text/markdown", Required: true}}, MaxAttempts: 1},
 			{ID: "consume", Name: "consume", Type: "command", Command: "cat .agentflow/inputs/produce/plan.md", MaxAttempts: 1},
@@ -2430,12 +2449,12 @@ func TestRepositoryPatchIsFrozenAndAppliedToDownstreamSandbox(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "app.txt"), []byte("baseline"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "repository-handoff", Name: "repository handoff", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "repository-handoff", Name: "repository handoff", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "change", Name: "change", Type: "command", Command: "printf changed > repo/app.txt; printf '{}\\n' > report.json; mkdir -p repo/config; printf 'Bearer secret-token\\n' > repo/config/mcporter.json", ArtifactOutputs: []domain.ArtifactContract{{Name: "report", Path: "report.json", MediaType: "application/json", Required: true}}, MaxAttempts: 1},
 		{ID: "verify", Name: "verify", Type: "command", Command: "test \"$(cat repo/app.txt)\" = changed", MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "handoff", Source: "change", Target: "verify", When: "success"}}}
@@ -2476,12 +2495,12 @@ func TestSingleRepositoryKeepsDeliverablesAtRunRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "app.txt"), []byte("baseline\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "single-layout", Name: "single layout", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "single-layout", Name: "single layout", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "analyze", Name: "analyze", Type: "command", Command: "printf '# plan\\nroot cause\\n' > fix-plan.md; printf changed\\n > repo/app.txt; test -f fix-plan.md && test ! -f repo/fix-plan.md && test ! -e .git && test -d repo/.git", ArtifactOutputs: []domain.ArtifactContract{{Name: "plan", Path: "fix-plan.md", Required: true}}, MaxAttempts: 1},
 	}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -2532,7 +2551,7 @@ func TestSingleRepositoryKeepsDeliverablesAtRunRoot(t *testing.T) {
 func TestAutomaticGatesAndArtifactsCompleteBeforeManualApproval(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2541,7 +2560,7 @@ func TestAutomaticGatesAndArtifactsCompleteBeforeManualApproval(t *testing.T) {
 		{ID: "human-first", Name: "Human", Mode: "manual", Required: true},
 		{ID: "automatic-after", Name: "Automatic", Mode: "command", Commands: []string{"test -s evidence.md"}, Required: true, ExecutionScope: domain.ExecutionScopeRun},
 	})
-	wf := domain.WorkflowDefinition{ID: "gated-artifact", Name: "gated artifact", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "gated-artifact", Name: "gated artifact", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "prepare", Name: "prepare", Type: "command", Command: "printf '# Evidence\\n' > evidence.md", MaxAttempts: 1},
 		{ID: "deliver", Name: "deliver", Type: "agent", AgentID: "artifact-validator", ExecutorID: "mock",
 			ArtifactOutputs: []domain.ArtifactContract{{Name: "evidence", Path: "evidence.md", Required: true}},
@@ -2590,7 +2609,7 @@ func TestArtifactContractIsValidatedBeforeAutomaticGate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	gateMarker := filepath.Join(dir, "gate-ran")
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2598,7 +2617,7 @@ func TestArtifactContractIsValidatedBeforeAutomaticGate(t *testing.T) {
 	putGateTestAgent(t, s, "missing-artifact-validator", []domain.VerificationGate{{
 		ID: "marker", Name: "marker", Mode: "command", Commands: []string{"touch " + shellSingleQuote(gateMarker)}, Required: true, ExecutionScope: domain.ExecutionScopeRun,
 	}})
-	wf := domain.WorkflowDefinition{ID: "artifact-before-gate", Name: "artifact before gate", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "artifact-before-gate", Name: "artifact before gate", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "deliver", Name: "deliver", Type: "agent", AgentID: "missing-artifact-validator", ExecutorID: "mock",
 		ArtifactOutputs: []domain.ArtifactContract{{Name: "evidence", Path: "evidence.md", Required: true}},
 		MaxAttempts:     1,
@@ -2633,7 +2652,7 @@ func TestArtifactContractIsValidatedBeforeAutomaticGate(t *testing.T) {
 func TestVerificationGateRunsMultiLineCommandsAsOneScript(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2649,7 +2668,7 @@ func TestVerificationGateRunsMultiLineCommandsAsOneScript(t *testing.T) {
 			"fi",
 		},
 	}})
-	wf := domain.WorkflowDefinition{ID: "multiline-gate", Name: "multiline gate", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "multiline-gate", Name: "multiline gate", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "prepare", Name: "prepare", Type: "command", Command: "printf '# Evidence\\n' > evidence.md", MaxAttempts: 1},
 		{ID: "deliver", Name: "deliver", Type: "agent", AgentID: "multiline-validator", ExecutorID: "mock", ArtifactOutputs: []domain.ArtifactContract{{Name: "evidence", Path: "evidence.md", Required: true}}, MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "prepare-deliver", Source: "prepare", Target: "deliver", When: "success"}}}
@@ -2673,12 +2692,12 @@ func TestVerificationGateRunsMultiLineCommandsAsOneScript(t *testing.T) {
 func TestRunUsesFrozenWorkflowSnapshotDuringConcurrentEdits(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "snapshot", Name: "Snapshot", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "snapshot", Name: "Snapshot", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "approve", Name: "Approve", Type: "approval", MaxAttempts: 1},
 		{ID: "original", Name: "Original", Type: "command", Command: "printf original", MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "next", Source: "approve", Target: "original", When: "success"}}}
@@ -2710,7 +2729,7 @@ func TestRunUsesFrozenWorkflowSnapshotDuringConcurrentEdits(t *testing.T) {
 func TestLoopBrowserVerificationControlsProvisioning(t *testing.T) {
 	t.Setenv("AGENTFLOW_BROWSER", "always")
 	t.Setenv("AGENTFLOW_CHROMIUM", filepath.Join(t.TempDir(), "missing-chromium"))
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2723,7 +2742,7 @@ func TestLoopBrowserVerificationControlsProvisioning(t *testing.T) {
 		enabled bool
 	}{{"default", false}, {"enabled", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			wf := domain.WorkflowDefinition{
+			wf := domain.WorkflowDefinition{ProjectID: "platform",
 				ID: tc.name, Name: tc.name, SandboxProfileID: repo.TestNativeSandboxID, BrowserVerification: tc.enabled,
 				Nodes: []domain.WorkflowNode{{ID: "check", Name: "Check", Type: "agent", AgentID: "browser-check", MaxAttempts: 1}},
 			}
@@ -3965,13 +3984,13 @@ func TestBindGitDiffQuietExcludesDeliverables(t *testing.T) {
 func TestRecordHumanContextPersistsForRetryAndPrompt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
 	putGateTestAgent(t, s, "human-context-agent", []domain.VerificationGate{{ID: "strict", Name: "strict", Mode: "command", Required: true, Commands: []string{"false"}, OnFailure: "human", ExecutionScope: domain.ExecutionScopeRun}})
-	wf := domain.WorkflowDefinition{ID: "human-context-lab", Name: "human context lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "human-context-lab", Name: "human context lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "check", Name: "check", Type: "agent", AgentID: "human-context-agent", ExecutorID: "mock", OnFailure: "human", MaxAttempts: 1},
 	}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -4023,13 +4042,13 @@ func TestRecordHumanContextPersistsForRetryAndPrompt(t *testing.T) {
 func TestApproveWithHumanContextReachesDownstream(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
 	putGateTestAgent(t, s, "human-approve-agent", []domain.VerificationGate{{ID: "strict", Name: "strict", Mode: "command", Required: true, Commands: []string{"false"}, OnFailure: "human", ExecutionScope: domain.ExecutionScopeRun}})
-	wf := domain.WorkflowDefinition{ID: "human-approve-context", Name: "approve context", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "human-approve-context", Name: "approve context", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "gate", Name: "gate", Type: "agent", AgentID: "human-approve-agent", ExecutorID: "mock", OnFailure: "human", MaxAttempts: 1},
 		{ID: "next", Name: "next", Type: "command", Command: "test -f human-context.md && grep -q TestFoo human-context.md", MaxAttempts: 1},
 	}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "gate", Target: "next", When: "success"}}}
@@ -4195,6 +4214,9 @@ func TestCatalogAssetLegacyDisabledAdmission(t *testing.T) {
 		}
 	}
 	const pid = "ref-p"
+	must(s.PutRule(domain.RuleDefinition{ID: "ref-r", Name: "Rule", ProjectID: pid}))
+	must(s.PutSkill(domain.SkillDefinition{ID: "ref-s", Name: "Skill", ProjectID: pid}))
+	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "ref-m", Name: "Server", ProjectID: pid, Scope: "project", Transport: "stdio", Command: "mock"}))
 	role := domain.AgentDefinition{ID: "legacy-role", Name: "Legacy", ProjectID: pid, Rules: []string{"ref-r"}, Skills: []string{"ref-s"}, MCPServers: []string{"ref-m"}}
 	must(s.PutAgent(role))
 	wf := domain.WorkflowDefinition{ID: "legacy-loop", ProjectID: pid, Name: "Legacy", AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "a", Name: "Step", Type: "agent", AgentID: role.ID}}}
@@ -4203,6 +4225,16 @@ func TestCatalogAssetLegacyDisabledAdmission(t *testing.T) {
 	must(s.PutRule(domain.RuleDefinition{ID: "ref-r", Name: "Rule", ProjectID: pid, Disabled: true, Global: true, WorkflowIDs: []string{wf.ID}}))
 	must(s.PutSkill(domain.SkillDefinition{ID: "ref-s", Name: "Skill", ProjectID: pid, Disabled: true}))
 	must(s.PutMCPServer(domain.MCPServerDefinition{ID: "ref-m", Name: "Server", ProjectID: pid, Scope: "project", Transport: "stdio", Command: "mock", Disabled: true}))
+	for table, id := range map[string]string{"rules": "ref-r", "skills": "ref-s", "mcp_servers": "ref-m"} {
+		var row struct{ Payload []byte }
+		must(s.DB.Table(table).Select("payload").Where("id = ?", id).Take(&row).Error)
+		var fields map[string]json.RawMessage
+		must(json.Unmarshal(row.Payload, &fields))
+		fields["disabled"] = json.RawMessage("true")
+		raw, err := json.Marshal(fields)
+		must(err)
+		must(s.DB.Table(table).Where("id = ?", id).Update("payload", raw).Error)
+	}
 	must(s.PutSandbox(domain.SandboxProfile{ID: "ref-box", ProjectID: pid, Name: "box", Driver: domain.SandboxDriverNative, Disabled: true}))
 	e := New(s, nil)
 	role.Name = "Edited"

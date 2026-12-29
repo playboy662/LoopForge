@@ -295,6 +295,22 @@ func TestCodexSOPDeclinesUnattendedRequests(t *testing.T) {
 	}
 }
 
+func TestCodexSOPRejectsMissingActualApprovalProtocol(t *testing.T) {
+	for _, payload := range []string{
+		`{"id":2,"result":{"thread":{"id":"fixture"}}}`,
+		`{"id":2,"result":{"thread":{"id":"fixture"},"approvalsReviewer":"auto_review","approvalPolicy":{"granular":{}}}}`,
+		`{"id":2,"result":{"thread":{"id":"fixture"},"approvalsReviewer":"user","approvalPolicy":"never"}}`,
+		`{"id":2,"error":{"message":"approvalPolicy granular unsupported"}}`,
+	} {
+		input := &codexSOPTestInput{}
+		client := &codexSOPClient{input: input, turn: map[string]any{}}
+		client.translate(payload)
+		if client.err == nil || strings.Contains(input.String(), "turn/start") {
+			t.Fatalf("unsupported approval protocol started a turn: %s %v", payload, client.err)
+		}
+	}
+}
+
 func TestCodexSeatbeltRestoresExecJSONLEvents(t *testing.T) {
 	c := &codexSOPClient{threadID: "thread"}
 	for _, tc := range []struct {

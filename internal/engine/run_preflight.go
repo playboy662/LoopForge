@@ -119,6 +119,13 @@ func ValidateWorkflowEnabledForProject(st *repo.Store, wf domain.WorkflowDefinit
 	if wf.ID == domain.BaselineAlignWorkflowID {
 		return nil
 	}
+	projectID = cmp.Or(projectID, wf.ProjectID)
+	if err := st.ValidatePrivateWorkflowDefinition(wf, projectID); err != nil {
+		return apperr.New(apperr.Forbidden, err.Error())
+	}
+	if wf.Status == "archived" {
+		return apperr.New(apperr.Conflict, lang.Text("该 LOOP 已归档，请先恢复或选择其他流程", "This LOOP is archived. Restore it or select another LOOP."))
+	}
 	if wf.Disabled {
 		return apperr.New(apperr.Conflict, fmt.Sprintf(
 			lang.Text("LOOP「%s」已禁用，请先启用或选择其他流程", "LOOP %q is disabled. Enable it or select another LOOP."),
@@ -405,7 +412,11 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	}
 	if !autoAssign {
 		if err := e.preflightCodex(ctx, wf, domain.RunnerSandbox(profile), ec, repositories); err != nil {
-			return out, err
+			if failure, ok := apperr.As(err); ok && failure.Fields["code"] == "sandbox_image_missing" {
+				out.Warnings = append(out.Warnings, "所选沙箱镜像尚未缓存；确认启动后将在目标执行机器准备镜像，再校验 Codex 版本，准备失败不会创建运行。")
+			} else {
+				return out, err
+			}
 		}
 	}
 	out.RequirementChecks = e.preflightSOPRequirements(wf, ec, gitTokenStatus)

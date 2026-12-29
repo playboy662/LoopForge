@@ -15,6 +15,22 @@ func TestSharedAgentReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	for _, r := range []domain.RuleDefinition{
+		{ID: "sar-rule-a", Name: "A", Shared: true}, {ID: "sar-rule-b", Name: "B", Shared: true},
+		{ID: "sar-rule-private", Name: "Private", ProjectID: "sar-p"},
+	} {
+		if err := s.PutRule(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, skill := range []domain.SkillDefinition{
+		{ID: "sar-skill-a", Name: "Shared", Shared: true, Content: "# Skill"},
+		{ID: "sar-skill-private", Name: "Private", ProjectID: "sar-p", Content: "# Private"},
+	} {
+		if err := s.PutSkill(skill); err != nil {
+			t.Fatal(err)
+		}
+	}
 	agents := []domain.AgentDefinition{
 		{ID: "sar-shared", Name: "Shared", Version: 1, Shared: true, Rules: []string{"sar-rule-a", "sar-rule-b"}, Skills: []string{"sar-skill-a"}},
 		{ID: "sar-private", Name: "Private", Version: 1, ProjectID: "sar-p", Rules: []string{"sar-rule-private"}, Skills: []string{"sar-skill-private"}},
@@ -47,6 +63,9 @@ func TestSharedAgentReferences(t *testing.T) {
 
 func TestSharedScheduleDirectReferenceUnshareAndRestoreGuards(t *testing.T) {
 	f := cvBNewHTTPFixture(t)
+	if _, err := f.s.GrantPlatformAdmin(f.user.LoginName); err != nil {
+		t.Fatal(err)
+	}
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -58,15 +77,16 @@ func TestSharedScheduleDirectReferenceUnshareAndRestoreGuards(t *testing.T) {
 	check(f.s.PutAgent(agent))
 	agent.Shared = true
 	check(f.s.PutAgent(agent))
-	workflow := domain.WorkflowDefinition{ID: "direct-sop", Name: "LOOP", ProjectID: "direct-refs", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
+	workflow := domain.WorkflowDefinition{ID: "direct-sop", Name: "LOOP", ProjectID: "direct-refs", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "direct-refs"), Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
 	check(f.s.PutWorkflow(workflow))
 	workflow, _ = f.s.Workflow(workflow.ID)
 	workflow.Shared = true
+	workflow.SandboxProfileID = repo.TestNativeSandboxID
 	check(f.s.PutWorkflow(workflow))
-	skill := domain.SkillDefinition{ID: "direct-skill", Name: "Skill", ProjectID: "direct-refs", Shared: true}
+	skill := domain.SkillDefinition{ID: "direct-skill", Name: "Skill", ProjectID: "direct-refs", Shared: true, Content: "# Shared"}
 	check(f.s.PutSkill(skill))
 	job := domain.ScheduleJob{ID: "direct-job", Name: "Job", ProjectID: "direct-refs", SkipDispatch: true, AssistantPrompt: "inspect", References: []domain.AssistantReference{{Type: "agent", ID: agent.ID}, {Type: "skill", ID: skill.ID}, {Type: "sop", ID: workflow.ID}}}
-	check(f.s.PutScheduleJob(job))
+	check(putHistoricalHTTPPayload(f.s, "schedule_jobs", job.ID, job.Name, job))
 	version, err := f.s.PublishSharedSchedule(job.ID, job.ProjectID, domain.SharedScheduleVersion{Name: "Shared", Prompt: "inspect"}, 0)
 	check(err)
 	for _, tc := range []struct {
@@ -124,9 +144,11 @@ func TestSharedScheduleDirectReferenceUnshareAndRestoreGuards(t *testing.T) {
 	check(f.s.PutAgent(agent))
 	workflow, _ = f.s.Workflow(workflow.ID)
 	workflow.Shared = true
+	workflow.SandboxProfileID = repo.TestNativeSandboxID
 	check(f.s.PutWorkflow(workflow))
 	workflow, _ = f.s.Workflow(workflow.ID)
 	workflow.Shared = false
+	workflow.SandboxProfileID = privateHTTPNativeSandbox(t, f.s, "direct-refs")
 	workflow.Status = "archived"
 
 	for _, tc := range []struct {
@@ -146,6 +168,20 @@ func TestSharedScheduleDirectReferenceUnshareAndRestoreGuards(t *testing.T) {
 		"/api/skills?id=" + skill.ID,
 		"/api/workflows/" + workflow.ID,
 	} {
+		// The lifecycle guard still requires an explicit disable after unsharing.
+		switch path {
+		case "/api/agents/" + agent.ID:
+			_, err := f.s.SetAgentDisabled(agent.ID, true)
+			check(err)
+		case "/api/workflows/" + workflow.ID:
+			current, _ := f.s.Workflow(workflow.ID)
+			current.Status = "draft"
+			check(f.s.PutWorkflow(current))
+			_, err := f.s.SetWorkflowDisabled(workflow.ID, true)
+			check(err)
+		case "/api/skills?id=" + skill.ID:
+			check(f.s.SetAssetDisabled("skills", skill.ID, skill.ProjectID, "", 0, true))
+		}
 		if rec := cvBRequest(t, f, http.MethodDelete, path, nil, true); rec.Code != http.StatusNoContent {
 			t.Fatalf("delete %s after unshare = %d: %s", path, rec.Code, rec.Body.String())
 		}
@@ -158,6 +194,9 @@ func TestSharedScheduleDirectReferenceUnshareAndRestoreGuards(t *testing.T) {
 
 func TestSharedScheduleReferenceDBErrorReturns500(t *testing.T) {
 	f := cvBNewHTTPFixture(t)
+	if _, err := f.s.GrantPlatformAdmin(f.user.LoginName); err != nil {
+		t.Fatal(err)
+	}
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -169,12 +208,13 @@ func TestSharedScheduleReferenceDBErrorReturns500(t *testing.T) {
 	check(f.s.PutAgent(agent))
 	agent.Shared = true
 	check(f.s.PutAgent(agent))
-	workflow := domain.WorkflowDefinition{ID: "err-sop", Name: "LOOP", ProjectID: "err-refs", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
+	workflow := domain.WorkflowDefinition{ID: "err-sop", Name: "LOOP", ProjectID: "err-refs", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "err-refs"), Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
 	check(f.s.PutWorkflow(workflow))
 	workflow, _ = f.s.Workflow(workflow.ID)
 	workflow.Shared = true
+	workflow.SandboxProfileID = repo.TestNativeSandboxID
 	check(f.s.PutWorkflow(workflow))
-	skill := domain.SkillDefinition{ID: "err-skill", Name: "Skill", ProjectID: "err-refs", Shared: true}
+	skill := domain.SkillDefinition{ID: "err-skill", Name: "Skill", ProjectID: "err-refs", Shared: true, Content: "# Shared"}
 	check(f.s.PutSkill(skill))
 
 	check(f.s.DB.Exec("DROP TABLE shared_schedule_versions").Error)
@@ -215,14 +255,17 @@ func TestSharedScheduleReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	if err := s.PutSkill(domain.SkillDefinition{ID: "ssr-skill", Name: "Shared skill", ProjectID: "ssr-project", Shared: true}); err != nil {
+	if err := s.PutProject(domain.Project{ID: "ssr-project", Name: "Source"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSkill(domain.SkillDefinition{ID: "ssr-skill", Name: "Shared skill", ProjectID: "ssr-project", Shared: true, Content: "# Source"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutAgent(domain.AgentDefinition{ID: "ssr-agent", Name: "Shared agent", ProjectID: "ssr-project", Shared: true}); err != nil {
 		t.Fatal(err)
 	}
 	job := domain.ScheduleJob{ID: "ssr-job", Name: "Shared task", ProjectID: "ssr-project", SkipDispatch: true, AssistantPrompt: "inspect", References: []domain.AssistantReference{{Type: "skill", ID: "ssr-skill"}}}
-	if err := s.PutScheduleJob(job); err != nil {
+	if err := putHistoricalHTTPPayload(s, "schedule_jobs", job.ID, job.Name, job); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PublishSharedSchedule(job.ID, job.ProjectID, domain.SharedScheduleVersion{Name: "Shared", Prompt: "inspect"}, 0); err != nil {
@@ -237,7 +280,7 @@ func TestSharedScheduleReferences(t *testing.T) {
 	}
 	job.ID = "ssr-agent-job"
 	job.References = []domain.AssistantReference{{Type: "agent", ID: "ssr-agent"}}
-	if err := s.PutScheduleJob(job); err != nil {
+	if err := putHistoricalHTTPPayload(s, "schedule_jobs", job.ID, job.Name, job); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PublishSharedSchedule(job.ID, job.ProjectID, domain.SharedScheduleVersion{Name: "Agent", Prompt: "inspect"}, 0); err != nil {

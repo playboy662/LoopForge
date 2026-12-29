@@ -21,6 +21,12 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 		lang = languages[0]
 	}
 	projectID = strings.TrimSpace(projectID)
+	if repo.IsDualRepo(template) {
+		if template.ID != repo.DualRepoFull {
+			return domain.WorkflowDefinition{}, errors.New("请从00完整交付一次复制七条项目流程")
+		}
+		return h.repo.CopyDualRepoTemplates(id, name, owner, projectID)
+	}
 	if projectID == "" {
 		return domain.WorkflowDefinition{}, errors.New("通用模板必须复制到具体项目后才能使用")
 	}

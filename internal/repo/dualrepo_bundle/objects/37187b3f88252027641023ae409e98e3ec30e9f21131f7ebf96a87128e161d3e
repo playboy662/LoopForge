@@ -1,0 +1,29 @@
+# TEST 验证与 SQL 交付
+
+## 工具和依赖源
+
+此前沙箱实测为 Java 21、Maven 3.9.11、Node 22；执行时记录实际版本。
+
+- 后端使用目标项目批准的 TEST Maven 源和 settings，执行 mvn-test -B clean verify，不跳过测试。
+- npm 使用目标项目明确配置的依赖源，独立后端阶段不要求前端构建。
+- 不切 UAT，不在本次沙箱阶段调用 Jenkins 替代编译和自测。
+
+## 沙箱：H2 实际自测
+
+自动测试使用独立的 H2 数据库，无需额外启动 MySQL 容器或提供 MySQL 的账号、迁移账号、端口和宿主持久目录。H2 在 JVM 内启动，使用任务独立的数据库名和测试数据；内存数据随测试结束消失是预期行为。
+
+实际执行编译、单测和非空 Failsafe 集成测试。集成测试通过真实 JDBC/MyBatis/Repository/Service 查询 H2，并覆盖相关真实 HTTP 成功、校验、错误和分页边界；Mapper mock 单测不能替代集成测试。记录命令、退出码及 Surefire/Failsafe 原始报告。
+
+用户确认本地开发也使用 H2：application.yml 保留共用配置，application-local.yml 配置本地 H2，以 SPRING_PROFILES_ACTIVE=local 启用；正式环境通过正常 Spring/Core/Nacos 配置选择 MySQL。H2 驱动需要应用运行时可用，在 Maven 使用 runtime 作用域并沿现有 BOM 管理版本，不能仍限 test 作用域。MySQL 驱动保留。
+
+本地 H2 使用相对路径的本地数据文件；自动集成测试可继续使用独立内存 H2 保持可重复。H2 适配建表与正式 MySQL 迁移分开，确定性测试夹具仍放测试目录。本地 H2 初始化限定 local 配置，不自动执行正式 MySQL SQL或业务 seed。优先用 Spring 标准数据源和初始化机制，不新增任务专用启动校验。
+
+兼容模式不证明 MySQL 方言、排序、生成列、唯一约束或锁等价；业务条件、ID、分页和 SQL 约束继续保留。测试隔离在测试环境落实，不改变正式 ApplicationRun/Nacos 默认能力。
+
+## 正式交付：MySQL SQL
+
+交付与实体和查询一致的正式 MySQL SQL，沿现有 `src/main/resources/db/migration/` 组织，注明适用版本、执行顺序、增量前置与必要回滚/恢复说明。新表及每列有注释，保持 NOT NULL/default、索引、唯一约束和业务边界；只读接口同样需要完整建表 SQL。测试夹具独立，不能混入正式业务初始化数据。
+
+后续由 Jenkins 在获准 MySQL 环境执行 SQL、迁移及必要的真实集成、持久化和重启验证。本阶段不要求 Jenkins 结果作为 H2 自测前置，也不自动操作 Jenkins、外部数据库或生产环境。报告明确写“沙箱 H2 已验证”的实际范围，以及“MySQL SQL 已交付，Jenkins/MySQL 环境验证未执行”，不把后续验收项标成已通过。
+
+产品与设计人审保持。旧冻结方案按原样保存；后续接续旧运行时用用户变更记录或新版设计明确验证方式调整，不伪造旧批准内容。

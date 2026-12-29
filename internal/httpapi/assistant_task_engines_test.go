@@ -75,6 +75,7 @@ func TestScheduledTaskRunsOnTaskCLI(t *testing.T) {
 	_ = st.PutProject(domain.Project{ID: "cli-project", Name: "CLI"})
 	_ = st.PutUser(domain.User{LoginName: "codex-only", CodexAPIKey: "codex-secret"})
 	user, _ := st.UserByLoginName("codex-only")
+	joinScheduledProject(t, st, "cli-project", user.ID)
 	h := &assistantHandlers{deps: &deps{repo: st}}
 	task := assistantTask{ID: "cli-job", Name: "巡检", Prompt: "检查", ProjectID: "cli-project", Model: "codex:gpt-6-sol", IntervalSec: 60, Enabled: true}
 	h.generate = func(context.Context, string, domain.User) (string, error) { return "完成 codex-secret", nil }
@@ -150,7 +151,7 @@ printf '{"type":"result","result":"skills: %s"}\n' "$skills"
 	if err := h.executeAssistantTask(context.Background(), user, &task); err != nil {
 		t.Fatalf("run = %v %+v", err, task)
 	}
-	if !strings.Contains(task.LastMessage, "repo-reader") || !strings.Contains(task.LastMessage, "golang-defect-scanner") || strings.Contains(task.LastMessage, "private-scanner") {
+	if !strings.Contains(task.LastMessage, "repo-reader") || strings.Contains(task.LastMessage, "golang-defect-scanner") || strings.Contains(task.LastMessage, "private-scanner") {
 		t.Fatalf("CLI home skills = %q", task.LastMessage)
 	}
 }
@@ -178,6 +179,7 @@ func TestScheduledTaskRunsAsChatTurn(t *testing.T) {
 	_ = st.PutIssue(domain.Issue{ID: "turn-issue", ProjectID: "turn-project", Title: "最新需求标题", Description: "需求详情", Status: "todo"})
 	_ = st.PutUser(domain.User{LoginName: "turn-user", CodeBuddyAPIKey: "secret"})
 	user, _ := st.UserByLoginName("turn-user")
+	joinScheduledProject(t, st, "turn-project", user.ID)
 	h := &assistantHandlers{deps: &deps{repo: st}}
 	task := assistantTask{ID: "turn-job", Name: "巡检", Prompt: "检查", ProjectID: "turn-project", IntervalSec: 60, Enabled: true, References: []domain.AssistantReference{{Type: "issue", ID: "turn-issue", Name: "客户端伪造名称"}}}
 
@@ -232,6 +234,7 @@ func TestScheduledTaskStopFromPage(t *testing.T) {
 	_ = st.PutProject(domain.Project{ID: "stop-project", Name: "Stop"})
 	_ = st.PutUser(domain.User{LoginName: "stop-user", CodeBuddyAPIKey: "secret"})
 	user, _ := st.UserByLoginName("stop-user")
+	joinScheduledProject(t, st, "stop-project", user.ID)
 	h := &assistantHandlers{deps: &deps{repo: st}}
 	task := assistantTask{ID: "stop-job", Name: "巡检", Prompt: "检查", ProjectID: "stop-project", IntervalSec: 60, Enabled: true}
 	h.generate = func(ctx context.Context, _ string, _ domain.User) (string, error) {

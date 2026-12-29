@@ -97,6 +97,7 @@ type runnerControlConn struct {
 	supportsSSHHostKeyProbe     bool
 	supportsDockerSandboxLimits bool
 	supportsPrivilegedSandbox   bool
+	supportsCodexPrepare        bool
 	ws                          *websocket.Conn
 	send                        chan runnerControlMessage
 	done                        chan struct{}
@@ -287,13 +288,18 @@ func (h *runnerControlHub) send(ctx context.Context, conn *runnerControlConn, re
 			Status: http.StatusConflict, Code: domain.WorkspaceErrorConversationSetup, Error: domain.RunnerDockerSandboxLimitsUpgradeMessage,
 		}, false, nil
 	}
-	if request.Operation == domain.RunnerWorkspaceOperationCodexProbe {
+	if request.Operation == domain.RunnerWorkspaceOperationCodexProbe || request.Operation == domain.RunnerWorkspaceOperationCodexPrepare {
 		if request.CodexProbe == nil || request.CodexProbe.OwnerID != conn.ownerUserID {
 			return domain.RunnerWorkspaceResponse{Status: http.StatusConflict, Error: "执行机器绑定已变更，请刷新后重试"}, false, nil
 		}
 		probe := *request.CodexProbe
 		probe.OwnerID = 0
 		request.CodexProbe = &probe
+		if request.Operation == domain.RunnerWorkspaceOperationCodexPrepare {
+			if !conn.supportsCodexPrepare || request.Sandbox == nil {
+				return domain.RunnerWorkspaceResponse{Status: http.StatusConflict, Error: "执行机器不支持沙箱准备，请升级 Runner"}, false, nil
+			}
+		}
 	}
 	if request.Operation == domain.RunnerWorkspaceOperationSSHHostKeyProbe {
 		// Runner IDs can be rebound before an old connection disconnects.
@@ -397,6 +403,7 @@ func (h *runnerControlHub) resolveWorkspace(conn *runnerControlConn, requestID s
 func (h *runnerControlHub) register(runner domain.Runner, ws *websocket.Conn, supportsSSHHostKeyProbe, supportsDockerSandboxLimits, supportsPrivilegedSandbox bool) *runnerControlConn {
 	c := &runnerControlConn{
 		runnerID: runner.ID, ownerUserID: runner.OwnerUserID, ws: ws, supportsSSHHostKeyProbe: supportsSSHHostKeyProbe,
+		supportsCodexPrepare:        runner.SupportsCodexPrepare(),
 		supportsDockerSandboxLimits: supportsDockerSandboxLimits,
 		supportsPrivilegedSandbox:   supportsPrivilegedSandbox,
 		send:                        make(chan runnerControlMessage, 64), done: make(chan struct{}),

@@ -174,12 +174,12 @@ func TestBeginFinalizationSkipsNonFrontendWorkspace(t *testing.T) {
 
 func TestStartInjectsPreviewBuildNode(t *testing.T) {
 	t.Parallel()
-	store, err := repo.OpenTest()
+	store, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "preview-auto-build", Name: "preview", SandboxProfileID: "test-native",
 		Preview: &domain.PreviewContract{Enabled: true, Model: "gpt-5.6-terra"},
 		Nodes: []domain.WorkflowNode{
@@ -458,12 +458,12 @@ func TestWaitingRunArchivesPreviewAfterBuild(t *testing.T) {
 }
 
 func TestMultiRepositoryPreviewBuildArchivesItsAttempt(t *testing.T) {
-	store, err := repo.OpenTest()
+	store, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "multi-preview", Name: "Multi preview", SandboxProfileID: "test-native",
 		Preview: &domain.PreviewContract{Enabled: true, ExecutorID: "mock"},
 		Nodes:   []domain.WorkflowNode{{ID: "approve", Type: "approval", Name: "Approve"}},

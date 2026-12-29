@@ -22,8 +22,10 @@ import (
 func TestPersonalWorkspaceBindingAndReuse(t *testing.T) {
 	h, owner := workbenchFixture(t)
 	h.engine = engine.New(h.repo, runtime.NewManager(t.TempDir()))
+	sandboxID := altConversationSandbox(t, h)
 	chat := domain.AssistantSession{
 		ID:              "personal-chat",
+		ProjectID:       "workbench",
 		ExecutionTarget: &domain.AssistantExecutionTarget{Pool: domain.ExecutionModeRunner, RunnerID: "personal-runner"},
 	}
 	if err := h.repo.PutAssistantSession(owner.ID, chat); err != nil {
@@ -33,21 +35,25 @@ func TestPersonalWorkspaceBindingAndReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	gateway := &agentToolGateway{deps: h.deps}
-	session := &AgentToolSession{Mode: AgentToolAssistant, ChatSessionID: chat.ID, ChatOwnerID: owner.ID, UserID: owner.ID, User: owner}
+	session := &AgentToolSession{Mode: AgentToolAssistant, ProjectID: chat.ProjectID, ChatSessionID: chat.ID, ChatOwnerID: owner.ID, UserID: owner.ID, User: owner}
 	catalog := gateway.buildCatalog(context.Background(), session)
 	tool, ok := lookupAgentTool(catalog, "workbench_workspace_open")
-	if !ok || !strings.Contains(tool.Description, repo.GenericDockerSandboxID) || strings.Contains(tool.Description, "private-sandbox") {
+	if !ok || !strings.Contains(tool.Description, sandboxID) || strings.Contains(tool.Description, "private-sandbox") {
 		t.Fatalf("personal workspace catalog: %+v", tool)
 	}
 	if _, err := gateway.bindConversationWorkspace(context.Background(), session, workspaceOpenChoice{SandboxID: "private-sandbox"}); err == nil {
 		t.Fatal("personal chat accepted a non-shared sandbox")
 	}
 	first, err := gateway.bindConversationWorkspace(context.Background(), session, workspaceOpenChoice{})
-	if err != nil || !first.Created || !first.Run.IsPersonalWorkspace() || first.Run.ExecutionContext.ResponsibleUserID != owner.ID ||
+	if err != nil || !first.Created || !first.Run.IsWorkspace() || first.Run.ExecutionContext.ProjectID != chat.ProjectID || first.Run.ExecutionContext.ResponsibleUserID != owner.ID ||
 		first.Run.ExecutionContext.ExecutionRunnerID != chat.Execution().RunnerID || len(first.Run.RepositoryContexts()) != 0 {
 		t.Fatalf("opening personal workspace: %+v, %v", first, err)
 	}
-	second, err := gateway.bindConversationWorkspace(context.Background(), session, workspaceOpenChoice{SandboxID: altConversationSandbox(t, h)})
+	otherSandbox := domain.SandboxProfile{ID: "second-private", Name: "Second private", ProjectID: chat.ProjectID, Driver: domain.SandboxDriverDocker, Dockerfile: repo.GenericDockerSandbox().Dockerfile}
+	if err := h.repo.PutSandbox(otherSandbox); err != nil {
+		t.Fatal(err)
+	}
+	second, err := gateway.bindConversationWorkspace(context.Background(), session, workspaceOpenChoice{SandboxID: otherSandbox.ID})
 	if err != nil || !second.Created || second.Previous != first.Run.ID {
 		t.Fatalf("switching workspace: %+v, %v", second, err)
 	}
@@ -55,7 +61,7 @@ func TestPersonalWorkspaceBindingAndReuse(t *testing.T) {
 	if saved.RunID != "" || saved.WorkspaceRunID != second.Run.ID || len(saved.OwnWorkspaceRunIDs) != 2 {
 		t.Fatalf("unexpected persisted workspace binding: %+v", saved)
 	}
-	next := &AgentToolSession{Mode: AgentToolAssistant, ChatSessionID: chat.ID, ChatOwnerID: owner.ID, UserID: owner.ID, User: owner}
+	next := &AgentToolSession{Mode: AgentToolAssistant, ProjectID: chat.ProjectID, ChatSessionID: chat.ID, ChatOwnerID: owner.ID, UserID: owner.ID, User: owner}
 	loadTurnWorkspace(h.deps, next, saved)
 	again, err := gateway.bindConversationWorkspace(context.Background(), next, workspaceOpenChoice{})
 	if err != nil || !again.Reused || again.Run.ID != second.Run.ID {
@@ -71,6 +77,7 @@ func TestPersonalWorkspaceOpenFailureRollsBackOwnership(t *testing.T) {
 	for _, name := range []string{"first open", "switching environments"} {
 		t.Run(name, func(t *testing.T) {
 			h, owner := workbenchFixture(t)
+			altConversationSandbox(t, h)
 			gateway := workspaceAccessGateway(t, h)
 			const runnerID = "workspace-preparation-runner"
 			if err := h.repo.PutRunner(domain.Runner{ID: runnerID, RunnerVersion: domain.RunnerVersionConversationCLI, Status: domain.RunnerStatusOnline}); err != nil {
@@ -85,17 +92,21 @@ func TestPersonalWorkspaceOpenFailureRollsBackOwnership(t *testing.T) {
 			const chatID = "workspace-preparation-failure"
 			chat := domain.AssistantSession{
 				ID:              chatID,
+				ProjectID:       "workbench",
 				ExecutionTarget: &domain.AssistantExecutionTarget{Pool: domain.ExecutionModeRunner, RunnerID: runnerID},
 			}
 			if err := h.repo.PutAssistantSession(owner.ID, chat); err != nil {
 				t.Fatal(err)
 			}
-			session := &AgentToolSession{Mode: AgentToolAssistant, ChatSessionID: chat.ID, ChatOwnerID: owner.ID, UserID: owner.ID, User: owner}
+			session := &AgentToolSession{Mode: AgentToolAssistant, ProjectID: chat.ProjectID, ChatSessionID: chat.ID, ChatOwnerID: owner.ID, UserID: owner.ID, User: owner}
 			ctx := context.Background()
 			var previous string
 			args := map[string]any{}
 			if name == "switching environments" {
-				bound, err := gateway.bindConversationWorkspace(ctx, session, workspaceOpenChoice{})
+				if err := h.repo.PutSandbox(domain.SandboxProfile{ID: "first-private", Name: "First private", ProjectID: chat.ProjectID, Driver: domain.SandboxDriverDocker, Dockerfile: repo.GenericDockerSandbox().Dockerfile}); err != nil {
+					t.Fatal(err)
+				}
+				bound, err := gateway.bindConversationWorkspace(ctx, session, workspaceOpenChoice{SandboxID: "first-private"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -125,7 +136,8 @@ func TestPersonalWorkspaceOpenFailureRollsBackOwnership(t *testing.T) {
 			saved, _ := h.repo.AssistantSession(owner.ID, chat.ID)
 			var owned []string
 			if previous == "" {
-				req := httptest.NewRequest(http.MethodPut, "/api/assistant/sessions/"+chat.ID, strings.NewReader(`{"projectId":"workbench"}`))
+				payload, _ := json.Marshal(map[string]any{"projectId": "workbench", "updatedAt": saved.UpdatedAt})
+				req := httptest.NewRequest(http.MethodPut, "/api/assistant/sessions/"+chat.ID, strings.NewReader(string(payload)))
 				req = req.WithContext(context.WithValue(req.Context(), requestUserContextKey{}, domainUserToAuth(owner)))
 				rec := httptest.NewRecorder()
 				api.ServeHTTP(rec, req)

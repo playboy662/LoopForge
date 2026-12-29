@@ -122,14 +122,15 @@ function syncPreviewBuildGraph(){
 function flowReadOnly(wf=state.workflow){
   if(state.workflowViewOnly||!wf||wf.status==='archived')return true;
   if(catalogGeneric(wf))return !isPlatformAdmin();
-  return catalogForeign(wf.projectId)||!issueProjectWritable(wf.projectId);
+  if(catalogSharedAdmin(wf))return false;
+  return !!wf.shared||catalogForeign(wf.projectId)||!issueProjectWritable(wf.projectId);
 }
 function flowReadOnlyReason(wf=state.workflow){
   if(!wf)return '先选择或新建一条 LOOP';
   if(state.workflowViewOnly)return lfT('正在查看流程定义，只读','Viewing workflow definition (read-only)');
   if(wf.status==='archived')return lfT('请从已归档列表恢复此 LOOP','Restore this LOOP from the Archived list');
   if(catalogGeneric(wf))return lfT('通用模板为只读，请先「复制到本项目」再修改','Copy this built-in template to your project to edit it');
-  if(catalogForeign(wf.projectId))return lfT('这是其他项目的共享 LOOP，请先复制到本项目再改','Copy this shared LOOP to your project to edit it');
+  if(wf.shared||catalogForeign(wf.projectId))return lfT('共享 LOOP 请先复制到本项目再改','Copy this shared LOOP to your project to edit it');
   return lfT('此项目仅可查看','Read-only access to this project');
 }
 function flowStatusPill(wf){
@@ -150,7 +151,7 @@ function missingWorkflowRoles(workflow){
 function prepareWorkflowCopy(workflow,forceRefresh=false){
   replaceCatalogItem('workflow',workflow);
   const bindings=(workflow.nodes||[]).filter(node=>node.type==='agent'&&node.agentId&&!isPreviewBuildNode(node.id));
-  if(bindings.length&&(forceRefresh||missingWorkflowRoles(workflow).length))copiedWorkflowRoleChecks.set(workflow.id,{status:'loading'});
+  if((bindings.length||workflow.builtinOrigin?.group)&&(forceRefresh||missingWorkflowRoles(workflow).length))copiedWorkflowRoleChecks.set(workflow.id,{status:'loading'});
 }
 // A LOOP copied outside this page (by the AI assistant, in another tab or by
 // another member) binds roles created after the role catalog was loaded, and
@@ -343,7 +344,11 @@ function boundWorkflowStage(id){
     (state.workflowStages?.id===state.workflow?.id?state.workflowStages?.items.find(w=>w.id===id):null);
 }
 function sopWorkflowChoices(exceptId){
-  return catalogWorkflows().filter(w=>w.id&&w.id!==exceptId&&w.status!=='archived'&&!w.disabled);
+  if(state.workflow?.shared){
+    const retained=new Set((state.workflow.nodes||[]).filter(node=>node.type==='sop').map(node=>node.sopWorkflowId));
+    return (state.data?.workflows||[]).filter(w=>w.id&&w.id!==exceptId&&!catalogGeneric(w)&&(retained.has(w.id)||w.shared&&!w.disabled&&w.status!=='archived'));
+  }
+  return runnableWorkflowOptions().filter(w=>w.id&&w.id!==exceptId);
 }
 function sopDeclaredArtifacts(wf){
   const seen=new Set(),out=[];
@@ -1279,10 +1284,12 @@ function renderAgentAssetsPanel(a){
   const d=ensureAgentDraft(a);
   const generic=catalogGeneric(state.workflow);
   const col=(title,sub,name,items,selected)=>{
-    const vis=name==='mcpServers'?(generic?(items||[]):visibleMCPAssets(items)):(name==='rules'||name==='skills'?(items||[]).filter(item=>catalogVisible(item.projectId,item.shared)):visibleAssets(items));
     const bound=new Set(selected||[]);
+    const source=generic||a.shared;
+    const usable=item=>source?(generic||item.shared):item.projectId===a.projectId&&!item.shared;
+    const vis=name==='mcpServers'?(generic?(items||[]):visibleMCPAssets(items)):(items||[]).filter(item=>usable(item)||bound.has(item.id)).map(item=>({...item,disabled:item.disabled||!usable(item)}));
     const picked=vis.filter(item=>bound.has(item.id)).length;
-    const empty=name==='mcpServers'?(generic?'通用模板绑定市场别名（如 github），运行时落到当前项目已安装的 MCP':'这个项目或你的个人范围还没有 MCP，先到「MCP 管理」里添加'):name==='rules'?'这个项目还没有可用规则，先到「规则管理」里添加或共享':name==='skills'?'这个项目还没有可用技能，先到「技能管理」里添加或共享':'这个项目还没有此类配置，先到「沙箱管理」里添加';
+    const empty=name==='mcpServers'?(generic?'通用模板绑定市场别名（如 github），运行时落到当前项目已安装的 MCP':'这个项目或你的个人范围还没有 MCP，先到「MCP 管理」里添加'):name==='rules'?'这个项目还没有可用规则，先复制或新建本项目规则':name==='skills'?'这个项目还没有可用技能，先复制或新建本项目技能':'这个项目还没有此类配置，先到「沙箱管理」里添加';
     return `<div class="as-asset-col"><div class="as-asset-col-head"><b>${title}</b><span>${sub}${picked?` · 已选 ${picked}`:''}</span></div><div class="as-asset-search"><span>⌕</span><input type="search" data-asset-filter="${name}" placeholder="搜索名称…"></div><div class="as-asset-list" data-asset-list="${name}">${vis.map(x=>`<label class="as-asset-item"><input type="checkbox" name="${name}" value="${escapeHTML(x.id)}" ${bound.has(x.id)?'checked':''}${x.disabled?(bound.has(x.id)?' data-remove-only':' disabled'):''}><div><b>${escapeHTML(x.name)}${x.disabled?(bound.has(x.id)?lfT(' · 已禁用，仅可解除绑定',' · Disabled, remove only'):lfT(' · 已禁用',' · Disabled')):''}</b><small>${escapeHTML(x.description||x.id)}${x.shared&&x.projectId!==state.projectFilter?' · 共享':''}</small></div></label>`).join('')||`<div class="as-empty">${empty}</div>`}</div></div>`};
   host.innerHTML=`<section class="as-section-block as-platform-mcp-section"><div class="as-section-head"><b>平台能力</b><small>独立开关，不占用 MCP 列表</small></div><label class="as-switch-row"><span><b>接入平台 MCP（数字员工）</b><small>${lfT('开启后，这个角色运行时通过平台 MCP（agentflow-platform）直接调用平台侧功能：需求、任务、运行、项目等平台操作。','Lets this role work with requirements, tasks, runs, and projects through platform MCP (agentflow-platform).')}</small></span><input type="checkbox" name="platformMcp" ${d.platformMcp?'checked':''} role="switch"></label><label class="as-switch-row"><span><b>接入我的知识库</b><small>开启后，在 SOP 节点运行或对话 @角色 时自动挂载当前执行人已启用的个人知识库连接器作为默认保底（只读检索并标注引用来源），若节点同时关联了知识库则自动取并集。</small></span><input type="checkbox" name="knowledgeBase" ${d.knowledgeBase?'checked':''} role="switch"></label></section><div class="as-assets">${col('必须遵守','规则','rules',state.data.rules,d.rules)}${col('怎么干活','技能','skills',state.data.skills,d.skills)}${col('外部工具','MCP','mcpServers',generic?genericTemplateMCPOptions(d.mcpServers):state.data.mcpServers,d.mcpServers)}</div><section class="as-section-block as-hook-section"><div class="as-section-head"><b>运行时 Hook</b><small>在工具调用前后插一段脚本，比如拦危险命令。一般可以先不配。</small></div><div id="agentHookPanel"></div></section>`;
   host.querySelectorAll('[data-asset-filter]').forEach(input=>input.oninput=()=>{const q=input.value.trim().toLowerCase();input.closest('.as-asset-col').querySelectorAll('.as-asset-item').forEach(row=>row.hidden=!!q&&!row.textContent.toLowerCase().includes(q))});
@@ -1718,9 +1725,9 @@ async function discardWorkflow(){
 async function saveWorkflow(){
   if(state.workflowViewOnly)throw new Error(flowReadOnlyReason());
   if(catalogGeneric(state.workflow)&&!isPlatformAdmin()){toast(flowReadOnlyReason());throw new Error('generic LOOP is read-only')}
-  if(catalogForeign(state.workflow?.projectId)){toast(flowReadOnlyReason());throw new Error('shared LOOP is read-only')}
+  if((state.workflow?.shared||catalogForeign(state.workflow?.projectId))&&!catalogSharedAdmin(state.workflow)){toast(flowReadOnlyReason());throw new Error('shared LOOP is read-only')}
   if(state.workflow?.status==='archived'){toast(flowReadOnlyReason());throw new Error('archived LOOP is read-only')}
-  if(!issueProjectWritable(state.workflow?.projectId)){
+  if(!catalogSharedAdmin(state.workflow)&&!issueProjectWritable(state.workflow?.projectId)){
     const message=flowReadOnlyReason();
     toast(message);
     throw new Error(message);
@@ -1740,10 +1747,11 @@ async function saveWorkflow(){
       workflow.preview.model=model;
     }
   }
+  if(!await confirmSharedOriginal(state.workflow))throw new Error('已取消保存');
   const arranged=typeof arrangeBeforeCommit==='function'&&arrangeBeforeCommit();
   try{const saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify(state.workflow)});state.workflow=clone(saved);const i=state.data.workflows.findIndex(w=>w.id===saved.id);if(i>=0)state.data.workflows[i]=clone(saved);else state.data.workflows.unshift(clone(saved));markWorkflowClean();renderWorkflowMeta();renderSOPCatalog();renderCanvas();renderProperties();toast('LOOP 草稿已保存');return saved}catch(e){if(arranged&&typeof dirty==='function')dirty();if(e.message.includes('revision conflict')){if(state.workflow?.id)void syncWorkflowFromServer(state.workflow.id,{applyIfClean:false});toast('保存冲突：其他人已更新该 LOOP，请重新选择后合并')}else toast(e.message);throw e}}
-function sopSandboxChoices(){
-  return (state.data.sandboxes||[]).filter(s=>s.id&&!s.disabled&&catalogVisible(s.projectId,s.shared));
+function sopSandboxChoices(shared=catalogSharedAdmin(state.workflow)){
+  return (state.data.sandboxes||[]).filter(s=>s.id&&!s.disabled&&(shared?s.shared:s.projectId===state.projectFilter&&!s.shared));
 }
 function sopSandboxOptions(choices=sopSandboxChoices()){
   return [{id:SOP_AUTO_SANDBOX,name:sopAutoSandboxLabel(),disabled:!choices.length},...choices];
@@ -1756,7 +1764,7 @@ function defaultSOPSandbox(choices=sopSandboxChoices(),preferredId){
 }
 function syncSOPSandboxSelection(){
   const select=$('#sopCreateSandbox'),template=(state.data.workflows||[]).find(w=>w.id===state.sopTemplate);
-  const choices=sopSandboxChoices(),sameSource=select.dataset.source===state.sopTemplate&&select.dataset.project===state.projectFilter;
+  const choices=sopSandboxChoices(state.sopCreateShared),sameSource=select.dataset.source===state.sopTemplate&&select.dataset.project===state.projectFilter;
   const options=choices.length?sopSandboxOptions(choices):[];
   const disabledTemplateSandbox=!template?.autoSelectSandbox&&(state.data.sandboxes||[]).find(s=>s.disabled&&s.id===template?.sandboxProfileId&&catalogVisible(s.projectId,s.shared));
   const missingTemplateSandbox=!template?.autoSelectSandbox&&template?.sandboxProfileId&&!catalogGeneric(template)&&!choices.some(s=>s.id===template.sandboxProfileId);
@@ -1772,7 +1780,7 @@ function syncSOPSandboxSelection(){
   $('#sopSandboxHint').textContent=!selected&&disabledTemplateSandbox
     ?lfT(`模板沙箱 ${sopSandboxLabel(disabledTemplateSandbox)} 已禁用，请重新选择或启用后刷新沙箱。`,`Template sandbox ${sopSandboxLabel(disabledTemplateSandbox)} is disabled. Choose another or enable it and refresh.`)
     :!choices.length
-    ?lfT('当前项目没有可用的运行沙箱，请先配置或请管理员共享一个沙箱，再点击「刷新沙箱」。','No sandbox is available for this project. Configure one or ask an administrator to share one, then refresh sandboxes.')
+    ?lfT('没有可用的沙箱，请先在对应列表新建或复制沙箱，再点击「刷新沙箱」。','No sandbox is available. Create or copy one in the corresponding list, then refresh sandboxes.')
     :!selected&&missingTemplateSandbox?lfT('模板原有沙箱不可用，请重新选择运行沙箱。','The template sandbox is unavailable. Select a replacement sandbox.')
     :!selected?lfT('请选择运行沙箱。','Select a sandbox.')
     :selected.id===SOP_AUTO_SANDBOX?lfT('每次运行时按项目和任务选择沙箱。','Choose a sandbox for the project and task at run time.')
@@ -1795,7 +1803,8 @@ function newWorkflow(){
   state.workflow={id:uid('sop'),name:'未命名 LOOP',version:1,revision:0,status:'draft',projectId:state.projectFilter||'',shared:false,owner:'',tags:[],description:'',sandboxProfileId:sandbox.id,nodes:[],edges:[]};state.selectedNode=null;rememberOpenWorkflow();renderAll();dirty();
 }
 function openSOPWizard(){
-  if(!issueProjectWritable(state.projectFilter))return toast(lfT('此项目仅可查看','Read-only access to this project'));
+  state.sopCreateShared=state.sopScope==='shared'&&isPlatformAdmin();
+  if(!state.sopCreateShared&&!issueProjectWritable(state.projectFilter))return toast(lfT('此项目仅可查看','Read-only access to this project'));
   const f=$('#sopCreateForm');f.reset();delete $('#sopCreateSandbox').dataset.source;
   const importFromChat=$('#sopImportFromChat');
   importFromChat.textContent=lfT('从对话导入 SOP','Import a SOP from a conversation');
@@ -1812,7 +1821,7 @@ function openSOPWizard(){
   const generic=(state.data.workflows||[]).filter(w=>catalogGeneric(w)&&!w.disabled&&w.status!=='archived');
   const recommended=catalogWorkflows().filter(w=>w.status==='published'&&!w.disabled&&w.id===currentProject()?.workflowId);
   const fallback=catalogWorkflows().find(w=>w.status==='published'&&!w.disabled);
-  const choices=[...generic,...recommended,...(fallback&&!recommended.some(w=>w.id===fallback.id)?[fallback]:[])];
+  const choices=state.sopCreateShared?[]:[...generic,...recommended,...(fallback&&!recommended.some(w=>w.id===fallback.id)?[fallback]:[])];
   state.sopTemplate=choices[0]?.id||'blank';
   $('#sopTemplateChoices').innerHTML=choices.map((w,index)=>`<label class="template-choice ${index===0?'active':''}">
     <input type="radio" name="template" value="${escapeHTML(w.id)}" ${index===0?'checked':''}>
@@ -1840,7 +1849,7 @@ function setSOPWizardStep(step){
   $('#sopStepHint').textContent=state.sopWizardStep===1?'填写基本信息即可开始':state.sopWizardStep===2?'选择最接近的模板，后续仍可修改':'确认后进入可视化设计器';
   if(state.sopWizardStep!==3)return;
   const template=state.data.workflows.find(w=>w.id===state.sopTemplate);
-  const sandbox=sopSandboxOptions().find(s=>s.id===f.elements.sandboxProfileId.value);
+  const sandbox=sopSandboxOptions(sopSandboxChoices(state.sopCreateShared)).find(s=>s.id===f.elements.sandboxProfileId.value);
   const templateName=catalogGeneric(template)?window.lfTranslateExact?.(template.name)??template.name:template?.name;
   const source=template
     ?lfT(`基于「${template.name}」`,`Based on “${templateName}”`)
@@ -1859,7 +1868,7 @@ async function createSOPFromWizard(e){
   const f=e.currentTarget,template=(state.data.workflows||[]).find(w=>w.id===state.sopTemplate);
   const name=f.elements.name.value.trim(),description=f.elements.description.value.trim(),owner=f.elements.owner.value.trim(),tags=f.elements.tags.value.split(',').map(x=>x.trim()).filter(Boolean);
   const sandboxId=f.elements.sandboxProfileId.value;
-  if(!sopSandboxOptions().some(s=>!s.disabled&&s.id===sandboxId)){
+  if(!sopSandboxOptions(sopSandboxChoices(state.sopCreateShared)).some(s=>!s.disabled&&s.id===sandboxId)){
     syncSOPSandboxSelection();
     return toast($('#sopSandboxHint').textContent);
   }
@@ -1878,9 +1887,10 @@ async function createSOPFromWizard(e){
       }
     }else{
       const workflow=template?clone(template):{nodes:[],edges:[]};
-      Object.assign(workflow,{id:uid('sop'),name,description,owner,tags,status:'draft',version:1,revision:0,projectId:state.projectFilter||'',shared:false});
+      Object.assign(workflow,{id:uid('sop'),name,description,owner,tags,status:'draft',version:1,revision:0,projectId:state.sopCreateShared?'':state.projectFilter||'',shared:!!state.sopCreateShared});
       setSOPSandboxChoice(workflow,sandboxId);
       delete workflow.createdAt;delete workflow.updatedAt;
+      if(!await confirmSharedOriginal(workflow))return;
       saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify(workflow)});
     }
     const generic=catalogGeneric(template);

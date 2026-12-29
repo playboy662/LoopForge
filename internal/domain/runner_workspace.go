@@ -34,6 +34,7 @@ const (
 	RunnerWorkspaceOperationPreviewService    = "preview_service"
 	RunnerWorkspaceOperationCheckouts         = "checkouts"
 	RunnerWorkspaceOperationCodexProbe        = "codex_sandbox_version"
+	RunnerWorkspaceOperationCodexPrepare      = "codex_sandbox_prepare"
 	RunnerWorkspaceOperationMaintenance       = "maintenance"
 	RunnerWorkspaceOperationRootSettings      = "workspace_root_settings"
 	RunnerWorkspaceOperationLoginModels       = "login_models"
@@ -72,15 +73,18 @@ type CodexSandboxProbe struct {
 }
 
 type CodexSandboxResult struct {
+	Executable   bool   `json:"executable,omitempty"` // the probe executed successfully; version text is diagnostic only
 	Version      string `json:"version,omitempty"`
 	MissingImage bool   `json:"missingImage,omitempty"`
-	// Preparation states are mutually exclusive with each other and all other
-	// fields. Neither is a successful version check.
-	BuildNeeded   bool `json:"buildNeeded,omitempty"`   // Ordinary recipe not yet built.
-	InstallNeeded bool `json:"installNeeded,omitempty"` // Default executable absent on the cached image's PATH.
+	Failure      string `json:"failure,omitempty"` // bounded, non-diagnostic preparation code
 }
 
 const RunnerVersionCodexProbe = "0.13.13"
+const RunnerVersionCodexPrepare = "0.13.15"
+
+func (r Runner) SupportsCodexPrepare() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionCodexPrepare)
+}
 
 func (r Runner) SupportsCodexProbe() bool {
 	return versionAtLeast(r.RunnerVersion, RunnerVersionCodexProbe)
@@ -90,10 +94,6 @@ func (r Runner) SupportsCodexProbe() bool {
 // runner's outbound control socket. Responses are transient and are never
 // persisted in runner_tasks or the run record.
 type RunnerWorkspaceRequest struct {
-	// CodexProbeRunnerID selects a candidate only for an authenticated
-	// internal request for a persisted, unbound project-auto queued run.
-	// The control plane validates and strips it before dispatch to the Runner.
-	CodexProbeRunnerID    string                       `json:"codexProbeRunnerId,omitempty"`
 	CodexProbe            *CodexSandboxProbe           `json:"codexProbe,omitempty"`
 	WorkspaceRootSettings *RunnerWorkspaceRootSettings `json:"workspaceRootSettings,omitempty"`
 	// WorkspaceRootOwnerID is checked against the control socket before dispatch.
@@ -230,7 +230,7 @@ func (r RunnerWorkspaceRequest) CancelWithCaller() bool {
 func IsCancelableRunnerWorkspaceOperation(op string) bool {
 	return IsWorkspaceCheckpointTransferOperation(op) || op == RunnerWorkspaceOperationCheckpoint ||
 		op == RunnerWorkspaceOperationPrepare || op == RunnerWorkspaceOperationPreviewService ||
-		op == RunnerWorkspaceOperationCodexProbe || op == RunnerWorkspaceOperationRootSettings
+		op == RunnerWorkspaceOperationCodexProbe || op == RunnerWorkspaceOperationCodexPrepare || op == RunnerWorkspaceOperationRootSettings
 }
 
 func IsWorkspaceCheckpointTransferOperation(op string) bool {

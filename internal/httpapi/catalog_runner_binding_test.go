@@ -11,7 +11,7 @@ import (
 )
 
 func TestCatalogRunnerBindingsRequireProjectSharing(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	project := domain.Project{ID: "runner-bindings", Name: "Runner bindings", OwnerID: f.user.ID}
 	if err := f.s.PutProject(project); err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func TestCatalogRunnerBindingsRequireProjectSharing(t *testing.T) {
 	}
 	role := domain.AgentDefinition{ID: "runner-binding-role", Name: "Build role", ProjectID: project.ID, ExecutionRunnerID: machine.ID}
 	workflow := domain.WorkflowDefinition{
-		ID: "runner-binding-workflow", Name: "Runner workflow", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "runner-binding-workflow", Name: "Runner workflow", ProjectID: project.ID, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes: []domain.WorkflowNode{{ID: "build", Name: "Build", Type: "script", Script: "true", ExecutionRunnerID: machine.ID}},
 	}
 	put := func(path string, body any, status int) []byte {
@@ -60,7 +60,7 @@ func TestCatalogRunnerBindingsRequireProjectSharing(t *testing.T) {
 }
 
 func TestCatalogRunnerBindingsRequireEnabledCLI(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	project := domain.Project{ID: "runner-cli", Name: "Runner CLI", OwnerID: f.user.ID}
 	if err := f.s.PutProject(project); err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestCatalogRunnerBindingsRequireEnabledCLI(t *testing.T) {
 	put("/api/agents", role, http.StatusOK)
 
 	workflow := domain.WorkflowDefinition{
-		ID: "cli-workflow", Name: "CLI LOOP", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "cli-workflow", Name: "CLI LOOP", ProjectID: project.ID, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes: []domain.WorkflowNode{{ID: "dev", Name: "Develop", Type: "agent", AgentID: role.ID}},
 	}
 	saveWorkflow(&workflow)
@@ -130,7 +130,7 @@ func TestCatalogRunnerBindingsRequireEnabledCLI(t *testing.T) {
 
 	// The preview step is added at run time, so the save checks it too.
 	preview := domain.WorkflowDefinition{
-		ID: "cli-preview", Name: "Preview LOOP", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "cli-preview", Name: "Preview LOOP", ProjectID: project.ID, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes:   []domain.WorkflowNode{{ID: "build", Name: "Build", Type: "script", Script: "true", ExecutionRunnerID: codexOnly.ID}},
 		Preview: &domain.PreviewContract{Enabled: true, ExecutorID: "claude"},
 	}
@@ -142,12 +142,12 @@ func TestCatalogRunnerBindingsRequireEnabledCLI(t *testing.T) {
 	claudeRole := domain.AgentDefinition{ID: "cli-claude-step", Name: "Claude step", ProjectID: project.ID, ExecutorID: "claude", Prompt: "x"}
 	put("/api/agents", claudeRole, http.StatusOK)
 	child := domain.WorkflowDefinition{
-		ID: "cli-child", Name: "Child LOOP", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "cli-child", Name: "Child LOOP", ProjectID: project.ID, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes: []domain.WorkflowNode{{ID: "review", Name: "Review", Type: "agent", AgentID: claudeRole.ID}},
 	}
 	saveWorkflow(&child)
 	parent := domain.WorkflowDefinition{
-		ID: "cli-parent", Name: "Parent LOOP", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "cli-parent", Name: "Parent LOOP", ProjectID: project.ID, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "build", Name: "Build", Type: "script", Script: "true", ExecutionRunnerID: codexOnly.ID},
 			{ID: "child", Name: "Run child", Type: "sop", SOPWorkflowID: child.ID},
@@ -213,7 +213,7 @@ func TestExecutorModelsFollowRequestedRunner(t *testing.T) {
 }
 
 func TestIssueExecutionRunnerOverridesStepBinding(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	project := domain.Project{ID: "issue-runner", Name: "Issue runner", OwnerID: f.user.ID}
 	if err := f.s.PutProject(project); err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestIssueExecutionRunnerOverridesStepBinding(t *testing.T) {
 	private := machine("issue-private-machine", "Private box", false)
 
 	workflow := domain.WorkflowDefinition{
-		ID: "issue-runner-loop", Name: "Issue runner LOOP", ProjectID: project.ID, SandboxProfileID: "generic-docker",
+		ID: "issue-runner-loop", Name: "Issue runner LOOP", ProjectID: project.ID, SandboxProfileID: copyPrivateScheduleAsset(t, f.s, "sandboxes", "generic-docker", project.ID, "runner-private-docker"),
 		Nodes: []domain.WorkflowNode{{ID: "build", Name: "Build", Type: "script", Script: "true", ExecutionRunnerID: stepMachine.ID}},
 	}
 	if rec := cvBRequest(t, f, http.MethodPut, "/api/workflows", workflow, true); rec.Code != http.StatusOK {

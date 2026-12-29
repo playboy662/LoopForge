@@ -20,6 +20,7 @@ const ctx = {
   escapeHTML: v => String(v ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c])),
   huiIcon: name => `<i data-icon="${name}"></i>`,
   catalogOwned: projectId => !!ctx.state.projectFilter && projectId === ctx.state.projectFilter,
+  catalogSharedAdmin: () => false,
   catalogForeign: projectId => !!projectId && projectId !== ctx.state.projectFilter,
   catalogShared: (projectId, shared) => !projectId || (!!shared && projectId !== ctx.state.projectFilter),
   catalogVisible: () => true,

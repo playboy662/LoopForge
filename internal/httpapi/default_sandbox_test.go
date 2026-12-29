@@ -101,12 +101,23 @@ func TestDefaultSandboxWithoutCatalogRowsSupportsSOPCreation(t *testing.T) {
 		"id": "builtin-default-sop", "name": "Blank LOOP", "projectId": projectID,
 		"status": "draft", "sandboxProfileId": repo.GenericDockerSandboxID, "nodes": []any{}, "edges": []any{},
 	}, true)
-	if created.Code != http.StatusOK {
-		t.Fatalf("blank LOOP creation failed: %d %s", created.Code, created.Body.String())
+	if created.Code != http.StatusBadRequest {
+		t.Fatalf("shared default admitted into a project: %d %s", created.Code, created.Body.String())
 	}
 	var count int64
 	if err := f.s.DB.Table("sandboxes").Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("API requests seeded rows: rows=%d err=%v", count, err)
+	}
+	copyPrivateScheduleAsset(t, f.s, "sandboxes", repo.GenericDockerSandboxID, projectID, "private-default")
+	created = cvBRequest(t, f, http.MethodPut, "/api/workflows", map[string]any{
+		"id": "builtin-default-sop", "name": "Blank LOOP", "projectId": projectID,
+		"status": "draft", "sandboxProfileId": "private-default", "nodes": []any{}, "edges": []any{},
+	}, true)
+	if created.Code != http.StatusOK {
+		t.Fatalf("explicit private sandbox rejected: %d %s", created.Code, created.Body.String())
+	}
+	if err := f.s.DB.Table("sandboxes").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("expected only the explicit sandbox copy: rows=%d err=%v", count, err)
 	}
 }
 

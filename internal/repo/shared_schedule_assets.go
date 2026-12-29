@@ -11,6 +11,103 @@ import (
 
 var ErrSharedScheduleReferences = errors.New("共享任务引用资产不可用")
 
+// ResolveSharedScheduleCopies binds only explicit copies made by CopyCatalog.
+// New subscriptions require one unambiguous copy; existing subscriptions keep
+// their saved IDs and fail closed if a copy disappears or changes scope.
+func (r *CatalogRepo) ResolveSharedScheduleCopies(v domain.SharedScheduleVersion, projectID string, pinned []domain.AssistantReference) ([]domain.AssistantReference, error) {
+	if pinned != nil && len(pinned) != len(v.References) {
+		return nil, fmt.Errorf("%w：订阅副本与共享版本不匹配", ErrSharedScheduleReferences)
+	}
+	out := make([]domain.AssistantReference, 0, len(v.References))
+	for i, source := range v.References {
+		kind := map[string]string{"agent": "agents", "skill": "skills", "sop": "workflows"}[source.Type]
+		if kind == "" || strings.TrimSpace(source.ID) == "" {
+			return nil, fmt.Errorf("%w：共享版本引用无效", ErrSharedScheduleReferences)
+		}
+		var ids []string
+		if pinned != nil {
+			if pinned[i].Type == source.Type && r.isScheduleCopy(kind, pinned[i].ID, source.ID, projectID) {
+				ids = []string{pinned[i].ID}
+			}
+		} else {
+			add := func(id string) {
+				if r.isScheduleCopy(kind, id, source.ID, projectID) {
+					ids = append(ids, id)
+				}
+			}
+			switch kind {
+			case "agents":
+				for _, a := range r.Agents() {
+					add(a.ID)
+				}
+			case "skills":
+				for _, a := range r.Skills() {
+					add(a.ID)
+				}
+			case "workflows":
+				for _, a := range r.Workflows() {
+					add(a.ID)
+				}
+			}
+		}
+		if len(ids) != 1 {
+			return nil, fmt.Errorf("%w：%s/%s 需要本项目唯一的已复制私有副本，请先复制并启用；已有订阅不得替换副本", ErrSharedScheduleReferences, source.Type, source.ID)
+		}
+		if err := r.ValidateProjectPrivateAsset(kind, ids[0], projectID); err != nil {
+			return nil, fmt.Errorf("%w：%w", ErrSharedScheduleReferences, err)
+		}
+		out = append(out, domain.AssistantReference{Type: source.Type, ID: ids[0]})
+	}
+	return out, nil
+}
+
+func (r *CatalogRepo) isScheduleCopy(kind, id, sourceID, projectID string) bool {
+	var origin *domain.CatalogCopyOrigin
+	var owner string
+	var shared bool
+	var disabled bool
+	switch kind {
+	case "agents":
+		v, ok := r.Agent(id)
+		if !ok {
+			return false
+		}
+		origin, owner, shared, disabled = v.CopyOrigin, v.ProjectID, v.Shared, v.Disabled
+	case "skills":
+		v, ok := r.Skill(id)
+		if !ok {
+			return false
+		}
+		origin, owner, shared, disabled = v.CopyOrigin, v.ProjectID, v.Shared, v.Disabled
+	case "workflows":
+		v, ok := r.Workflow(id)
+		if !ok {
+			return false
+		}
+		origin, owner, shared, disabled = v.CopyOrigin, v.ProjectID, v.Shared || v.Generic, v.Disabled || v.Status == "archived"
+	}
+	return !disabled && origin != nil && origin.RequestID != "" && origin.Kind == kind && origin.SourceID == sourceID && domain.CatalogPrivate(owner, shared, projectID)
+}
+
+// SharedScheduleHasWorkflowCopy checks an explicit run target, never a name or
+// another project's copy. Normal run admission validates the full private graph.
+func (r *CatalogRepo) SharedScheduleHasWorkflowCopy(v domain.SharedScheduleVersion, projectID, jobID, workflowID string) bool {
+	job, ok := r.ScheduleJob(jobID)
+	if !ok || job.ProjectID != projectID || job.SharedTaskID != v.ID || job.SharedTaskVersion != v.Version {
+		return false
+	}
+	refs, err := r.ResolveSharedScheduleCopies(v, projectID, append([]domain.AssistantReference{}, job.References...))
+	if err != nil {
+		return false
+	}
+	for _, ref := range refs {
+		if ref.Type == "sop" && ref.ID == workflowID {
+			return true
+		}
+	}
+	return false
+}
+
 // sharedScheduleAssets resolves only the direct references of a shared
 // schedule. Nested dependencies remain owned by the referenced asset's
 // existing resolver and are intentionally not pinned into the schedule.
@@ -62,9 +159,8 @@ func (r *CatalogRepo) shareScheduleReference(ref domain.AssistantReference, proj
 	if !found {
 		return fmt.Errorf("%w：%s/%s 不存在", ErrSharedScheduleReferences, ref.Type, ref.ID)
 	}
-	// An owner republishing an older shared LOOP may still need to share its
-	// direct roles. Reusing another project's LOOP must not change its assets.
-	if shared && (ref.Type != "sop" || canonical.ProjectID != projectID) {
+	// Reusing any shared original must not republish its nested assets.
+	if shared {
 		return nil
 	}
 	if canonical.ProjectID != projectID {
@@ -185,20 +281,19 @@ func (r *CatalogRepo) PreviewSharedSchedulePublish(jobID, projectID string) (dom
 		if strings.TrimSpace(agentLabel) == "" {
 			agentLabel = agent.ID
 		}
-		depVia := fmt.Sprintf("来自角色「%s」", agentLabel)
 		for _, ruleID := range agent.Rules {
 			item, exists := r.Rule(ruleID)
-			if !exists || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
+			if exists && item.Shared && !item.Disabled {
 				continue
 			}
-			addAuto("rule", item.ID, item.Name, depVia)
+			out.Blockers = append(out.Blockers, domain.SharedSchedulePublishBlocker{Type: "rule", ID: ruleID, Name: item.Name, Message: fmt.Sprintf("角色「%s」的规则 %q 必须先明确共享并启用", agentLabel, ruleID)})
 		}
 		for _, skillID := range agent.Skills {
 			item, exists := r.Skill(skillID)
-			if !exists || item.Shared || (item.ProjectID != "" && item.ProjectID != agent.ProjectID) {
+			if exists && item.Shared && !item.Disabled {
 				continue
 			}
-			addAuto("skill", item.ID, item.Name, depVia)
+			out.Blockers = append(out.Blockers, domain.SharedSchedulePublishBlocker{Type: "skill", ID: skillID, Name: item.Name, Message: fmt.Sprintf("角色「%s」的技能 %q 必须先明确共享并启用", agentLabel, skillID)})
 		}
 	}
 
@@ -236,6 +331,22 @@ func (r *CatalogRepo) PreviewSharedSchedulePublish(jobID, projectID string) (dom
 			})
 			continue
 		}
+		disabled := false
+		switch ref.Type {
+		case "agent":
+			asset, _ := r.Agent(canonical.ID)
+			disabled = asset.Disabled
+		case "skill":
+			asset, _ := r.Skill(canonical.ID)
+			disabled = asset.Disabled
+		case "sop":
+			asset, _ := r.Workflow(canonical.ID)
+			disabled = asset.Disabled
+		}
+		if disabled {
+			out.Blockers = append(out.Blockers, domain.SharedSchedulePublishBlocker{Type: ref.Type, ID: canonical.ID, Name: canonical.Name, Message: fmt.Sprintf("%s「%s」已禁用，请先启用或更换", ref.Type, canonical.Name)})
+			continue
+		}
 		switch ref.Type {
 		case "skill":
 			if shared {
@@ -254,7 +365,7 @@ func (r *CatalogRepo) PreviewSharedSchedulePublish(jobID, projectID string) (dom
 			if !ok {
 				continue
 			}
-			if shared && canonical.ProjectID != projectID {
+			if shared {
 				addAlready("sop", canonical.ID, canonical.Name)
 				continue
 			}
@@ -304,7 +415,7 @@ func (r *CatalogRepo) PreviewSharedSchedulePublish(jobID, projectID string) (dom
 						continue
 					}
 					owner := strings.TrimSpace(ag.ProjectID)
-					if owner == "" || (owner != wfOwner && !ag.Shared) {
+					if !ag.Shared && (owner == "" || owner != wfOwner) {
 						out.Blockers = append(out.Blockers, domain.SharedSchedulePublishBlocker{
 							Type:    "agent",
 							ID:      ag.ID,
@@ -313,8 +424,12 @@ func (r *CatalogRepo) PreviewSharedSchedulePublish(jobID, projectID string) (dom
 						})
 						continue
 					}
-					if !ag.Shared {
-						collectPrivateAgent(ag, fmt.Sprintf("来自 LOOP「%s」", wfLabel))
+					if !shared && !ag.Shared {
+						out.Blockers = append(out.Blockers, domain.SharedSchedulePublishBlocker{Type: "agent", ID: ag.ID, Name: ag.Name, Message: fmt.Sprintf("LOOP「%s」的角色「%s」必须先明确共享", wfLabel, ag.Name)})
+					} else if !shared {
+						if err := r.ValidateSharedCatalogAsset("agents", ag.ID); err != nil {
+							out.Blockers = append(out.Blockers, domain.SharedSchedulePublishBlocker{Type: "agent", ID: ag.ID, Name: ag.Name, Message: err.Error()})
+						}
 					}
 				}
 			}

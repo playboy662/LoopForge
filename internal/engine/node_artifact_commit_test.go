@@ -27,7 +27,7 @@ func TestNodeArtifactCommitFailure(t *testing.T) {
 }
 
 func TestNodeArtifactCommitFallsBackAfterInlineOverflow(t *testing.T) {
-	store, err := repo.OpenTest()
+	store, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func storeRejectingPlanArtifact(t *testing.T) *repo.Store {
 }
 
 func TestOptionalArtifactCommitFailureAllowsApproval(t *testing.T) {
-	store, err := repo.OpenTest()
+	store, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,15 +217,17 @@ func TestMySQLNodeArtifactCommit(t *testing.T) {
 func runArtifactSOP(t *testing.T, store *repo.Store, content, wantStatus string, optional ...string) domain.Run {
 	t.Helper()
 	const sandboxID = "artifact-sandbox"
-	if err := store.PutSandbox(domain.SandboxProfile{ID: sandboxID, Name: "Artifact sandbox", Driver: domain.SandboxDriverNative}); err != nil {
+	if err := store.PutSandbox(domain.SandboxProfile{ID: sandboxID, Name: "Artifact sandbox", ProjectID: "platform", Driver: domain.SandboxDriverNative}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PutExecutor(domain.ExecutorDefinition{ID: "mock", Name: "Mock executor", Kind: "mock", Protocol: "events-v1"}); err != nil {
 		t.Fatal(err)
 	}
-	putGateTestAgent(t, store, "plan-agent", nil)
+	if err := store.PutAgent(domain.AgentDefinition{ID: "plan-agent", Name: "Plan", ProjectID: "platform", ExecutorID: "mock"}); err != nil {
+		t.Fatal(err)
+	}
 	workflow := domain.WorkflowDefinition{
-		ID: fmt.Sprintf("artifact-commit-%d", time.Now().UnixNano()), Name: "Artifact commit", SandboxProfileID: sandboxID,
+		ID: fmt.Sprintf("artifact-commit-%d", time.Now().UnixNano()), Name: "Artifact commit", ProjectID: "platform", SandboxProfileID: sandboxID,
 		Nodes: []domain.WorkflowNode{
 			{ID: "writing-plans", Name: "Writing plans", Type: "agent", AgentID: "plan-agent", MaxAttempts: 3,
 				ArtifactOutputs: []domain.ArtifactContract{{Name: "plan", Path: "plan.md", Required: true}}},
@@ -351,7 +353,7 @@ func TestNodeFailureWriteErrorKeepsAutoReject(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -372,13 +374,13 @@ func TestNodeFailureWriteErrorKeepsAutoReject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.PutAgent(domain.AgentDefinition{ID: "write-repair-agent", Name: "write-repair-agent", ExecutorID: "mock", Prompt: "repair"}); err != nil {
+			if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "write-repair-agent", Name: "write-repair-agent", ExecutorID: "mock", Prompt: "repair"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.PutAgent(domain.AgentDefinition{ID: "write-review-agent", Name: "write-review-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework,pass]]"}); err != nil {
+			if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "write-review-agent", Name: "write-review-agent", ExecutorID: "mock", Prompt: "[[mock:gate=rework,pass]]"}); err != nil {
 				t.Fatal(err)
 			}
-			wf := domain.WorkflowDefinition{ID: "write-error-reject", Name: "write error reject", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+			wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "write-error-reject", Name: "write error reject", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 				{ID: "repair", Name: "repair", Type: "agent", AgentID: "write-repair-agent", ExecutorID: "mock", MaxAttempts: 1},
 				{ID: "review", Name: "review", Type: "agent", AgentID: "write-review-agent", ExecutorID: "mock", MaxAttempts: 3, MaxReworks: 3, RejectTo: "repair"},
 			}, Edges: []domain.WorkflowEdge{{ID: "e1", Source: "repair", Target: "review", When: "success"}}}

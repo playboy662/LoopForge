@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -213,29 +212,6 @@ func appendCodexPolicy(compiled *compiledConfig, options InvocationOptions) erro
 	return nil
 }
 
-const CodexToolMinimum = "0.177.4"
-
-// 0.177.4 is the oldest CLI validated here. Check the actual host/container
-// binary after path resolution. Fail closed when its capabilities are unknown.
-func checkCodexToolVersion(version string) error {
-	if SupportsCodexToolVersion(version) {
-		return nil
-	}
-	return fmt.Errorf("Codex CLI 版本未知或过低，无法确认工具级审批支持，请将执行机器升级至 %s 或更新版本", CodexToolMinimum)
-}
-
-func SupportsCodexToolVersion(version string) bool {
-	parts := strings.Split(NormalizeCLIVersion(version), ".")
-	if len(parts) == 3 && parts[0] == "0" {
-		minor, e1 := strconv.Atoi(parts[1])
-		patch, e2 := strconv.Atoi(parts[2])
-		if e1 == nil && e2 == nil && (minor > 177 || minor == 177 && patch >= 4) {
-			return true
-		}
-	}
-	return false
-}
-
 func CheckHostCodexTools(ctx context.Context, command CommandSpec) error {
 	return checkNativeCodexTools(ctx, nil, command)
 }
@@ -250,5 +226,8 @@ func checkNativeCodexTools(ctx context.Context, sandbox *processSandbox, command
 	if path, ok := command.environment["PATH"]; ok {
 		probe.environment = map[string]string{"PATH": path}
 	}
-	return checkCodexToolVersion(probeHostCLIVersion(ctx, sandbox, probe))
+	if _, err := probeHostCLI(ctx, sandbox, probe); err != nil {
+		return fmt.Errorf("Codex CLI 无法执行，请检查实际执行环境中的程序、PATH 与访问权限；版本号不作为启动条件")
+	}
+	return nil
 }

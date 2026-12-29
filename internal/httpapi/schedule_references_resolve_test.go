@@ -100,7 +100,7 @@ func TestSubscribedScheduleAndCatalogResolveLiveRenamedAssets(t *testing.T) {
 	if err := s.PutProject(domain.Project{ID: "proj-sub", Name: "Subscriber Project"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutSkill(domain.SkillDefinition{ID: "sk-rename", Name: "旧技能名", ProjectID: "proj-src"}); err != nil {
+	if err := s.PutSkill(domain.SkillDefinition{ID: "sk-rename", Name: "旧技能名", ProjectID: "proj-src", Content: "# Instructions"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutAgent(domain.AgentDefinition{ID: "ag-gone", Name: "将被删角色", ProjectID: "proj-src"}); err != nil {
@@ -128,8 +128,27 @@ func TestSubscribedScheduleAndCatalogResolveLiveRenamedAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	copied, err := s.CopyCatalog(repo.CatalogCopyRequest{ProjectID: "proj-sub", RequestID: "subscription-private-test", Items: []repo.CatalogCopyItem{{Kind: "skills", ID: "sk-rename"}, {Kind: "agents", ID: "ag-gone"}}}, func(string, bool) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := []domain.AssistantReference{}
+	for _, item := range copied.Items {
+		if item.Kind == "skills" {
+			if err := s.SetAssetDisabled("skills", item.TargetID, "proj-sub", "", 0, false); err != nil {
+				t.Fatal(err)
+			}
+			refs = append(refs, domain.AssistantReference{Type: "skill", ID: item.TargetID})
+		} else {
+			if _, err := s.SetAgentDisabled(item.TargetID, false); err != nil {
+				t.Fatal(err)
+			}
+			refs = append(refs, domain.AssistantReference{Type: "agent", ID: item.TargetID})
+		}
+	}
 	subJob := domain.ScheduleJob{
 		ID:                "job-sub",
+		References:        refs,
 		ProjectID:         "proj-sub",
 		Name:              "订阅巡检",
 		SkipDispatch:      true,
@@ -171,10 +190,10 @@ func TestSubscribedScheduleAndCatalogResolveLiveRenamedAssets(t *testing.T) {
 	if len(gotSub.References) != 2 {
 		t.Fatalf("expected 2 subscribed references, got %+v", gotSub.References)
 	}
-	if gotSub.References[0].Name != "最新技能名" || gotSub.References[0].Missing {
+	if gotSub.References[0].Name != "旧技能名" || gotSub.References[0].Missing || gotSub.References[0].ID != refs[0].ID {
 		t.Fatalf("subscribed job kept stale name: %+v", gotSub.References[0])
 	}
-	if gotSub.References[1].Name != "将被删角色" || !gotSub.References[1].Missing {
+	if gotSub.References[1].Name != "将被删角色" || gotSub.References[1].Missing || gotSub.References[1].ID != refs[1].ID {
 		t.Fatalf("deleted shared agent should keep snapshot name and set missing=true: %+v", gotSub.References[1])
 	}
 

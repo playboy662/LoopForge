@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,6 +123,13 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 	}
 	if request.Operation == domain.RunnerWorkspaceOperationCodexProbe {
 		return runnerWorkspacePayload(runtime.ProbeRunnerCodex(ctx, request.CodexProbe))
+	}
+	if request.Operation == domain.RunnerWorkspaceOperationCodexPrepare {
+		if request.CodexProbe == nil || request.CodexProbe.OwnerID != 0 || !reflect.DeepEqual(runtime.CodexProbeFor(request.Sandbox), *request.CodexProbe) {
+			return domain.RunnerWorkspaceResponse{Status: http.StatusBadRequest, Error: "沙箱准备参数不匹配"}
+		}
+		ctx = d.withDockerRunnerHelperWait(ctx)
+		return runnerWorkspacePayload(runtime.PrepareRunnerCodex(ctx, request.Sandbox))
 	}
 	if request.Operation == domain.RunnerWorkspaceOperationRootSettings {
 		return d.workspaceRootSettings(ctx, request.WorkspaceRootSettings)

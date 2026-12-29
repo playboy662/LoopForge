@@ -10,7 +10,6 @@ import (
 	"agentflow/internal/cronexpr"
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
@@ -38,12 +37,12 @@ func TestScheduleCronPreviewUsesSchedulerTimeZone(t *testing.T) {
 // one period after it was switched on (issue #3), and the client cannot
 // forge the anchor.
 func TestScheduleJobResponsesCarryNextRunAt(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ProjectID: "platform", ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
 		t.Fatal(err)
 	}
 	h := New(st, engine.New(st, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")

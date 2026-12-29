@@ -46,14 +46,17 @@ func newEvoTestEnv(t *testing.T) *evoTestEnv {
 	if _, err := s.UpdateUserCredentials(user.ID, repo.UserCredentialUpdate{CodeBuddyAPIKey: "ck_evo_test"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutProject(domain.Project{ID: "evo-p", Name: "进化测试"}); err != nil {
+	if err := s.PutProject(domain.Project{ID: "evo-p", Name: "进化测试", OwnerID: user.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSandbox(domain.SandboxProfile{ID: "evo-native", Name: "Evolution sandbox", ProjectID: "evo-p", Driver: domain.SandboxDriverNative}); err != nil {
 		t.Fatal(err)
 	}
 	agent := domain.AgentDefinition{ID: "evo-coder", Name: "进化开发", ProjectID: "evo-p", ExecutorID: "mock", Prompt: "原始正文：请完成开发任务并自测。"}
 	if err := s.PutAgent(agent); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "evo-wf", Name: "进化流程", ProjectID: "evo-p", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ID: "evo-wf", Name: "进化流程", ProjectID: "evo-p", SandboxProfileID: "evo-native", Nodes: []domain.WorkflowNode{
 		{ID: "code", Name: "开发", Type: "agent", AgentID: agent.ID, ExecutorID: "mock", MaxAttempts: 1},
 	}}
 	if err := s.PutWorkflow(wf); err != nil {

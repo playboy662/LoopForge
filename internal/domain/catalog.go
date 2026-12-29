@@ -2,6 +2,20 @@ package domain
 
 import "strings"
 
+// CatalogPrivate is the admission rule for new project uses. Visibility is
+// deliberately broader: shared and built-in originals remain readable/copyable.
+func CatalogPrivate(itemProjectID string, shared bool, currentProjectID string) bool {
+	return !shared && CatalogOwned(itemProjectID, currentProjectID)
+}
+
+// CatalogCopyOrigin makes a copy request retryable without overwriting edits.
+// It is provenance only, never an authorization grant.
+type CatalogCopyOrigin struct {
+	RequestID string `json:"requestId"`
+	Kind      string `json:"kind"`
+	SourceID  string `json:"sourceId"`
+}
+
 // CatalogOwned reports whether a catalog item belongs to the current project.
 func CatalogOwned(itemProjectID, currentProjectID string) bool {
 	item := strings.TrimSpace(itemProjectID)

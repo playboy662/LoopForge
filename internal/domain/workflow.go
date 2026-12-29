@@ -65,10 +65,13 @@ func (limits *CodexToolLimits) UnmarshalJSON(raw []byte) error {
 }
 
 type WorkflowNode struct {
-	ReviewKind         string          `json:"reviewKind,omitempty"`
-	ReviewSource       string          `json:"reviewSource,omitempty"`
-	ReviewCleanup      string          `json:"reviewCleanup,omitempty"`
-	CodexReadOnlyTools CodexToolLimits `json:"codexReadOnlyTools,omitzero"`
+	// ReviewDocuments selects ordered producer originals for display. Omission
+	// retains the legacy card; paths are resolved only from declared outputs.
+	ReviewDocuments    []WorkflowArtifactRef `json:"reviewDocuments,omitempty"`
+	ReviewKind         string                `json:"reviewKind,omitempty"`
+	ReviewSource       string                `json:"reviewSource,omitempty"`
+	ReviewCleanup      string                `json:"reviewCleanup,omitempty"`
+	CodexReadOnlyTools CodexToolLimits       `json:"codexReadOnlyTools,omitzero"`
 
 	KnowledgeRefs []KnowledgeRef `json:"knowledgeRefs,omitempty"`
 	// TaskPrompt is what an approval node asks its approver to check
@@ -166,6 +169,81 @@ type ArtifactContract struct {
 	Required  bool   `json:"required"`
 }
 
+// ReviewDocumentOutputs resolves a frozen template selection, never a caller
+// supplied path. Only unique outputs from dependency ancestors may be shown.
+func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]ArtifactContract, error) {
+	if len(gate.ReviewDocuments) == 0 {
+		return nil, nil
+	}
+	invalid := func() ([]ArtifactContract, error) {
+		return nil, fmt.Errorf("审核节点 %q 的展示原件必须引用上游节点唯一声明的 Markdown 或 SQL 输出", gate.ID)
+	}
+	if gate.Type != "approval" || gate.ReviewSource == "" || len(gate.ReviewDocuments) > 32 {
+		return invalid()
+	}
+	nodes := make(map[string]WorkflowNode, len(wf.Nodes))
+	for _, n := range wf.Nodes {
+		if _, exists := nodes[n.ID]; exists {
+			return invalid()
+		}
+		nodes[n.ID] = n
+	}
+	upstream := map[string]bool{gate.ID: true}
+	queue := []string{gate.ID}
+	for i := 0; i < len(queue); i++ {
+		for _, edge := range wf.Edges {
+			if edge.Target == queue[i] && !upstream[edge.Source] {
+				upstream[edge.Source] = true
+				queue = append(queue, edge.Source)
+			}
+		}
+	}
+	if !upstream[gate.ReviewSource] {
+		return invalid()
+	}
+	seen := map[WorkflowArtifactRef]bool{}
+	paths := map[string]bool{}
+	var outputs []ArtifactContract
+	for _, ref := range gate.ReviewDocuments {
+		n, ok := nodes[ref.NodeID]
+		if !ok || ref.NodeID == gate.ID || !upstream[ref.NodeID] || ref.Name == "" || seen[ref] || n.ExecutionScope == "repositories" {
+			return invalid()
+		}
+		seen[ref] = true
+		var matches []ArtifactContract
+		for _, output := range n.ArtifactOutputs {
+			if output.Name == ref.Name {
+				matches = append(matches, output)
+			}
+		}
+		if len(matches) != 1 {
+			return invalid()
+		}
+		output := matches[0]
+		if !SafeWorkspaceRelPath(output.Path) || strings.ContainsAny(output.Path, ":\x00\r\n*?[") || len(output.Path) > 450 || paths[output.Path] ||
+			!(strings.HasSuffix(output.Path, ".md") && output.MediaType == "text/markdown" || strings.HasSuffix(output.Path, ".sql") && output.MediaType == "text/plain") {
+			return invalid()
+		}
+		paths[output.Path] = true
+		for _, other := range n.ArtifactOutputs {
+			if other.Name != ref.Name && other.Path == output.Path {
+				return invalid()
+			}
+		}
+		outputs = append(outputs, output)
+	}
+	return outputs, nil
+}
+
+func ValidateWorkflowReviewDocuments(wf WorkflowDefinition) error {
+	for _, node := range wf.Nodes {
+		if _, err := ReviewDocumentOutputs(wf, node); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type WorkflowEdge struct {
 	ID        string             `json:"id"`
 	Source    string             `json:"source"`
@@ -225,6 +303,10 @@ type WorkflowSharing struct {
 }
 
 type WorkflowDefinition struct {
+	CopyOrigin *CatalogCopyOrigin `json:"copyOrigin,omitempty"`
+	// BuiltinOrigin identifies an installed bundle or its private project copy.
+	// Catalog writes preserve this provenance; it is not an authorization grant.
+	BuiltinOrigin     *BuiltinOrigin        `json:"builtinOrigin,omitempty"`
 	GroupSOPHandoff   *GroupSOPHandoff      `json:"groupSopHandoff,omitempty"`
 	GroupCompletion   *GroupCompletion      `json:"groupCompletion,omitempty"`
 	GroupMembers      []string              `json:"groupMembers,omitempty"`
@@ -283,6 +365,12 @@ type WorkflowDefinition struct {
 	// RoutingRoleFingerprints records the role definitions of artifact-routing
 	// nodes when a Run starts or explicitly refreshes its SOP.
 	RoutingRoleFingerprints map[string]string `json:"routingRoleFingerprints,omitempty"`
+}
+
+type BuiltinOrigin struct {
+	Bundle string `json:"bundle"`
+	Source string `json:"source"`
+	Group  string `json:"group,omitempty"`
 }
 
 // UnmarshalJSON migrates the pre-workflow-sandbox shape while the legacy node

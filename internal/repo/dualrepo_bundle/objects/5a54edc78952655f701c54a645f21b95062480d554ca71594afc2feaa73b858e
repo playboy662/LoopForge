@@ -1,0 +1,49 @@
+# 阶段协议
+
+仅为LoopForge适配；执行顺序由SOP负责。每阶段读取自己的段落。
+
+## product
+
+product节点：product.md、draft/product.json（flowId,status=ready,openQuestions=[],acceptance数组{id,description}），定义用户场景、范围、权限及异常。ui节点读产品归档，交ui-design.md、draft/ui.json（flowId,status=ready,uiRequired,acceptanceIds,interactionEvidence数组{acceptanceId,action,result}）。无UI变化按后文N/A处理；有变化交自包含可点击prototype.html，真实验证关键状态、校验和失败反馈。只做设计，不改业务代码。
+
+## planning
+
+technical节点交technical-plan.md、draft/technical.json；database节点交database-design.md、draft/database.json和适用database.sql；testplan节点交test-plan.md、draft/test-plan.json。各JSON含flowId、productDigest（批准product.json中的值）、status=ready。技术方案有changes、apiContracts、missing数组；仓库/服务/部署单元及策略字段见后文。数据库有changesRequired和适用设计。测试计划有cases数组{id,acceptanceId,serviceIds,steps,expected}与requiredCaseIds，必测覆盖全部产品验收和相关服务。先核验实际工具和权限，缺项明确暂停；不执行DDL，不改业务代码。完整方案仍须人工审核。
+
+## fullstack
+
+读取base.json/current.json和current.feedback。只在批准的可写仓库/服务目录实现，优先修复具体缺陷；不得改产品、批准方案或测试标准消除失败。按批准命令构建、自测与适用真实浏览器联调，清理本次临时产物，详细中文本地提交。不能推送、创建PR/MR或部署。交development.md、draft/development.json，含本轮身份、status=passed,scopeChangeRequired=false,commits,checks；字段见后文。原有用户改动不得清除，无法安全交付就暂停。
+
+## review
+
+读取base/current/development及实际diff；全程只读，不修复、自审或改测试标准。architecture节点由独立代码审核员核对架构/后端/API/授权租户/输入/事务/幂等/缓存/测试；database-review节点由DBA核对数据设计、查询索引、事务锁、迁移回滚；ui-review节点核对批准原型与真实交互、权限、响应式、可访问性。有UI时用真实浏览器证据，无UI/DB时给出只读范围和N/A事实。分别交architecture-review.md、database-review.md、ui-review.md与draft/{architecture,database,ui}-review.json。报告含身份、executionStatus=completed,status=passed或rework,scopeChangeRequired=false,commits,findings数组。findings每项id,serviceId,description,location,expected,actual,fixHint；passed无未解阻断缺陷，rework必须有可执行缺陷。报告完成调用pass，只表示执行完成，质量结论由路由解释。
+
+## operations
+
+mr节点只推审核版本独立分支并创建/更新PR/MR，交mr-report.md、draft/mr.json；deploy节点在mr-check通过后重新查询实际状态，执行批准测试交付，交deployment.md、draft/deployment.json。不得跨步骤合并或部署。MR报告含本轮身份与contextId,status=ready,items数组{repoId,url,sourceBranch,targetBranch,sourceSha,state:opened或merged,evidence}；已merged须mergeSha。部署报告见后文。冲突、权限、工具、环境故障暂停，禁止修改业务代码。仅执行已批准测试库迁移，不临时改DDL。
+
+## testing
+
+qa节点只读业务代码，按批准testPlan在真实测试环境验证必测与适用回归，交test-report.md、draft/test.json。含身份、executionStatus=completed,status=passed或failed,scopeChangeRequired=false,testedServices,cases,openBugs,closedBugs。cases每项id,required,status:passed或failed,actual,evidence,bugIds；必测不可降级/跳过。openBugs采用review缺陷字段并加reproduction,evidence；使用稳定本次缺陷ID，外部系统仅记真实单号。closedBugs含id,serviceId,resolutionEvidence，并由真实通过case的bugIds覆盖。上轮QA每个未关Bug须保留或复测关闭，不能静默丢失。报告执行完调用pass，实际验收由后续脚本判定。
+
+## 交接身份与目录
+
+所有报告必须属于flow.json的flowId。产品审批后读取product.json；方案审批后读取base.json/current.json，编码及之后JSON都写flowId/baseId/planDigest/roundId，运维另写operations-context.json中的contextId。各阶段JSON只写draft/；冻结包及其他角色报告不能修改。普通业务缺陷由总流程路由回开发，scope/API/数据方案变化须human并从方案重新人审。
+
+## v2 字段与行为
+
+- `productDocs`：技术方案填 `{repoId,requirementKey}`。默认使用项目配置指定的 UI 仓库，需求编号使用实际 Issue 编号/ID，仅含 ASCII 字母、数字、连字符或下划线，首字符为字母或数字。把该仓库绑定为可写并列入 repositories；只有产品资料时无需把 UI 服务列为代码变更或触发 UI 部署。
+- 产品人审前，`product.md`、`ui-design.md`、`prototype.html` 均写在运行工作区根目录。方案批准后，全栈将 `base.json` 中已批准的 `product.documents` 原文以 UTF-8（LF）写入并提交。目标为 UI 仓库内 `docs/产品需求/<编号>/product.md`、`docs/ui交互/<编号>/ui-design.md`、`docs/原型/<编号>/index.html`。仅在有 UI 变更时提交后两项。提交前核对目标目录和文件不是符号链接；仅写本需求文件，遇到已有不同内容先核对审批归属。过程日志、方案/审核/测试报告仍在运行工作区根目录，流程 JSON 由平台目录承载，均不随仓库提交。
+- `product`/`ui`：uiRequired=false 时交 ui-design.md 和 reason，interactionEvidence=[]；prototype.html 可省。不为后端需求造HTML。uiRequired=true 时原型必需且需真实交互证据。
+- `technical`：将旧 services 中仓库与Job字段拆为 repositories/services/deployables，完整示例见 examples/multi-repository.json。不得按仓库数推导服务数，禁止硬编码 GitLab、Jenkins 或分支 test。repositories 只列本次实际绑定仓库；不检出只读回归外部依赖。服务需 changeRequired、deployableIds；只对变更服务做批准的build/test。正常部署交付的策略需实际唯一合并入口、环境隔离证据和恢复方式；不可编造“已关闭自动集成”。明确只做代码交付时，顶层与 deliveryPolicy 写 `scope:"code_only"`、maxReworks=3，deployables 和所有 services[].deployableIds 为空，不填写虚构的部署策略字段；仓库权限、分支、接口、构建/测试和其他实际缺项仍须核验。缺失进入missing并human。
+- `database`：changesRequired=false 时只交 reason、database-design.md；database.sql、rollback 均可省。需变更时沿用项目实际数据库、正式约束与上游迁移Skill；DDL设计包含注释、空值语义、索引、数据迁移和回滚，不默认重写已有工程。
+- `development`：commits 仅含 access=change 的仓库；checks 仅覆盖 changeRequired=true 服务，每项真实build/test命令、整数退出码0和脱敏log。绑定的read_only仓库维持基线，禁止提交/推送。
+- `review`：三项报告与commits保持完全一致；UI/DB不适用写明检查范围与N/A事实，不能编造缺陷。其余身份与findings字段沿用。方案改变human，回方案重新审批。
+- `mr`：items仅含变更仓库，每仓库一项，目标分支取repositories.deliveryBranch。MR在本协议泛指实际提供方PR/MR。只推送/准备，不在此节点合并。
+- `deploy`：先核对当前mr-approved.json及本轮review.json；查询每仓库实际状态后，在外部可持久恢复位置记录合并意图/结果/查询时间。已合并同SHA复用；状态未知、冲突或部分合并立即停止，保存partialMerge=true及恢复信息，不触发任何Job、不自动回滚已合并代码。SOP只应为唯一合并入口。重试先查询实际MR、队列/构建与运行版本；本地文件不能充当跨机器持久锁或唯一幂等依据。
+- `deploy`报告：沿用flowId/baseId/planDigest/roundId/contextId，status=passed,environment=test,mergedMRs，增加partialMerge=false、mergeJournalEvidence、isolationEvidence和versionCombination对象{deployableId:真实运行版本}。deployments按部署单元一项：deployableId,action,testUrl,version,versionEvidence,healthEvidence；changed还需sourceSha,mergeSha,builtSha,deployedSha（两者相等）,ancestryEvidence；version可为实际不可变镜像/前端产物版本，不能把SHA与镜像摘要混为一谈；executionEvidence 在所有实际部署方式中必填。仅CI Job交付的 changed/redeploy 需要 jobUrl,jobParameters,buildUrl；deliveryPolicy.provider=docker_compose 时改用 references/docker-compose-delivery.md 的 Docker 字段和实际 daemon 核验，不填写或伪造 CI 字段。计划jobParameters是参数模板，只支持{{flowId}}、{{roundId}}和changed用的{{sourceSha}}/{{mergeSha}}或redeploy用的{{baselineVersion}}；报告写解析后实际执行参数。redeploy版本固定baselineVersion；regression固定baselineVersion且deployed=false，不触发Job。报告布尔字段不能代替真实查询输出。合并后的所有版本确认一致才可完成报告。
+- `qa`：testedServices仍每逻辑服务一项，改为serviceId,deployableVersions对象（该服务对应单元的实际版本）,versionEvidence。另交versionCombination、isolationEvidence，确认测试到的完整组合与operations.json一致。微前端覆盖shell/相关子应用/接口契约，不能只测变更页面。测试期间锁丢失、版本漂移、账号/工具故障为环境阻塞，不能当缺陷自动返开发。cases/openBugs/closedBugs沿用；缺陷闭环不能漏上轮ID。最终交isolationReleaseEvidence，记录锁释放或独占环境保留交接的实际证据；失败时保存恢复归属，不能宣称已释放。生产发布始终禁止。
+
+## 阻塞恢复
+
+submit_gate_result(human)必须写actionRequired、缺项及应重试的节点。当前平台“批准”会继续下游，不会补执行；要求在补齐配置后重试真实受阻节点。不得建议用户批准缺证据结果。普通业务缺陷由review-route/test-route返development-ready，配置MaxReworks=3；需要调整时同时修改节点预算与deliveryPolicy并重新审查。业务缺陷已知时也不得绕过下一轮专项审核和测试。上述权限、隔离、持久日志需要真实环境支持，纯文本无法强制执行。

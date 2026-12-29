@@ -188,18 +188,19 @@ func TestEnglishBootstrapCatalogAndPreflightLocalizeBuiltIns(t *testing.T) {
 	if err := json.Unmarshal(preRec.Body.Bytes(), &check); err != nil {
 		t.Fatal(err)
 	}
-	if check.Sandbox != "Docker sandbox" {
-		t.Fatalf("expected localized generic preflight sandbox, got %q", check.Sandbox)
+	if check.Blocker == "" || check.Sandbox != "" || len(check.Steps) != 0 {
+		t.Fatalf("unbound built-in should be blocked before execution: %+v", check)
 	}
-	byID := map[string]engine.SOPPreflightStep{}
-	for _, step := range check.Steps {
-		byID[step.ID] = step
+	// Template rendering still localizes the catalog; private user content remains unchanged.
+	localized := tpl.Workflow.LocalizedTemplate(locale.English)
+	foundApproval := false
+	for _, node := range localized.Nodes {
+		if node.ID == "human-accept" {
+			foundApproval = node.Name == "Human acceptance"
+		}
 	}
-	if got := byID["human-accept"].Name; got != "Human acceptance" {
-		t.Fatalf("expected localized approval step name, got %q", got)
-	}
-	if got := byID["requirement"]; got.Name != "Clarify requirements" || got.Role != "Clarify requirements" {
-		t.Fatalf("expected localized requirement step/role, got %+v", got)
+	if !foundApproval {
+		t.Fatal("template approval localization lost")
 	}
 
 	// 3. Built-in sandbox delete error in English has no Chinese.

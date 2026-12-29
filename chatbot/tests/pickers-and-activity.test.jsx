@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 const apiMock = vi.hoisted(() =>
   vi.fn(async () => ({
     items: [
-      { id: "ISSUE-1", name: "需求一", type: "issue", projectName: "项目一" },
+      { id: "ISSUE-1", name: "需求一", type: "issue", projectId: "p1", projectName: "项目一" },
       { id: "repo-1", name: "仓库一", type: "repository", projectName: "项目一" },
     ],
     nextOffset: 0,

@@ -117,6 +117,7 @@ func TestAssistantTaskHandlersAndExecution(t *testing.T) {
 	_ = st.PutProject(domain.Project{ID: "task-project", Name: "Task Project"})
 	_ = st.PutUser(domain.User{LoginName: "task-user", CodeBuddyAPIKey: "secret"})
 	user, _ := st.UserByLoginName("task-user")
+	_ = st.PutProject(domain.Project{ID: "task-project", Name: "Task Project", OwnerID: user.ID})
 	h := &assistantHandlers{deps: &deps{repo: st}}
 
 	c, rec := cvAContext(t, http.MethodGet, "/api/assistant/tasks", "", nil)

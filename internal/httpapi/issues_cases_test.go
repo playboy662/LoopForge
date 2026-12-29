@@ -260,7 +260,7 @@ func TestIssuesMoreRepositoryWorkflowHelpers(t *testing.T) {
 		otherID   = "cvb-more-other"
 		workflow  = "cvb-more-workflow"
 	)
-	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: workflow, Name: "More workflow", ProjectID: projectID, Version: 1}); err != nil {
+	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: workflow, Name: "More workflow", ProjectID: projectID, Version: 1, Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}}); err != nil {
 		t.Fatal(err)
 	}
 	project := domain.Project{

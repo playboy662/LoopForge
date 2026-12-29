@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -56,11 +57,18 @@ func shouldCommitNodeOutcome(r domain.Run, nr *domain.NodeRun, generation, attem
 
 func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, generation int, err error, allowReject bool) {
 	var rejectFrom NodeExpectation
-	stopRecovery := errors.Is(err, ErrWorkspaceControlConfiguration) || unsafeNodeOutcome(err)
+	unsafeOutcome := errors.Is(err, ErrWorkspaceControlConfiguration) || unsafeNodeOutcome(err)
 	storeFailure := func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
 		if !shouldCommitNodeOutcome(*r, nr, generation, attempt, false) {
 			return
+		}
+		stopRecovery := unsafeOutcome
+		if verdict, ok := err.(gateReworkError); ok {
+			stopRecovery = stopRecovery || !allowReject || !verdict.matches(node, nr)
+		} else if gateReworkReject(allowReject, nr) {
+			// A saved rework result alone cannot prove this execution completed.
+			stopRecovery = true
 		}
 		previousStatus := nr.Status
 		nr.Error = err.Error()
@@ -142,6 +150,16 @@ var errNodeArtifactCommit = errors.New("保存节点终态和产物失败")
 func unsafeNodeOutcome(err error) bool {
 	if err == nil {
 		return false
+	}
+	if _, ok := err.(gateReworkError); ok {
+		// A business reason may describe a timeout without being a timeout.
+		return false
+	}
+	var verdict gateReworkError
+	if errors.As(err, &verdict) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// Wrapped/joined verdicts may contain another failure; do not let the
+		// structured result hide an execution or persistence error.
+		return true
 	}
 	if errors.Is(err, errRunnerExitUnconfirmed) || errors.Is(err, errNodeArtifactCommit) || isArtifactHandoffFailure(err) {
 		return true
@@ -229,14 +247,9 @@ func allowRejectOnFailure(node domain.WorkflowNode, err error, gateRejected bool
 	if node.Type == "script" || node.Type == "command" {
 		return true
 	}
-	msg := err.Error()
-	if strings.Contains(msg, "without a terminal result") {
-		return false
-	}
-	if isMaxTurnsErr(err) {
-		return false
-	}
-	return strings.Contains(msg, "verification ")
+	// Agent execution errors are not gate verdicts. Command gates supply an
+	// explicit failure action; their diagnostic text cannot authorize rework.
+	return false
 }
 
 func mergeArtifactContracts(agentContracts, nodeContracts []domain.ArtifactContract) []domain.ArtifactContract {
