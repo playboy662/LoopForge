@@ -63,3 +63,80 @@ func TestProjectDefaultNewSelectionRequiresPublishedPrivateWorkflow(t *testing.T
 		t.Fatal("published default did not take effect")
 	}
 }
+
+func TestQuickSetupDefaultPayloadWithHistoricalChains(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "false")
+	for _, kind := range []string{"legacy", "playbook"} {
+		for _, clear := range []bool{false, true} {
+			t.Run(kind+map[bool]string{false: "-change", true: "-clear"}[clear], func(t *testing.T) {
+				f := cvBNewPrivateHTTPFixture(t)
+				p := domain.Project{ID: "quick-default", Name: "Quick default"}
+				if err := f.s.PutProject(p); err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range []string{"quick-live", "other-live"} {
+					wf := domain.WorkflowDefinition{ID: id, Name: id, ProjectID: p.ID, Status: "published",
+						SandboxProfileID: privateHTTPNativeSandbox(t, f.s, p.ID), Nodes: []domain.WorkflowNode{{ID: "approve", Type: "approval", Name: "Approve"}}}
+					if err := f.s.PutWorkflow(wf); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.WorkflowID = "generic-full-delivery"
+				first := domain.IssueSOPBinding{ID: "first", WorkflowID: p.WorkflowID, Order: 1}
+				other := domain.SOPPlaybook{ID: "other", Name: "Other", Bindings: []domain.IssueSOPBinding{{ID: "other-first", WorkflowID: "other-live", Order: 1}}}
+				if kind == "legacy" {
+					p.SOPBindings = []domain.IssueSOPBinding{first}
+				} else {
+					p.SOPPlaybooks = []domain.SOPPlaybook{{ID: "default", Name: "Default", Default: true, Bindings: []domain.IssueSOPBinding{first}}, other}
+				}
+				raw, _ := json.Marshal(p)
+				if err := f.s.DB.Table("projects").Where("id = ?", p.ID).Update("payload", raw).Error; err != nil {
+					t.Fatal(err)
+				}
+				p.WorkflowID = "quick-live"
+				if clear {
+					p.WorkflowID = ""
+				}
+				if kind == "legacy" {
+					p.SOPBindings[0].WorkflowID = p.WorkflowID
+				} else {
+					p.SOPPlaybooks[0].Bindings[0].WorkflowID = p.WorkflowID
+				}
+				saved := requestJSON[domain.Project](t, f.h, http.MethodPut, "/api/projects", p, http.StatusOK)
+				if saved.WorkflowID != p.WorkflowID {
+					t.Fatalf("saved default = %q; wanted %q", saved.WorkflowID, p.WorkflowID)
+				}
+				stored, _ := f.s.Project(p.ID)
+				if stored.WorkflowID != p.WorkflowID {
+					t.Fatal("response disagrees with stored default")
+				}
+				if kind == "playbook" {
+					before, _ := json.Marshal(other)
+					after, _ := json.Marshal(saved.SOPPlaybooks[1])
+					if string(before) != string(after) {
+						t.Fatal("non-default playbook changed")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestQuickSetupMemberCannotChangeDefault(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	f := cvBNewPrivateHTTPFixture(t)
+	if err := f.s.PutUser(domain.User{LoginName: "quick-member"}); err != nil {
+		t.Fatal(err)
+	}
+	member, _ := f.s.UserByLoginName("quick-member")
+	p := domain.Project{ID: "quick-member-project", Name: "Quick member", OwnerID: f.user.ID, Members: []domain.ProjectMember{{UserID: member.ID}}}
+	if err := f.s.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	p.WorkflowID = "some-new-choice"
+	requestJSONAuthed[map[string]string](t, f.h, member, http.MethodPut, "/api/projects", p, http.StatusForbidden)
+	stored, _ := f.s.Project(p.ID)
+	if stored.WorkflowID != "" {
+		t.Fatal("member changed default without permission")
+	}
+}

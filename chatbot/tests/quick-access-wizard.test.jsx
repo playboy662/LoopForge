@@ -20,8 +20,8 @@ const { project, user, apiMock, writeMock, mockState } = vi.hoisted(() => {
       id: 1, loginName: "tester", chineseName: "测试",
       gitHubCredentialConfigured: false, codeBuddyApiKeyConfigured: false,
       ...mockState.savedCredentials,
-    } : { ...user, gitHttpCredentialsConfigured: Boolean(mockState.httpCredentials.length) }];
-  if (path === "/api/projects") return [project];
+    } : { ...user, ...mockState.actor, gitHttpCredentialsConfigured: Boolean(mockState.httpCredentials.length) }];
+  if (path === "/api/projects") return mockState.projects || [project];
   if (path === "/api/repositories") return [];
   if (path === "/api/users/1/git-http-credentials") return mockState.httpCredentials;
   if (path === "/api/git-http-hosts") return mockState.httpAuthorizations;
@@ -42,7 +42,7 @@ const { project, user, apiMock, writeMock, mockState } = vi.hoisted(() => {
   });
   const mockState = { failClone: false, unconfigured: false, httpCredentials: [], httpAuthorizations: [], savedCredentials: {}, emptyCatalog: false };
   const writeMock = vi.fn(async (path, body) => {
-    if (path === "/api/projects") return { ...project, ...body };
+    if (path === "/api/projects") return mockState.projectResponse || { ...project, ...body };
     if (path.includes("/clone")) {
       if (mockState.failClone) throw new Error("clone unavailable");
       return { id: "generic-backend-delivery-p1", name: "后端交付 LOOP" };
@@ -186,7 +186,7 @@ describe("QuickAccessWizard", () => {
       await action.click(screen.getByRole("button", { name: "完成接入" }));
       expect(await screen.findByText("快速接入已完成")).toBeVisible();
       if (mode !== "new" && mode !== "clear") {
-        expect(screen.getByText(/已保存流程「/)).toBeVisible();
+        expect(screen.getByText(/当前流程「/)).toBeVisible();
         const summary = screen.getByText("默认角色与流程").closest("section");
         expect(within(summary).getByText("默认流程")).toBeVisible();
         expect(within(summary).queryByText("原配置")).not.toBeInTheDocument();
@@ -202,6 +202,86 @@ describe("QuickAccessWizard", () => {
       delete mockState.retired;
       writeMock.mockClear();
     }
+  });
+
+  test.each(["member", "complex"])("keeps %s defaults read-only before a write", async (mode) => {
+    const action = userEvent.setup();
+    const selected = { id: "private-live", projectId: "p1", name: "私有流程", status: "published" };
+    mockState.catalog = [selected];
+    mockState.projects = [{ ...project, workflowId: selected.id,
+      ...(mode === "member" ? { ownerId: 2, members: [{ userId: 1 }] } : {
+        sopBindings: [{ workflowId: selected.id, order: 1 }, { workflowId: "other", order: 2 }],
+      }),
+    }];
+    const openView = vi.fn();
+    writeMock.mockClear();
+    try {
+      render(<QuickAccessWizard open user={user} projects={mockState.projects} projectId="p1" onOpenView={openView} />);
+      await screen.findByRole("dialog");
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      expect(await screen.findByRole("combobox", { name: "默认交付 LOOP" })).toBeDisabled();
+      if (mode === "complex") {
+        await action.click(screen.getByRole("button", { name: "在项目配置中调整" }));
+        expect(openView).toHaveBeenCalledWith("projects");
+      } else {
+        await action.click(screen.getByRole("button", { name: "完成接入" }));
+        expect(await screen.findByText(/当前流程「/)).toBeVisible();
+        expect(screen.queryByText(/已保存流程/)).not.toBeInTheDocument();
+      }
+      expect(writeMock).not.toHaveBeenCalled();
+    } finally {
+      delete mockState.projects; delete mockState.catalog;
+    }
+  });
+
+  test.each(["legacy-clear", "book-clear", "book-change", "admin-change"])("saves the authoritative default and preserves other chains: %s", async (mode) => {
+    const action = userEvent.setup();
+    const old = { workflowId: project.workflowId, id: "old", order: 1, assigneeUserId: 1 };
+    const other = { id: "other-book", name: "其他链", bindings: [{ workflowId: "other", order: 1 }] };
+    mockState.projects = [{ ...project,
+      ...(mode.startsWith("legacy") ? { sopBindings: [old] } : { sopPlaybooks: [{ id: "default", default: true, bindings: [old] }, other] }),
+      ...(mode === "admin-change" ? { ownerId: 2, members: [{ userId: 1 }] } : {}),
+    }];
+    mockState.catalog = [{ id: "private-live", projectId: "p1", name: "私有流程", status: "published" }];
+    const before = JSON.stringify(mockState.projects);
+    if (mode === "admin-change") mockState.actor = { isPlatformAdmin: true };
+    writeMock.mockClear();
+    try {
+      render(<QuickAccessWizard open user={mode === "admin-change" ? { ...user, isPlatformAdmin: true } : user} projects={mockState.projects} projectId="p1" />);
+      await screen.findByRole("dialog");
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(await screen.findByRole("combobox", { name: "默认交付 LOOP" }));
+      const id = mode.endsWith("clear") ? "" : "private-live";
+      await action.click(within(screen.getByRole("listbox")).getByText(id ? "私有流程" : "暂不绑定"));
+      await action.click(screen.getByRole("button", { name: "完成接入" }));
+      expect(await screen.findByText("快速接入已完成")).toBeVisible();
+      const body = writeMock.mock.calls.find(([url]) => url === "/api/projects")[1];
+      expect(body.workflowId).toBe(id);
+      expect(mode.startsWith("legacy") ? body.sopBindings[0].workflowId : body.sopPlaybooks[0].bindings[0].workflowId).toBe(id);
+      if (!mode.startsWith("legacy")) expect(body.sopPlaybooks[1]).toEqual(other);
+      expect(JSON.stringify(mockState.projects)).toBe(before);
+    } finally {
+      delete mockState.projects; delete mockState.catalog; delete mockState.actor;
+    }
+  });
+
+  test("does not claim a default was saved when the response keeps another value", async () => {
+    const action = userEvent.setup();
+    mockState.catalog = [{ id: "private-live", projectId: "p1", name: "私有流程", status: "published" }];
+    mockState.projectResponse = project;
+    try {
+      render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1" />);
+      await screen.findByRole("dialog");
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(await screen.findByRole("combobox", { name: "默认交付 LOOP" }));
+      await action.click(within(screen.getByRole("listbox")).getByText("私有流程"));
+      await action.click(screen.getByRole("button", { name: "完成接入" }));
+      expect(await screen.findByText(/默认流程未更新/)).toBeVisible();
+      expect(screen.queryByText("快速接入已完成")).not.toBeInTheDocument();
+    } finally { delete mockState.catalog; delete mockState.projectResponse; }
   });
 
   test("renders English steps without inventing a workflow when the catalog is empty", async () => {

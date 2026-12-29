@@ -484,6 +484,34 @@ function deriveProjectKey(value) {
   return clean || "PROJ";
 }
 
+// Match the project settings page: only replace the default chain's first
+// binding. Multi-step chains need the full project editor to preserve meaning.
+function defaultWorkflowBindings(project) {
+  const books = project?.sopPlaybooks;
+  if (Array.isArray(books) && books.length)
+    return (books.find((book) => book.default) || books[0]).bindings || [];
+  return project?.sopBindings || [];
+}
+
+function withDefaultWorkflow(project, workflowId) {
+  const next = { ...project, workflowId };
+  if (Array.isArray(project.sopPlaybooks) && project.sopPlaybooks.length) {
+    const selected = project.sopPlaybooks.findIndex((book) => book.default);
+    next.sopPlaybooks = project.sopPlaybooks.map((book, index) => {
+      if (index !== Math.max(0, selected)) return book;
+      const bindings = (book.bindings || []).map((binding) => ({ ...binding }));
+      if (bindings.length) bindings[0].workflowId = workflowId;
+      else if (workflowId) bindings.push({ workflowId, order: 1 });
+      return { ...book, bindings };
+    });
+  } else if (Array.isArray(project.sopBindings) && project.sopBindings.length) {
+    next.sopBindings = project.sopBindings.map((binding) => ({ ...binding }));
+    const first = next.sopBindings.slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))[0];
+    first.workflowId = workflowId;
+  }
+  return next;
+}
+
 export default function QuickAccessWizard({
   open,
   user,
@@ -568,6 +596,11 @@ export default function QuickAccessWizard({
     projectMode === "existing" &&
     Boolean(currentProject) &&
     !canManageProjectRepos(currentProject, storedUser || user);
+  const complexDefaultChain = projectMode === "existing" && defaultWorkflowBindings(currentProject).length > 1;
+  const workflowPermissionBlocked = projectMode === "existing" && (
+    repoBindBlocked || !storedUser || user?.isGuest || storedUser.isGuest || currentProject?.restricted
+  );
+  const workflowBindBlocked = workflowPermissionBlocked || complexDefaultChain;
 
   const projectRepos = useMemo(
     () =>
@@ -897,6 +930,8 @@ export default function QuickAccessWizard({
       // Save the LOOP the page shows; a stale id hidden by the current
       // filter must never be bound to the project.
       const sopId = selectedWorkflowId;
+      if (projectMode === "existing" && sopId !== (targetProject?.workflowId || "") && workflowBindBlocked)
+        throw new Error(uiText("请在有权限的项目配置中调整默认流程。", "Change the default workflow in project settings with the required permission."));
       if (sopId && !originalSelection && !availableWorkflows.some((w) => w.id === sopId))
         throw new Error(uiText("请先复制并发布本项目私有流程，再选择默认流程。", "Copy and publish a private workflow in this project before selecting it as the default."));
       if (projectMode === "create") {
@@ -925,14 +960,16 @@ export default function QuickAccessWizard({
       } else if (
         targetProject &&
         targetProject.workflowId !== sopId &&
-        Number(targetProject.ownerId) === Number(user?.id)
+        canManageProjectRepos(targetProject, storedUser || user)
       ) {
         targetProject = await write(
           "/api/projects",
-          { ...targetProject, workflowId: sopId },
+          withDefaultWorkflow(targetProject, sopId),
           "PUT",
         );
       }
+      if (!targetProject?.id || (targetProject.workflowId || "") !== sopId)
+        throw new Error(uiText("默认流程未更新，请刷新项目配置后确认。", "The default workflow was not updated. Refresh project settings to confirm."));
 
       let boundRepo = defaultRepo;
       if (bindRepoNow && parsedRepo && targetProject?.id && !repoBindBlocked) {
@@ -954,7 +991,7 @@ export default function QuickAccessWizard({
 
       if (targetProject?.id) {
         if (
-          Number(targetProject.ownerId) === Number(user?.id) &&
+          canManageProjectRepos(targetProject, storedUser || user) &&
           boundRepo?.id
         ) {
           const nextDefaultRepoId =
@@ -968,13 +1005,14 @@ export default function QuickAccessWizard({
             "/api/projects",
             {
               ...targetProject,
-              workflowId: sopId,
               defaultRepositoryId: nextDefaultRepoId,
             },
             "PUT",
           );
         }
       }
+      if ((targetProject.workflowId || "") !== sopId)
+        throw new Error(uiText("默认流程未更新，请刷新项目配置后确认。", "The default workflow was not updated. Refresh project settings to confirm."));
 
       window.parent !== window &&
         window.parent.postMessage(
@@ -985,14 +1023,18 @@ export default function QuickAccessWizard({
           location.origin,
         );
 
+      const savedWorkflow = targetProject.workflowId
+        ? workflows.find((workflow) => workflow.id === targetProject.workflowId) ||
+          (retained?.id === targetProject.workflowId ? retained : null) || { id: targetProject.workflowId }
+        : null;
       setCompletedSummary({
         project: targetProject && {
           ...targetProject,
           name: displayProjectName(targetProject.id, targetProject.name),
         },
         repository: boundRepo,
-        workflow: activeWorkflow,
-        roles: roles.map(({ id, name }) => ({ id, name })),
+        workflow: savedWorkflow,
+        roles: (savedWorkflow?.id === activeWorkflow?.id ? roles : []).map(({ id, name }) => ({ id, name })),
         gitAccess: gitAccess(parseSavedRepo(boundRepo, gitLabHosts)),
         cliNames: EXECUTORS.filter(cli => personalEngineConfigured(storedUser, cli.id)).map(cli => cli.label),
       });
@@ -1114,7 +1156,7 @@ export default function QuickAccessWizard({
                       {uiText("快速接入已完成", "Quick setup complete")}
                     </h3>
                     <p className="qa-lede qa-success-item" style={{ "--i": 1 }}>
-                      {completedSummary?.workflow ? uiText("已保存流程「", "Workflow: ") : uiText("项目已保存，可稍后复制并配置本项目流程。", "Project saved. You can copy and configure its workflow later.")}
+                      {completedSummary?.workflow ? uiText("当前流程「", "Current workflow: ") : uiText("当前未设置默认流程，可稍后复制并配置本项目流程。", "No default workflow is set. You can copy and configure one later.")}
                       <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id}</span>
                       {completedSummary?.workflow ? uiText("」，使用前请核对其发布状态及资源。", ". Verify its published state and resources before using it.") : null}
                     </p>
@@ -1601,8 +1643,17 @@ export default function QuickAccessWizard({
                           placeholder={activeWorkflow?.name || workflowPlaceholder}
                           options={sopSelectOptions}
                           onChange={setPickedWorkflowId}
+                          disabled={workflowBindBlocked}
                           ariaLabel={uiText("默认交付 LOOP", "Default delivery LOOP")}
                         />
+                        {workflowPermissionBlocked ? <p className="qa-hint">{uiText("只有项目 Owner 或平台管理员可以修改默认流程。", "Only project owners and platform administrators can change the default workflow.")}</p> : complexDefaultChain ? (
+                          <p className="qa-hint">
+                            {uiText("此项目的默认流程包含多个步骤，请在项目配置中调整。", "This project has a multi-step default. Edit it in project settings.")}
+                            <button type="button" className="qa-btn qa-btn-ghost" onClick={() => { onClose?.(); onOpenView?.("projects"); }}>
+                              {uiText("在项目配置中调整", "Edit in project settings")}
+                            </button>
+                          </p>
+                        ) : null}
                       </div>
 
                       <section className="qa-card qa-canvas">
