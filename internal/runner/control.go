@@ -218,7 +218,9 @@ func (d *Daemon) readControls(daemonCtx context.Context, conn *websocket.Conn) e
 				}
 				var response domain.RunnerWorkspaceResponse
 				var startUpdate func()
-				if message.WorkspaceRequest.Operation == domain.RunnerWorkspaceOperationMaintenance {
+				if message.WorkspaceRequest.Operation == domain.RunnerWorkspaceOperationCLIRescan {
+					response = d.rescanCLI(requestCtx)
+				} else if message.WorkspaceRequest.Operation == domain.RunnerWorkspaceOperationMaintenance {
 					response, startUpdate = d.maintenanceResponse(requestCtx, daemonCtx, message.WorkspaceRequest.Maintenance)
 				} else {
 					if message.ObserveImageBuild {

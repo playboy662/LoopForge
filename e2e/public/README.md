@@ -41,7 +41,7 @@ For a real Chromium check of archived preview navigation, run `AGENTFLOW_E2E_PRE
 Real installed Codex/Claude protocol tests use local fixture gateways and HTTP MCP, including native-tool restrictions and actor credentials:
 
 ```bash
-npm install --global @openai/codex@0.162.1 @anthropic-ai/claude-code@2.1.300
+npm install --global @openai/codex@0.177.4 @anthropic-ai/claude-code@2.1.300
 AGENTFLOW_TEST_NATIVE_PROVIDERS=1 go test ./internal/httpapi ./internal/runtime \
   -run 'TestAssistantNativeProviderGateway|TestNativeProviderCustomGateway' -count=1 -v
 ```

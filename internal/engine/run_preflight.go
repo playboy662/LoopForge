@@ -353,7 +353,7 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	if err := e.requireRunnerExecutors(wf, ec); err != nil {
 		return out, err
 	}
-	_, out.Executors, err = e.planSOPExecutorSteps(wf, ec, true, out.Steps, lang)
+	wf.ExecutorDefaults, out.Executors, err = e.planSOPExecutorSteps(wf, ec, true, out.Steps, lang)
 	if err != nil {
 		return out, err
 	}
@@ -402,6 +402,11 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 		gitTokenStatus = "missing"
 	} else if checkedHTTPS > 0 && checkedHTTPS == len(repositories) {
 		gitTokenStatus = "configured"
+	}
+	if !autoAssign {
+		if err := e.preflightCodex(ctx, wf, domain.RunnerSandbox(profile), ec, repositories); err != nil {
+			return out, err
+		}
 	}
 	out.RequirementChecks = e.preflightSOPRequirements(wf, ec, gitTokenStatus)
 	return out, nil

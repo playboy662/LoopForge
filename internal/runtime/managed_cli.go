@@ -12,12 +12,17 @@ import (
 	"agentflow/internal/managedcli"
 )
 
-func explicitNativeCLIPath(provider string) string {
+// NativeCLIOverride is a per-provider executable configured by the host operator.
+func NativeCLIOverride(provider string) string {
 	override := "AGENTFLOW_" + strings.ToUpper(strings.ReplaceAll(provider, "-", "_")) + "_BIN"
 	if provider == "claude-code" {
 		override = "AGENTFLOW_CLAUDE_BIN"
 	}
-	if binary := strings.TrimSpace(os.Getenv(override)); binary != "" && fileIsExecutable(binary) {
+	return strings.TrimSpace(os.Getenv(override))
+}
+
+func explicitNativeCLIPath(provider string) string {
+	if binary := NativeCLIOverride(provider); binary != "" && fileIsExecutable(binary) {
 		return binary
 	}
 	return ""

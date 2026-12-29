@@ -118,15 +118,24 @@ func (s *dockerSandbox) executorCLIVersion(ctx context.Context, command CommandS
 	}
 	args = append(args, s.toolchainExecEnv()...)
 	args = append(args, s.name)
-	probe := CommandSpec{
-		Argv:       []string{"sh", "-c", dockerOpenCodeVersion, "loopforge-opencode-version", command.Argv[0]},
-		WorkingDir: command.WorkingDir,
+	script, label := dockerOpenCodeVersion, "loopforge-opencode-version"
+	if provider == "codex" {
+		script, label = dockerCodexVersion, "loopforge-codex-version"
 	}
+	probe := CommandSpec{Argv: []string{"sh", "-c", script, label, command.Argv[0]}, WorkingDir: command.WorkingDir}
 	args = append(args, dockerProcessArgv(probe)...)
-	return cliVersionFromOutput(provider, runCLIVersionProbe(exec.CommandContext(ctx, "docker", args...)))
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	if provider == "codex" {
+		out, err := codexProbeStdout(cmd)
+		if err != nil || ctx.Err() != nil {
+			return ""
+		}
+		return codexVersionFromStdout(out)
+	}
+	return cliVersionFromOutput(provider, runCLIVersionProbe(cmd))
 }
 
-const dockerOpenCodeVersion = `set -eu
+const dockerVersionProbe = `set -eu
 binary=$(command -v "$1")
 case "$binary" in
   /*) ;;
@@ -141,6 +150,8 @@ if command -v timeout >/dev/null 2>&1; then
 else
   set -- "$binary" --version
 fi
-env -i "PATH=$PATH" "HOME=$probe_home" "TMPDIR=$probe_home" "$@" </dev/null >"$probe_home/output" 2>&1
+env -i "PATH=$PATH" "HOME=$probe_home" "TMPDIR=$probe_home" "$@" </dev/null >"$probe_home/output"`
+
+const dockerOpenCodeVersion = dockerVersionProbe + ` 2>&1
 cat "$probe_home/output"
 `

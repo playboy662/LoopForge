@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,6 +15,14 @@ import (
 )
 
 func (h *runnersHandlers) runnerMaintenance(c *gin.Context) {
+	h.manageRunner(c, false)
+}
+
+func (h *runnersHandlers) runnerRescan(c *gin.Context) {
+	h.manageRunner(c, true)
+}
+
+func (h *runnersHandlers) manageRunner(c *gin.Context, rescan bool) {
 	user, authenticated := h.requestUser(c.Request, true)
 	if !authenticated {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录后管理执行机器"})
@@ -25,11 +34,15 @@ func (h *runnersHandlers) runnerMaintenance(c *gin.Context) {
 		return
 	}
 	if runner.OwnerUserID != user.ID {
-		c.JSON(http.StatusForbidden, gin.H{"error": "只能更新自己绑定的执行机器"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "只能管理自己绑定的执行机器"})
 		return
 	}
 	if runner.Status != domain.RunnerStatusOnline || h.runnerControls == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "执行机器暂未连接，请稍后重试"})
+		return
+	}
+	if rescan && !runner.SupportsCLIRescan() {
+		c.JSON(http.StatusConflict, gin.H{"error": "重新检测需要 Runner " + domain.RunnerVersionCLIRescan + " 或以上版本"})
 		return
 	}
 	if !runner.SupportsCLISettings() {
@@ -49,11 +62,15 @@ func (h *runnersHandlers) runnerMaintenance(c *gin.Context) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	timeout := 20 * time.Second
+	request := domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationMaintenance, Maintenance: &input}
+	if rescan {
+		timeout = 80 * time.Second
+		request = domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationCLIRescan}
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
-	response, err := h.runnerControls.requestWorkspace(ctx, runner.ID, domain.RunnerWorkspaceRequest{
-		Operation: domain.RunnerWorkspaceOperationMaintenance, Maintenance: &input,
-	})
+	response, err := h.runnerControls.requestWorkspace(ctx, runner.ID, request)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "暂时无法连接 Runner，请稍后重试"})
 		return
@@ -66,10 +83,19 @@ func (h *runnersHandlers) runnerMaintenance(c *gin.Context) {
 		c.JSON(status, gin.H{"error": response.Error})
 		return
 	}
+	c.Header("Cache-Control", "no-store")
+	if rescan {
+		var result domain.RunnerMaintenanceResult
+		if response.Status != http.StatusOK || json.Unmarshal(response.Payload, &result) != nil || result.Status != "scanned" {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Runner 未确认检测结果"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "scanned"})
+		return
+	}
 	status := http.StatusOK
 	if input.Apply {
 		status = http.StatusAccepted
 	}
-	c.Header("Cache-Control", "no-store")
 	c.Data(status, "application/json", response.Payload)
 }

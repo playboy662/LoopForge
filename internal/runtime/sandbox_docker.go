@@ -1061,9 +1061,8 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 			return fmt.Errorf("inspect sandbox image user: %w: %s", err, strings.TrimSpace(string(configured)))
 		}
 		configuredUser := strings.TrimSpace(string(configured))
-		user, _, _ := strings.Cut(configuredUser, ":")
-		if user == "" || user == "root" || user == "0" {
-			configuredUser = fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())
+		if override := dockerExecutionUser(configuredUser); override != "" {
+			configuredUser = override
 			args = append(args, "--user", configuredUser)
 		}
 		if mappedUser != "" && configuredUser == mappedUser {

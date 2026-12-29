@@ -144,6 +144,9 @@ func TestCodexApprovesOnlyInjectedGateTool(t *testing.T) {
 				t.Fatal(err)
 			}
 			config := strings.Join(compiled.Args, "\n")
+			if compiled.checkCodexTools != tc.wantGateOK {
+				t.Fatal("tool version check must follow the injected gate")
+			}
 			if strings.Contains(config, "default_tools_approval_mode") || strings.Contains(config, "mcp_servers.github.tools.") {
 				t.Fatalf("role MCP must keep Codex's approval policy:\n%s", config)
 			}

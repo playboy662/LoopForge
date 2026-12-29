@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -237,5 +238,107 @@ func TestRunnerReadWorkspaceBaseFileForIntentToAdd(t *testing.T) {
 		if err != nil || truncated || got != want {
 			t.Fatalf("%s: base=%q truncated=%v err=%v", path, got, truncated, err)
 		}
+	}
+}
+
+func TestCodexProbeWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("LOG", filepath.Join(dir, "args"))
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(`#!/bin/sh
+printf '%s\n' "$@" >>"$LOG"
+case "$1" in
+ image)
+   if [ "$MISSING" = yes ]; then echo "No such image" >&2; exit 1; fi
+   if [ "$NO_USER" = yes ]; then
+     case "$4" in *'.Config.User'*) exit 1 ;; esac
+     printf 'sha256:%064d \n' 0
+   else
+     printf 'sha256:%064d 5012:5012\n' 0
+   fi ;;
+ run)
+   case "$*" in *'cat /etc/passwd'*) exit 0 ;; esac
+   case "$*" in *'>"$probe_home/output" 2>&1'*) exit 2 ;; esac
+   echo 'WARNING: temporary HOME' >&2
+   if [ "$CONFLICT" = yes ]; then echo 'codex-cli 0.180.0'; fi
+   echo 'codex-cli 0.171.0';;
+ *) exit 2 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	profile := domain.SandboxProfile{Driver: "docker", Privileged: true, Environment: map[string]string{"PATH": "/fixture/bin:/bin", "SECRET": "never-transfer"}, Dockerfile: &domain.SandboxDockerfile{Content: "FROM never-transfer", Files: map[string]string{"test": "never-transfer"}}}
+	p := runtime.CodexProbeFor(domain.RunnerSandbox(profile))
+	req := domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationCodexProbe, CodexProbe: &p}
+	b, _ := json.Marshal(req)
+	if strings.Contains(string(b), "never-transfer") || !req.CancelWithCaller() {
+		t.Fatal("probe leaked build context or cannot be canceled")
+	}
+	d := &Daemon{}
+	probe := func() domain.CodexSandboxResult {
+		t.Helper()
+		res := d.readRunnerWorkspace(t.Context(), req)
+		var r domain.CodexSandboxResult
+		if res.Status != 200 || json.Unmarshal(res.Payload, &r) != nil {
+			t.Fatal("invalid probe response")
+		}
+		return r
+	}
+	if got := probe(); got.Version != "0.171.0" || got.MissingImage {
+		t.Fatalf("bad result %+v", got)
+	}
+	log, _ := os.ReadFile(os.Getenv("LOG"))
+	args := "\n" + string(log)
+	for _, arg := range []string{"agentflow-cache-runner-" + p.Digest, "--network=none", "--read-only", "--pull=never", "--cap-drop=ALL", "--entrypoint=sh", "PATH=/fixture/bin:/bin", "-lc", "codex"} {
+		if !strings.Contains(args, "\n"+arg+"\n") {
+			t.Errorf("missing %s", arg)
+		}
+	}
+	for _, arg := range []string{"--privileged", "--user", "--mount", "build", "tag", "pull"} {
+		if strings.Contains(args, "\n"+arg+"\n") {
+			t.Errorf("unexpected %s", arg)
+		}
+	}
+	t.Setenv("MISSING", "yes")
+	if got := probe(); got != (domain.CodexSandboxResult{BuildNeeded: true}) {
+		t.Fatalf("custom cold cache must defer to startup: %+v", got)
+	}
+	// Built-in recipes use the executing machine's preloaded image setting.
+	t.Setenv("AGENTFLOW_ISOLATED_IMAGE", "")
+	builtin := profile
+	builtin.Dockerfile = &domain.SandboxDockerfile{Content: runtime.IsolatedDockerfile}
+	p = runtime.CodexProbeFor(domain.RunnerSandbox(builtin))
+	if got := probe(); got != (domain.CodexSandboxResult{BuildNeeded: true}) {
+		t.Fatalf("standalone built-in cold cache: %+v", got)
+	}
+	t.Setenv("AGENTFLOW_ISOLATED_IMAGE", "fixture-preloaded-image")
+	if got := probe(); got != (domain.CodexSandboxResult{MissingImage: true}) {
+		t.Fatalf("missing preloaded image must not defer: %+v", got)
+	}
+	p = runtime.CodexProbeFor(domain.RunnerSandbox(profile))
+	if got := probe(); got != (domain.CodexSandboxResult{BuildNeeded: true}) {
+		t.Fatalf("custom recipe must still build with a preloaded image configured: %+v", got)
+	}
+	p.Digest = "untrusted"
+	if got := probe(); got != (domain.CodexSandboxResult{}) {
+		t.Fatal("invalid key accepted")
+	}
+	log, _ = os.ReadFile(os.Getenv("LOG"))
+	if strings.Count(string(log), "\nrun\n") != 1 || strings.Contains(string(log), "untrusted") {
+		t.Fatal("missing image ran a probe or accepted arbitrary image")
+	}
+	t.Setenv("MISSING", "no")
+	t.Setenv("NO_USER", "yes")
+	p = runtime.CodexProbeFor(domain.RunnerSandbox(profile))
+	if got := probe(); got.Version != "0.171.0" {
+		t.Fatal("omitted Docker USER or stderr warning hid CLI version")
+	}
+	log, _ = os.ReadFile(os.Getenv("LOG"))
+	if os.Geteuid() != 0 && !strings.Contains(string(log), fmt.Sprintf("\n--user\n%d:%d\n", os.Geteuid(), os.Getegid())) {
+		t.Fatal("missing execution user mapping")
+	}
+	t.Setenv("CONFLICT", "yes")
+	if got := probe(); got != (domain.CodexSandboxResult{}) {
+		t.Fatal("conflicting stdout versions accepted")
 	}
 }

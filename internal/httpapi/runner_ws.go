@@ -287,6 +287,14 @@ func (h *runnerControlHub) send(ctx context.Context, conn *runnerControlConn, re
 			Status: http.StatusConflict, Code: domain.WorkspaceErrorConversationSetup, Error: domain.RunnerDockerSandboxLimitsUpgradeMessage,
 		}, false, nil
 	}
+	if request.Operation == domain.RunnerWorkspaceOperationCodexProbe {
+		if request.CodexProbe == nil || request.CodexProbe.OwnerID != conn.ownerUserID {
+			return domain.RunnerWorkspaceResponse{Status: http.StatusConflict, Error: "执行机器绑定已变更，请刷新后重试"}, false, nil
+		}
+		probe := *request.CodexProbe
+		probe.OwnerID = 0
+		request.CodexProbe = &probe
+	}
 	if request.Operation == domain.RunnerWorkspaceOperationSSHHostKeyProbe {
 		// Runner IDs can be rebound before an old connection disconnects.
 		if request.SSHHostKeyOwnerID <= 0 || request.SSHHostKeyOwnerID != conn.ownerUserID {

@@ -377,7 +377,16 @@ func TestAutoAssignRequiresResponsibleUsersCredentials(t *testing.T) {
 			t.Fatalf("personal credential unavailable for %s: %+v, %v", candidate.runner.ID, candidate.executorDefaults, err)
 		}
 	}
-	if run := f.start(wf.ID, f.ec); run.WorkflowSnapshot.ExecutorDefaults["work"].Executor != "codex" {
+	f.e.WorkspaceCheckpointTransport = func(_ context.Context, run domain.Run, req domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
+		if req.Operation != domain.RunnerWorkspaceOperationCodexProbe {
+			t.Fatal("unexpected RPC")
+		}
+		if run.ExecutionContext.ExecutionRunnerID == pool.ID {
+			return domain.RunnerWorkspaceResponse{Status: 200, Payload: []byte(`{"version":"0.171.0"}`)}, nil
+		}
+		return domain.RunnerWorkspaceResponse{Status: 200, Payload: []byte(`{"version":"0.180.0"}`)}, nil
+	}
+	if run := f.start(wf.ID, f.ec); run.ExecutionContext.ExecutionRunnerID != other.ID || run.WorkflowSnapshot.ExecutorDefaults["work"].Executor != "codex" {
 		t.Fatalf("executor defaults not frozen: %+v", run.WorkflowSnapshot.ExecutorDefaults)
 	}
 	requirements, err := f.e.SOPExecutorRequirements(wf, 1, f.ec.ProjectID)

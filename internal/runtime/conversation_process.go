@@ -39,18 +39,20 @@ func (e *ConversationWorkspaceSetupError) Unwrap() error { return e.Cause }
 // ConversationProcessRequest travels only over the authenticated runner
 // control connection. Keys and process input never enter durable task rows.
 type ConversationProcessRequest struct {
-	Transient  bool                 `json:"transient,omitempty"`
-	Operation  string               `json:"operation"`
-	ID         string               `json:"id,omitempty"`
-	SessionKey string               `json:"sessionKey"`
-	SourceRoot string               `json:"sourceRoot,omitempty"`
-	Files      []ConversationFile   `json:"files,omitempty"`
-	Command    *ConversationCommand `json:"command,omitempty"`
-	Data       string               `json:"data,omitempty"`
-	EOF        bool                 `json:"eof,omitempty"`
-	After      int64                `json:"after,omitempty"`
-	Gateway    string               `json:"gateway,omitempty"`
-	Token      string               `json:"token,omitempty"`
+	// Only the local Runner may select a host path, never a remote request.
+	NativeBinary string               `json:"-"`
+	Transient    bool                 `json:"transient,omitempty"`
+	Operation    string               `json:"operation"`
+	ID           string               `json:"id,omitempty"`
+	SessionKey   string               `json:"sessionKey"`
+	SourceRoot   string               `json:"sourceRoot,omitempty"`
+	Files        []ConversationFile   `json:"files,omitempty"`
+	Command      *ConversationCommand `json:"command,omitempty"`
+	Data         string               `json:"data,omitempty"`
+	EOF          bool                 `json:"eof,omitempty"`
+	After        int64                `json:"after,omitempty"`
+	Gateway      string               `json:"gateway,omitempty"`
+	Token        string               `json:"token,omitempty"`
 
 	ReportVersion bool `json:"reportVersion,omitempty"`
 }
@@ -753,7 +755,9 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 			return ConversationProcessResult{}, err
 		}
 	}
-	if spec != nil {
+	if spec != nil && spec.Profile.Driver == domain.SandboxDriverNative && req.NativeBinary != "" {
+		command.Argv[0] = req.NativeBinary
+	} else if spec != nil {
 		binary, err := ensureConversationCLI(procCtx, sb, command.Provider, filepath.Join(root, "home"))
 		if err != nil {
 			return ConversationProcessResult{}, &ConversationWorkspaceSetupError{Cause: err}

@@ -6,13 +6,15 @@
 
 | 载体 | 标识 | 内容 |
 | --- | --- | --- |
-| Dockerfile | shared-java21-node22 | Java 21、Maven 3.9.11、Node 22、Python 3、MySQL 客户端、Codex 0.171.0 |
+| Dockerfile | shared-java21-node22 | Java 21、Maven 3.9.11、Node 22、Python 3、MySQL 客户端、Codex 0.177.4 |
 | Docker 沙箱 | shared-java21-node22-docker | 引用上述 Dockerfile，工作区可写，环境变量为空 |
 | 安装脚本 | shared-docker-compose-tools | 在 PREFIX/bin 安装 loopforge-docker-check，运行时检查 daemon、Compose、Git 和 Python |
 | 原生沙箱 | shared-docker-compose-native | 引用安装脚本，供运维及 Docker 查询门禁执行 |
 | SOP | 按阶段选择沙箱 | 沙箱定义随新运行冻结，已有运行不被环境修改影响 |
 
 四项资产归属能力资产项目并共享给其他项目。已通过页面创建并核对引用；镜像实际构建与运行验证须单独记录，创建成功不等于验收通过。
+
+当前源文件已将 Codex 固定为支持工具级审批的 0.177.4。已有平台环境资产需同步新版 Dockerfile 和验收脚本，并在目标执行机重新准备及验证镜像；本次源文件修改不代表旧环境已升级。
 
 ## 对照平台实现的使用方式
 

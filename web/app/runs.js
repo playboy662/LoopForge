@@ -1411,6 +1411,15 @@ function skipReasonText(nr,wf,node){
   const current=node?.name||'';
   return current&&text!==raw?lfT(`上游${text}，因此跳过 ${current}`,`Upstream ${text}; skipped ${current}`):text;
 }
+function runNodeFailureReason(node){
+  const error=String(node?.error||'').trim(),gate=node?.gateResult;
+  return gate&&(gate.decision==='fail'||gate.decision==='rework')?(String(gate.reason||'').trim()||error):error;
+}
+function comparableFailureReason(reason){
+  // Strip only the engine's known terminal-result wrappers, then compare the
+  // complete visible text. A substring may contain additional diagnostics.
+  return String(reason||'').trim().replace(/^(?:agent submitted terminal failure:|agent requested rework but this node has no rework target \(rejectTo\); treated as fail:|agent requested upstream rework:|agent requested human confirmation:)\s*/,'').replace(/\s+/g,' ').trim();
+}
 function gateResultCardHTML(nr,nodeType,wf,node){
   if(runRecoveryKind(nr))return '';
   if(nr?.status==='skipped')return `<div class="node-skip-reason"><strong>跳过原因</strong><p>${escapeHTML(skipReasonText(nr,wf,node))}</p></div>`;
@@ -1427,12 +1436,13 @@ function gateResultCardHTML(nr,nodeType,wf,node){
     // command gate failed afterwards), nr.error is the real failure reason and
     // gate.reason ("任务已完成") must not mask it.
     const agentOwnsFailure=gate.decision==='fail'||gate.decision==='rework';
-    const reason=agentOwnsFailure?(gate.reason||nr.error||'未提供'):(nr.error||'未提供');
+    const reason=runNodeFailureReason(nr)||'未提供';
+    const actionRequired=String(gate.actionRequired||'').trim();
     const terminalNote=agentOwnsFailure?'':`<strong>Agent 终态</strong><p>${gate.decision==='pass'?'pass：Agent 认为任务已完成，但节点客观校验未通过':'Agent 提交了 '+escapeHTML(gate.decision||'未知终态')+'，节点随后失败'}</p>`;
-    return `<div class="node-error"><b>执行失败</b><div class="node-error-detail"><strong>失败原因</strong><p>${escapeHTML(reason)}</p>${credentialActionHTML(reason)}${terminalNote}${gate.summary?`<strong>摘要</strong><p>${escapeHTML(gate.summary)}</p>`:''}${findings?`<ul>${findings}</ul>`:''}</div></div>`;
+    return `<div class="node-error"><b>执行失败</b><div class="node-error-detail"><strong>失败原因</strong><p>${escapeHTML(reason)}</p>${credentialActionHTML(reason)}${terminalNote}${actionRequired?`<strong>${lfT('整改说明','Required changes')}</strong><p>${escapeHTML(actionRequired)}</p>`:''}${gate.summary?`<strong>摘要</strong><p>${escapeHTML(gate.summary)}</p>`:''}${findings?`<ul>${findings}</ul>`:''}</div></div>`;
   }
   if(nr?.status!=='failed')return '';
-  const error=nr.error||'';
+  const error=runNodeFailureReason(nr);
   const script=nodeType==='script'||nodeType==='command';
   let outputHTML='';
   if(script&&(!error||/(?:^|:\s*)exit status \d+\s*$/.test(error))){
@@ -3389,6 +3399,7 @@ function runNodeFailureHTML(node){
   if(recovery)return `<div class="run-node-failure" role="alert"><b data-i18n-data>${lfT('节点失败原因','Step failure reason')}</b><p data-i18n-data>${recovery.reason}</p><p data-i18n-data>${recovery.next}</p>${failureDiagnosticsHTML(node.error)}</div>`;
   if(node.status!=='failed')return '';
   const reason=String(node.error||'').trim();
+  if(!runRecoveryKind(node)&&(!reason||comparableFailureReason(reason)===comparableFailureReason(runNodeFailureReason(node))))return '';
   return `<div class="run-node-failure" role="alert"><b data-i18n-data>${lfT('节点失败原因','Step failure reason')}</b><p data-i18n-data>${escapeHTML(reason||lfT('未记录失败原因，请查看实时轨迹和执行日志。','No failure reason was recorded. Check the execution trace and logs.'))}</p>${credentialActionHTML(reason)}</div>`;
 }
 function renderRunDetail(r){

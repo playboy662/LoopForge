@@ -66,3 +66,47 @@ func TestRunnerMaintenanceRequiresOwnerAndDispatchesToBoundRunner(t *testing.T) 
 		}
 	}
 }
+
+func TestRunnerCLIRescanAccessAndVersion(t *testing.T) {
+	h, owner := workbenchFixture(t)
+	hub := quietRunnerHub()
+	row := domain.Runner{ID: "scan-runner", OwnerUserID: owner.ID, Status: domain.RunnerStatusOnline, RunnerVersion: "0.13.13", Runtimes: []domain.RunnerRuntime{{Provider: "dsh", BinaryPath: "/private/bin/dsh"}}}
+	if err := h.repo.PutRunner(row); err != nil {
+		t.Fatal(err)
+	}
+	handlers := &runnersHandlers{deps: h.deps, runnerControls: hub}
+	peer := domain.User{ID: owner.ID + 100, LoginName: "scan-peer"}
+	check := func(user domain.User) int {
+		c, w := workbenchContext(user, http.MethodPost, "/", bytes.NewBuffer(nil))
+		c.Params = gin.Params{{Key: "id", Value: row.ID}}
+		handlers.runnerRescan(c)
+		return w.Code
+	}
+	if check(peer) != http.StatusForbidden || check(owner) != http.StatusConflict {
+		t.Fatal("unauthorized or old runner accepted")
+	}
+	if runnerViewForUser(row, peer.ID).Runtimes[0].BinaryPath != "" || runnerViewForUser(row, 0).Runtimes[0].BinaryPath != "" || runnerViewForUser(row, owner.ID).Runtimes[0].BinaryPath != "/private/bin/dsh" {
+		t.Fatal("shared path exposed")
+	}
+	row.RunnerVersion = domain.RunnerVersionCLIRescan
+	row.Status = domain.RunnerStatusOffline
+	if err := h.repo.PutRunner(row); err != nil {
+		t.Fatal(err)
+	}
+	if check(owner) != http.StatusServiceUnavailable {
+		t.Fatal("offline runner accepted")
+	}
+	row.Status = domain.RunnerStatusOnline
+	if err := h.repo.PutRunner(row); err != nil {
+		t.Fatal(err)
+	}
+	conn := testRunnerConn(row.ID)
+	registerTestConn(hub, conn)
+	t.Cleanup(conn.close)
+	done := make(chan int, 1)
+	go func() { done <- check(owner) }()
+	req := answerOnce(t, hub, conn, domain.RunnerWorkspaceResponse{Status: 200, Payload: []byte(`{"status":"scanned"}`)})
+	if <-done != http.StatusOK || req.Operation != domain.RunnerWorkspaceOperationCLIRescan || req.Maintenance != nil {
+		t.Fatal("wrong rescan operation")
+	}
+}

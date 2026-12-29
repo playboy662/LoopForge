@@ -514,6 +514,84 @@ test('run detail waits for an authoritative response and reacts to a failure whi
   assert.ok(host.querySelector('[data-cancel-run]'));
 });
 
+test('failure cards deduplicate complete reasons while preserving distinct diagnostics and required changes', async t => {
+  const reason = '启动子 LOOP：本轮产品原件、身份或审核版本不一致，请核对本次交接';
+  const wrappers = [
+    'agent submitted terminal failure: ',
+    'agent requested rework but this node has no rework target (rejectTo); treated as fail: ',
+    'agent requested upstream rework: ',
+    'agent requested human confirmation: ',
+  ];
+  const cases = [
+    {name:'error only', error:reason},
+    {name:'gate only', gateResult:{decision:'fail',reason}},
+    {name:'same reason', error:reason, gateResult:{decision:'fail',reason}},
+    {name:'visible whitespace', error:`  ${reason}\n`, gateResult:{decision:'rework',reason:`\n${reason}  `}},
+    {name:'collapsed whitespace', error:'remote  connection\nfailed', gateResult:{decision:'fail',reason:'remote connection failed'}},
+    {name:'blank gate falls back to error', error:reason, gateResult:{decision:'fail',reason:' \n '}},
+    {name:'blank error', error:' \n ', gateResult:{decision:'fail',reason}},
+    {name:'no recorded reason', error:' \n '},
+    {name:'objective failure after pass', error:reason, gateResult:{decision:'pass',reason:'任务已完成'}},
+    ...wrappers.map(prefix=>({name:prefix,error:prefix+reason,gateResult:{decision:'rework',reason}})),
+    {name:'different reason', error:'objective check failed <img src=x onerror=alert(1)>', gateResult:{decision:'fail',reason}, distinct:true},
+    {name:'substring is additional information', error:reason+'；还缺少 SQL 原件', gateResult:{decision:'fail',reason}, distinct:true},
+    {name:'unknown prefix is additional information', error:'transport failed: '+reason, gateResult:{decision:'fail',reason}, distinct:true},
+    {name:'wrapper in the middle is not removed', error:'network: '+wrappers[0]+reason, gateResult:{decision:'fail',reason}, distinct:true},
+  ];
+  for (const lang of ['zh','en']) {
+    const app = await loadApp({lang});
+    t.after(app.close);
+    for (const entry of cases) {
+      const node={status:'failed',...entry};
+      const host=app.document.createElement('div');
+      host.innerHTML=app.evaluate(`gateResultCardHTML(${JSON.stringify(node)},'sop')+runNodeFailureHTML(${JSON.stringify(node)})`);
+      assert.equal(host.querySelectorAll('.node-error').length,1,`${lang}: ${entry.name}`);
+      assert.equal(host.querySelectorAll('.run-node-failure').length,entry.distinct?1:0,`${lang}: ${entry.name}`);
+      assert.equal(host.querySelector('img,script'),null,'diagnostics stay escaped');
+      if(entry.distinct)assert.equal(host.querySelector('.run-node-failure p').textContent,entry.error);
+      if(entry.name==='blank gate falls back to error')assert.match(host.querySelector('.node-error').textContent,/启动子 LOOP/);
+      if(entry.name==='no recorded reason')assert.match(host.textContent,lang==='zh'?/未记录失败原因/:/No failure reason was recorded/);
+    }
+    const gate={decision:'rework',reason,actionRequired:'补齐原件 <script>unsafe</script>，保留审核意见',summary:'独立摘要',findings:[{title:'身份核对',evidence:'第八次交接'}]};
+    const html=app.evaluate(`gateResultCardHTML({status:'failed',error:${JSON.stringify(reason)},gateResult:${JSON.stringify(gate)}},'sop')`);
+    const host=app.document.createElement('div');host.innerHTML=html;
+    assert.ok([...host.querySelectorAll('strong')].some(el=>el.textContent===(lang==='zh'?'整改说明':'Required changes')));
+    assert.ok(host.textContent.includes(gate.actionRequired));
+    assert.match(host.textContent,/独立摘要/);
+    assert.match(host.textContent,/身份核对.*第八次交接/);
+    assert.equal(host.querySelector('script'),null);
+    const recovery={status:'failed',error:'origin differs from the frozen clone url'};
+    assert.equal(app.evaluate(`gateResultCardHTML(${JSON.stringify(recovery)},'sop')`),'');
+    assert.match(app.evaluate(`runNodeFailureHTML(${JSON.stringify(recovery)})`),/run-failure-diagnostics/);
+    const otherRecovery={status:'failed',failureKind:'other_failure',error:reason};
+    assert.match(app.evaluate(`runNodeFailureHTML(${JSON.stringify(otherRecovery)})`),/启动子 LOOP/,'a suppressed upper card must not hide the lower diagnostic');
+  }
+});
+
+test('the eighth architecture attempt shows one failure reason and keeps recovery controls and sibling states', async t => {
+  const app=await loadApp();
+  t.after(app.close);
+  const workflow=app.evaluate('structuredClone(state.data.workflows[0])');
+  workflow.nodes[0]={...workflow.nodes[0],type:'sop',name:'架构',sopWorkflowId:'architecture-flow'};
+  const reason='启动子 LOOP：本轮产品原件、身份或审核版本不一致，请核对本次交接';
+  const run={id:'run-1798444793702477126',workflowId:workflow.id,workflowSnapshot:workflow,status:'failed',createdAt:new Date().toISOString(),
+    executionContext:{projectId:'project-1'},nodes:{'node-1':{status:'failed',attempt:8,error:reason},'node-2':{status:'succeeded',attempt:1}}};
+  app.router.get('/api/runs/'+run.id,run);
+  app.evaluate(`switchView('runs');showRunDetail(${JSON.stringify(run.id)})`);
+  await settle(8);
+  const host=app.document.querySelector('#runDetail');
+  assert.equal(host.textContent.split(reason).length-1,1);
+  assert.ok(host.querySelector('.node-error'));
+  assert.equal(host.querySelector('.run-node-failure'),null);
+  assert.ok(host.querySelector('[data-rerun-from-here="node-1"]'));
+  const recovery=app.document.createElement('div');
+  recovery.innerHTML=app.evaluate(`failedNodeRecoveryCalloutHTML(state.activeRun.id,state.activeRun.workflowSnapshot.nodes[0],state.activeRun.nodes['node-1'],{run:state.activeRun})`);
+  assert.ok(recovery.querySelector('[data-human-context]'));
+  assert.ok(recovery.querySelector('[data-retry-node][data-node="node-1"]'));
+  assert.match(host.querySelector('[data-run-node="node-2"]').textContent,/执行完成/);
+  assert.equal(app.router.calls.some(call=>call.method!=='GET'),false,'rendering does not trigger recovery');
+});
+
 test('a failed script override requires opening advanced recovery and confirming the exact attempt', async t => {
   const app = await loadApp();
   t.after(app.close);

@@ -11,7 +11,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && apt-get install -y --no-install-recommends \
        git openssh-client python3 ripgrep ca-certificates curl unzip procps default-mysql-client \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install --global @openai/codex@0.171.0 \
+    && npm install --global @openai/codex@0.177.4 \
     && npm cache clean --force \
     && java -version \
     && mvn --version \

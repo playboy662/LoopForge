@@ -28,6 +28,7 @@ func (codexProvider) Materialize(ctx *providerMaterializeContext) error {
 	ctx.Compiled.Args = append(ctx.Compiled.Args, args...)
 	if ctx.GateMCP {
 		ctx.Compiled.Args = append(ctx.Compiled.Args, codexGateApprovalArgs()...)
+		ctx.Compiled.checkCodexTools = true
 	}
 	ctx.Compiled.Args = append(ctx.Compiled.Args, codexHookConfigArgs(ctx.Compiled.Hooks)...)
 	ctx.Compiled.codexMCPHeaderEnv = headerEnv

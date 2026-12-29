@@ -114,6 +114,13 @@ const RunnerVersionConversationCLI = "0.10.1"
 // and updates from the machine card.
 const RunnerVersionCLISettings = "0.10.2"
 
+const RunnerVersionCLIRescan = "0.13.14"
+const RunnerWorkspaceOperationCLIRescan = "cli_rescan"
+
+func (r Runner) SupportsCLIRescan() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionCLIRescan)
+}
+
 func (r Runner) SupportsCLISettings() bool {
 	return versionAtLeast(r.RunnerVersion, RunnerVersionCLISettings)
 }
@@ -551,6 +558,8 @@ func (rt RunnerRuntime) SupportsCLIUpdate() bool {
 // for the CLI stay on that machine; the control plane only learns the binary
 // path, version, and capabilities.
 type RunnerRuntime struct {
+	// DetectedAt is the end of the daemon scan, never the heartbeat time.
+	DetectedAt   string   `json:"detectedAt,omitempty"`
 	Provider     string   `json:"provider"`
 	BinaryPath   string   `json:"binaryPath"`
 	Version      string   `json:"version,omitempty"`

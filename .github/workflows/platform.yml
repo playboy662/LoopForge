@@ -52,7 +52,7 @@ jobs:
           test -n "$min"
           bash scripts/coverage-go.sh --profile "${{ runner.temp }}/go.cover" --profile "${{ runner.temp }}/go-browser.cover" --min "$min"
       - name: Install pinned CLIs for local protocol acceptance
-        run: npm install --global @openai/codex@0.162.1 @anthropic-ai/claude-code@2.1.300
+        run: npm install --global @openai/codex@0.177.4 @anthropic-ai/claude-code@2.1.300
       - name: Check real CLI credentials, MCP, stream parsing and native-tool restrictions
         env:
           AGENTFLOW_TEST_NATIVE_PROVIDERS: '1'
@@ -109,11 +109,18 @@ jobs:
       - name: Prepare the platform image for the generic-docker sandbox
         run: |
           pinned=$(sed -n 's/^ *image: \${LOOPFORGE_IMAGE:-\(.*\)}$/\1/p' compose.yaml)
+          expected_codex=$(sed -n 's/.*@openai\/codex@\([^[:space:]]*\).*/\1/p' Dockerfile)
+          test -n "$expected_codex"
+          sandbox_image="loopforge-browser-ci:$GITHUB_SHA"
           if docker manifest inspect "$pinned" > /dev/null 2>&1; then
             docker pull --quiet "$pinned"
-            sandbox_image="$pinned"
-          else
-            sandbox_image="loopforge-browser-ci:$GITHUB_SHA"
+            # A release built before the tool-level approval requirement
+            # may not have the Codex version this checkout requires.
+            if [ "$(docker run --rm --network none --entrypoint codex "$pinned" --version)" = "codex-cli $expected_codex" ]; then
+              sandbox_image="$pinned"
+            fi
+          fi
+          if [ "$sandbox_image" != "$pinned" ]; then
             docker build --build-arg LOOPFORGE_COMMIT="$GITHUB_SHA" -t "$sandbox_image" .
           fi
           echo "AGENTFLOW_ISOLATED_IMAGE=$sandbox_image" >> "$GITHUB_ENV"

@@ -39,6 +39,10 @@ func main() {
 	labels := flag.String("labels", "", "comma-separated runner labels")
 	reuseSandbox := flag.Bool("reuse-run-sandbox", true, "run all nodes of a run in one sandbox per definition instead of one per task")
 	flag.Parse()
+	overrides, err := runner.HostCLIOverrides()
+	if err != nil {
+		log.Fatal(err)
+	}
 	loadDotEnv()
 
 	workspaceRoot := strings.TrimSpace(os.Getenv("AGENTFLOW_RUNNER_WORKSPACE"))
@@ -46,6 +50,7 @@ func main() {
 		workspaceRoot = *workspace
 	}
 	cfg := runner.Config{
+		ExtraBinaries:          overrides,
 		ServerURL:              firstNonEmpty(*server, os.Getenv("AGENTFLOW_SERVER_URL")),
 		BootstrapToken:         firstNonEmpty(*token, os.Getenv("AGENTFLOW_RUNNER_BOOTSTRAP_TOKEN")),
 		StatePath:              firstNonEmpty(*statePath, os.Getenv("AGENTFLOW_RUNNER_STATE_PATH")),
@@ -117,7 +122,8 @@ func firstNonEmpty(values ...string) string {
 }
 
 // loadDotEnv mirrors cmd/agentflow so a runner machine can keep its bootstrap
-// token in .env next to the working directory.
+// token in .env next to the working directory. Host CLI overrides must only
+// come from the service environment, including after a self-update exec.
 func loadDotEnv() {
 	raw, err := os.ReadFile(".env")
 	if err != nil {
@@ -135,6 +141,9 @@ func loadDotEnv() {
 		}
 		k = strings.TrimSpace(k)
 		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if strings.HasPrefix(k, "AGENTFLOW_") && strings.HasSuffix(k, "_BIN") {
+			continue
+		}
 		if k != "" && os.Getenv(k) == "" {
 			os.Setenv(k, v)
 		}

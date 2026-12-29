@@ -379,3 +379,91 @@ test('drawer diagnosis keeps private errors out and restricts manual retry to wr
   assert.match(html.viewer,/Read only/);
   assert.match(html.viewer,/data-open-run/);
 });
+
+test('direct failure explains Codex preflight without guessing a measured version or exposing diagnostics', async t => {
+  const app=await loadApp();
+  t.after(app.close);
+  const card=(error,extra={})=>app.evaluate(`(() => {
+    const issue={...state.data.issues[0],projectId:'p'};
+    const result={status:'failed',recoveryState:'none',error:${JSON.stringify(error)},...${JSON.stringify(extra)}};
+    const run={id:'direct',status:'failed',executionContext:{projectId:'p',issueId:issue.id},
+      workflowSnapshot:{nodes:[{id:'work',type:'agent'}]},nodes:{work:result}};
+    return issueFailureHTML(issue,run);
+  })()`);
+  const prefix='process was not started: Codex 工具级审批预检失败：';
+  const low=card(prefix+'沙箱 CLI 版本过低（实测 0.169.2），最低 0.177.4 (exit -1)');
+  assert.match(low,/实测 Codex CLI 0\.169\.2/);
+  assert.match(low,/重新发起流程/);
+  assert.match(low,/data-resume-run="direct"/);
+  const unknown=card(prefix+'沙箱 CLI 版本未知，最低 0.177.4', {model:'0.171.0'});
+  assert.match(unknown,/无法确认 Codex CLI/);
+  assert.doesNotMatch(unknown,/实测|0\.171\.0/);
+  assert.match(card(prefix+'执行机器不支持沙箱版本预检'),/更新执行器/);
+  assert.match(card('派发失败：Codex 工具级审批预检失败：沙箱镜像未就绪'),/准备流程指定的沙箱镜像/);
+  assert.doesNotMatch(card('unexpected\n'+prefix+'沙箱 CLI 版本过低（实测 0.142.1）'),/0\.142\.1/);
+  assert.match(card('沙箱镜像未就绪'),/没有可确认/);
+  assert.match(card('other',{failureKind:'repository_snapshot_mismatch'}),/仓库地址/);
+  const invalid=card(prefix+'沙箱 CLI 版本过低（实测 <img src=x>）');
+  assert.doesNotMatch(invalid,/img src|沙箱实测/);
+});
+
+test('drawer resolves only the authorized failed child and leaves parent actions and drafts intact', async t => {
+  const app=await loadApp({lang:'en'});
+  t.after(app.close);
+  const issue={id:'version-case',title:'Review',projectId:'p',status:'running',workflowId:'flow-1'};
+  const ctx={projectId:'p',issueId:issue.id};
+  const parent={id:'root',status:'failed',workflowId:issue.workflowId,executionContext:ctx,
+    workflowSnapshot:{nodes:[{id:'product',type:'sop',name:'Product'}]},
+    nodes:{product:{status:'failed',recoveryState:'none',childRunId:'sub',error:'child failed private-value'}}};
+  const child={id:'sub',status:'failed',executionContext:{...ctx,parentRunId:'root',parentNodeId:'product'},
+    workflowSnapshot:{nodes:[{id:'product-stage',type:'agent'}]},
+    nodes:{'product-stage':{status:'failed',recoveryState:'none',
+      error:'process was not started: Codex CLI 版本未知或过低，无法确认工具级审批支持，请将执行机器升级至 0.177.4 或更新版本 (exit -1)'}}};
+  const data={issue,run:parent,comments:[],requirement:{lanes:[{workflowId:issue.workflowId,latestRunId:parent.id,started:true,status:'attention'}]}};
+  app.router.get('/api/projects',[{id:'p',ownerId:1}]);
+  app.evaluate(`state.currentUser={id:1};state.authRequired=true;state.data.projects=[{id:'p',ownerId:1}];
+    state.drawerOpen=true;state.issueDetailTab='sop';state.issueDetailData=${JSON.stringify(data)}`);
+  const draw=()=>app.evaluate('renderIssueDetailTab()');
+  const card=()=>app.document.querySelector('#issueDetailBody .req-failure');
+  let finish;
+  app.router.get('/api/runs/sub',()=>new Promise(resolve=>{finish=resolve}));
+  draw();
+  const retry=card().querySelector('[data-resume-run="root"]');
+  const draft=card().querySelector('textarea');
+  draft.value='Preserve this';
+  finish(child);
+  await settle();
+  assert.match(card().textContent,/Could not confirm.*Codex CLI/);
+  assert.match(card().textContent,/0\.177\.4/);
+  assert.doesNotMatch(card().innerHTML,/private-value|0\.171\.0|data-resume-run="sub"/);
+  assert.equal(card().querySelector('[data-resume-run]'),retry);
+  assert.equal(card().querySelector('textarea').value,'Preserve this');
+  app.router.get('/api/runs/sub',{...child,nodes:{'product-stage':{status:'failed',recoveryState:'none',failureKind:'missing_node_result'}}});
+  draw();
+  await settle();
+  assert.match(card().textContent,/executor exited/);
+  assert.ok(card().querySelector('[data-resume-run="root"]'));
+  for(const bad of [
+    {status:403,body:{error:'private-value'}},{status:404,body:{}},
+    {...child,id:'different'},{...child,status:'running'},
+    ...[{projectId:'other'},{issueId:'other'},{parentRunId:'other'},{parentNodeId:'other'}]
+      .map(change=>({...child,executionContext:{...child.executionContext,...change}})),
+    {...child,nodes:{'product-stage':{status:'failed',error:'private-value'}}}
+  ]){
+    app.router.get('/api/runs/sub',bad);
+    draw();
+    await settle();
+    assert.match(card().textContent,/No specific cause/);
+    assert.doesNotMatch(card().innerHTML,/private-value|Codex/);
+  }
+  app.router.get('/api/runs/sub',()=>new Promise(resolve=>{finish=resolve}));
+  draw();
+  app.evaluate("state.issueDetailData={...state.issueDetailData,issue:{...state.issueDetailData.issue,id:'different'}};renderIssueDetailTab()");
+  finish(child);
+  await settle();
+  assert.doesNotMatch(card().textContent,/Codex/);
+  const before=app.router.calls.length;
+  app.evaluate(`state.currentUser={id:2};state.issueDetailData=${JSON.stringify(data)};renderIssueDetailTab()`);
+  assert.match(card().textContent,/No specific cause/);
+  assert.ok(!app.router.calls.slice(before).some(c=>c.path==='/api/runs/sub'));
+});

@@ -58,6 +58,8 @@ type Daemon struct {
 	cancelClaimLoop      context.CancelFunc
 	heartbeatWake        chan struct{}
 	maintenance          runnerMaintenanceState
+	scanMu               sync.Mutex
+	heartbeatMu          sync.Mutex
 	runSandboxMu         sync.Mutex
 	runSandboxes         map[string]*runSandbox
 	managedTasks         map[string]*managedTask
@@ -408,7 +410,15 @@ func (d *Daemon) reregister(ctx context.Context) error {
 
 // ---------- runtime discovery ----------
 
-func (d *Daemon) refreshRuntimes(ctx context.Context) {
+func (d *Daemon) refreshRuntimes(ctx context.Context) error {
+	d.scanMu.Lock()
+	defer d.scanMu.Unlock()
+	return d.scanRuntimes(ctx)
+}
+
+// Serialize periodic, explicit and post-update scans. Never publish partial
+// inventory when the control connection closes during a probe.
+func (d *Daemon) scanRuntimes(ctx context.Context) error {
 	var runtimes []domain.RunnerRuntime
 	if d.cfg.ManagedCLIRoot == "" {
 		runtimes = DetectRuntimes(ctx, d.cfg.ExtraBinaries)
@@ -417,12 +427,20 @@ func (d *Daemon) refreshRuntimes(ctx context.Context) {
 		runtimes, err = d.detectManagedRuntimes(ctx)
 		if err != nil {
 			log.Printf("managed CLI discovery: %v", err)
-			return
+			return err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	for i := range runtimes {
+		runtimes[i].DetectedAt = at
 	}
 	d.mu.Lock()
 	d.runtimes = runtimes
 	d.mu.Unlock()
+	return nil
 }
 
 func (d *Daemon) currentRuntimes() []domain.RunnerRuntime {
@@ -503,7 +521,10 @@ func (d *Daemon) wakeHeartbeat() {
 	}
 }
 
-func (d *Daemon) heartbeat(ctx context.Context) {
+func (d *Daemon) heartbeat(ctx context.Context) error {
+	// An older snapshot must not arrive after a manual rescan.
+	d.heartbeatMu.Lock()
+	defer d.heartbeatMu.Unlock()
 	req := HeartbeatRequest{
 		Status:                 "idle",
 		RunningTasks:           int(atomic.LoadInt32(&d.running)),
@@ -538,6 +559,7 @@ func (d *Daemon) heartbeat(ctx context.Context) {
 			d.wakeHeartbeat() // report the applied limit without waiting a full interval
 		}
 	}
+	return err
 }
 
 // applyRunLimit returns whether to report a newly confirmed capacity. Legacy
@@ -1159,6 +1181,15 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	options.ReviewDraftKind = inv.ReviewDraftKind
 	options.BrowserMCP, options.RunnerLogin, options.DisableBrowser = browserMCP, inv.CredentialSource == domain.RuntimeAuthLocal, inv.DisableBrowser
 	options.CodexContextWindow = inv.CodexContextWindow
+	if browserMCP != nil && executor.Kind == "codex" {
+		stop, err := runtime.AttachPrototypeBrowser(ctx, sandbox, task, d.runnerID(), &options)
+		if err != nil {
+			return execResult{status: domain.RunnerTaskFailed, errMsg: err.Error()}, nil
+		}
+		if stop != nil {
+			defer stop()
+		}
+	}
 	prepared, err := d.executor.PrepareRemote(workspace, runtime.RemoteInvocation{
 		InvocationID: inv.InvocationID,
 		Executor:     executor,
@@ -1785,7 +1816,7 @@ func (d *Daemon) defaultWorkspace(taskID string) string {
 }
 
 // runnerVersion is reported at registration; it matches the module build.
-var runnerVersion = domain.RunnerVersionDeliveryEvidence
+var runnerVersion = domain.RunnerVersionCLIRescan
 
 // Version returns the runner build version reported at registration.
 func Version() string { return runnerVersion }

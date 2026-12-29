@@ -16,6 +16,23 @@ import (
 
 const runnerMaintenanceKey = "runner"
 
+func (d *Daemon) rescanCLI(ctx context.Context) domain.RunnerWorkspaceResponse {
+	if !d.scanMu.TryLock() {
+		return domain.RunnerWorkspaceResponse{Status: http.StatusConflict, Error: "正在检测 CLI，请稍后重试"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	defer cancel()
+	err := d.scanRuntimes(ctx)
+	d.scanMu.Unlock()
+	if err != nil {
+		return domain.RunnerWorkspaceResponse{Status: http.StatusServiceUnavailable, Error: "CLI 检测失败，保留上次结果"}
+	}
+	if err = d.heartbeat(ctx); err != nil {
+		return domain.RunnerWorkspaceResponse{Status: http.StatusBadGateway, Error: "检测完成，但上报失败，请稍后重试"}
+	}
+	return runnerWorkspacePayload(domain.RunnerMaintenanceResult{Status: "scanned"})
+}
+
 type runnerMaintenanceState struct {
 	mu      sync.Mutex
 	active  string

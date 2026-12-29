@@ -455,6 +455,19 @@ func TestGenericTemplateSurvivesLegacyCollidingRow(t *testing.T) {
 // occupying the reserved id must never be executed — the catalog definition
 // is what runs, matching what Studio displays.
 func TestGenericTemplateRunsDirectlyByReference(t *testing.T) {
+	// The test only checks admission. Emulate a fresh Docker machine without
+	// a local image instead of depending on the developer's cache or CLI.
+	bin := t.TempDir()
+	t.Setenv("AGENTFLOW_ISOLATED_IMAGE", "")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(`#!/bin/sh
+if [ "$1" = image ] && [ "$2" = inspect ]; then
+  echo 'Error: No such image' >&2
+fi
+exit 1
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
 	s, err := repo.OpenTest()
 	if err != nil {
 		t.Fatal(err)
@@ -959,6 +972,7 @@ func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
 	if _, err := s.UpdateUserCredentials(p.OwnerID, repo.UserCredentialUpdate{CodexAPIKey: "fixture-only", AssistantDefaults: &domain.AssistantDefaults{Executor: "codex"}}); err != nil {
 		t.Fatal(err)
 	}
+	deliveryProbeFixture(t, s, e, p)
 	ec := domain.TelemetryContext{ProjectID: p.ID, IssueID: task.ID, ResponsibleUserID: p.OwnerID}
 	repos := []domain.RepositoryContext{{RepositoryID: "local-code", CloneURL: "https://example.test/demo.git", BaseBranch: "main", WorkBranch: "test"}}
 	if _, err := e.PreflightSOPRun(t.Context(), main, repos, ec); err == nil || !strings.Contains(err.Error(), "令牌") {
@@ -1176,6 +1190,7 @@ func TestAssistantDeliverySelectionAndDispatch(t *testing.T) {
 	if err := s.SaveGitHTTPCredential(p.OwnerID, "", domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Host: "example.test", Platform: domain.GitPlatformOther}, Token: "fixture-only"}); err != nil {
 		t.Fatal(err)
 	}
+	version := deliveryProbeFixture(t, s, e, p)
 	draft := func(text string, d assistantDraft) (assistantDraft, error) {
 		t.Helper()
 		ses := &AgentToolSession{ProjectID: p.ID, ChatOwnerID: p.OwnerID, turnMessages: []assistantMessage{{Role: "user", Content: "列表需要支持按日期筛选并且可以清空条件"}, {Role: "user", Content: text}}}
@@ -1318,6 +1333,18 @@ func TestAssistantDeliverySelectionAndDispatch(t *testing.T) {
 				if err := s.PutRun(source); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.id == repo.DeliveryProductID || tc.id == repo.GenericFullDeliveryWorkflowID {
+				*version = "0.171.0"
+				prior := len(s.Runs())
+				if blocked := preview(); !strings.Contains(blocked.Blocker, "实测 0.171.0") {
+					t.Fatalf("missing preview blocker: %s", blocked.Blocker)
+				}
+				rejected := requestJSON[map[string]any](t, h, "POST", endpoint, dispatch.Body, 409)
+				if !strings.Contains(fmt.Sprint(rejected["error"]), "0.177.4") || s.IssueHasTask(issue.ID) || len(s.Runs()) != prior {
+					t.Fatalf("reserved work with incompatible sandbox or lost reason: %v", rejected)
+				}
+				*version = "0.177.4"
 			}
 			check := preview()
 			if check.Blocker != "" || check.WorkflowID != tc.id {
@@ -1607,4 +1634,28 @@ func TestStandalonePlansStopAtHandoff(t *testing.T) {
 		}
 	}
 	t.Fatalf("00 timed out after %d approvals", approvals)
+}
+
+// Synthetic transient Runner transport, no task claims or model calls.
+func deliveryProbeFixture(t *testing.T, s *repo.Store, e *engine.Engine, p domain.Project) *string {
+	t.Helper()
+	r := domain.Runner{ID: "codex-target", Name: "fixture", OwnerUserID: p.OwnerID, OS: "linux", Status: domain.RunnerStatusOnline, RunnerVersion: domain.RunnerVersionCodexProbe, Runtimes: []domain.RunnerRuntime{{Provider: "codex", Status: domain.RuntimeStatusOnline, AuthMode: domain.RuntimeAuthPersonal, Version: "0.180.0"}, {Provider: "terminal", Status: domain.RuntimeStatusOnline}}}
+	if err := s.PutRunner(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRunnerSharedProjects(r.ID, p.OwnerID, []string{p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProjectDefaultRunner(p.OwnerID, p.ID, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	version := "0.180.0"
+	e.WorkspaceCheckpointTransport = func(ctx context.Context, run domain.Run, req domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
+		if run.ExecutionContext.ExecutionRunnerID != r.ID || req.Operation != domain.RunnerWorkspaceOperationCodexProbe || req.CodexProbe == nil || req.CodexProbe.OwnerID != p.OwnerID || req.Sandbox != nil || req.RunID != "" {
+			t.Errorf("wrong dispatch probe target or payload")
+		}
+		raw, _ := json.Marshal(domain.CodexSandboxResult{Version: version})
+		return domain.RunnerWorkspaceResponse{Status: 200, Payload: raw}, nil
+	}
+	return &version
 }

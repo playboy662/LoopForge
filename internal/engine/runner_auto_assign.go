@@ -196,13 +196,23 @@ func (e *Engine) prepareAutoAssign(ctx context.Context, wf domain.WorkflowDefini
 		}
 	}
 	platformAdded := false
+	var probeErr error
 	compatible := candidates[:0]
 	for _, candidate := range candidates {
 		if (!candidate.shared && platformAdded) || !e.candidateSupportsSandbox(candidate, profile.Driver) {
 			continue
 		}
+		planned := wf
+		planned.ExecutorDefaults = candidate.executorDefaults
+		if err := e.preflightCodex(ctx, planned, domain.RunnerSandbox(profile), candidate.bind(ec), repositories); err != nil {
+			probeErr = err
+			continue
+		}
 		compatible = append(compatible, candidate)
 		platformAdded = platformAdded || !candidate.shared
+	}
+	if len(compatible) == 0 && probeErr != nil {
+		return nil, profile, "", probeErr
 	}
 	if len(compatible) == 0 {
 		return nil, profile, "", fmt.Errorf("没有在线执行机器支持此 LOOP 的沙箱 %s（%s），请启用兼容的沙箱或执行机器", profile.ID, profile.Driver)
@@ -253,7 +263,20 @@ func (e *Engine) submitAutoAssignRun(run domain.Run, candidates []autoAssignCand
 	return e.repo.EnqueueProjectAutoRun(run)
 }
 
-func (e *Engine) autoAssignPlan(run domain.Run, target string, runner *domain.Runner) (repo.AutoAssignPlan, bool) {
+// A promotion pass may evaluate many runs with the same sandbox. Reuse the
+// check only within that pass, keyed by execution machine, recipe, path and
+// authorization context. The next pass rechecks recovered or updated machines.
+type queuedCodexChecksKey struct{}
+
+type queuedCodexCheck struct {
+	runnerID, projectID, digest, builtin, path string
+	userID                                     int64
+	hasPath                                    bool
+}
+
+type queuedCodexChecks map[queuedCodexCheck]error
+
+func (e *Engine) autoAssignPlan(ctx context.Context, run domain.Run, target string, runner *domain.Runner) (repo.AutoAssignPlan, bool) {
 	wf, ec := run.WorkflowSnapshot, run.ExecutionContext
 	if wf.SandboxSnapshot == nil {
 		return repo.AutoAssignPlan{}, false
@@ -269,10 +292,38 @@ func (e *Engine) autoAssignPlan(run domain.Run, target string, runner *domain.Ru
 	for _, candidate := range candidates {
 		if candidate.bucket() == target && e.planAutoAssignCandidate(&candidate, wf, ec, run.RepositoryContexts()) == nil &&
 			e.candidateSupportsSandbox(candidate, wf.SandboxSnapshot.Profile.Driver) {
-			return repo.AutoAssignPlan{ExecutionContext: candidate.bind(ec), ExecutorDefaults: candidate.executorDefaults, EventMessage: message}, true
+			bound := candidate.bind(ec)
+			bound.RunID = run.ID
+			planned := wf
+			planned.ExecutorDefaults = candidate.executorDefaults
+			if err := e.preflightCodex(ctx, planned, wf.SandboxSnapshot, bound, run.RepositoryContexts()); err != nil {
+				continue
+			}
+			return repo.AutoAssignPlan{ExecutionContext: bound, ExecutorDefaults: candidate.executorDefaults, EventMessage: message}, true
 		}
 	}
 	return repo.AutoAssignPlan{}, false
+}
+
+// queuedCodexProbeTarget re-resolves a candidate on the API for a worker
+// without a local control socket. Never use a caller-supplied target for an
+// already bound run or bypass the project-auto eligibility checks.
+func (e *Engine) queuedCodexProbeTarget(run domain.Run, runnerID string) (domain.TelemetryContext, bool) {
+	ec, wf := run.ExecutionContext, run.WorkflowSnapshot
+	if run.Status != "queued" || run.AdmissionState != "queued" || run.IsWorkspace() ||
+		run.WorkflowID == domain.FreeCollaborationWorkflowID || ec.ParentRunID != "" || ec.WorkspaceRunID != "" ||
+		ec.ExecutionPinned || ec.ExecutionPool != domain.ExecutionPoolProjectAuto || ec.ExecutionMode != "" ||
+		ec.ExecutionRunnerID != "" || wf.SandboxSnapshot == nil || runnerID == "" {
+		return domain.TelemetryContext{}, false
+	}
+	for _, candidate := range e.autoAssignCandidates(ec, false) {
+		if candidate.runner.ID == runnerID &&
+			e.planAutoAssignCandidate(&candidate, wf, ec, run.RepositoryContexts()) == nil &&
+			e.candidateSupportsSandbox(candidate, wf.SandboxSnapshot.Profile.Driver) {
+			return candidate.bind(ec), true
+		}
+	}
+	return domain.TelemetryContext{}, false
 }
 
 func (e *Engine) checkAutoRunReachable(run domain.Run, now time.Time) string {
@@ -336,8 +387,13 @@ func (e *Engine) validateAutoAssignBinding(run domain.Run) error {
 }
 
 func (e *Engine) autoAssignEvaluator() *repo.AutoAssignEvaluator {
+	// The repository evaluates candidates before acquiring admission locks.
+	// Each actual Codex probe has its own time limit in checkSandboxCodex.
+	ctx := context.WithValue(context.Background(), queuedCodexChecksKey{}, make(queuedCodexChecks))
 	return &repo.AutoAssignEvaluator{
-		EvaluateAutoRun:       e.autoAssignPlan,
+		EvaluateAutoRun: func(run domain.Run, target string, runner *domain.Runner) (repo.AutoAssignPlan, bool) {
+			return e.autoAssignPlan(ctx, run, target, runner)
+		},
 		CheckAutoRunReachable: e.checkAutoRunReachable,
 		OnAutoRunFailed:       e.publish,
 	}

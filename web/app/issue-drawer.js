@@ -196,6 +196,7 @@ function renderIssueDetailTab(){
   const operations=state.issueDetailTab==='operations'?operationsPane(issue):'';
   const panes={conversations:'<div class="detail-empty">正在加载关联会话…</div>',overview:overviewPane(issue,data),operations,clarify:clarifyPane(issue,project),sop:sopPane(issue,data),artifacts:artifactsPane(data),delivery:deliveryPane(issue,data),acceptance:acceptancePane(issue,data),activity:activityPane(issue,data)};
   host.innerHTML=panes[state.issueDetailTab]||'<div class="detail-empty">暂无内容</div>';
+  host.querySelectorAll('[data-failure-parent]').forEach(card=>showIssueChildFailure(card,data));
   if(!issueProjectWritable(issue.projectId)){
     const writes=['edit-issue','delete-issue','close-issue','reopen-issue','pause-run','resume-run',
       'dispatch-issue','retrigger-issue','rerun-from-here','pass-node','no-sop-bind','no-sop-run',
@@ -996,20 +997,76 @@ function issueRunWritable(issue,run){
   return issueProjectWritable(issue.projectId)&&canDecideRun(run)&&!run?.cancelRequested&&
     !issueManuallyClosed(issue)&&!issueExecutionBlocked(issue)&&!clarificationNeedsConfirm(issue);
 }
-// Only display known explanations. Error text, gate findings and output may contain credentials.
+function issueFailureAccessible(issue,run){
+  const ctx=run?.executionContext;
+  return !!issue.id&&!!issue.projectId&&ctx?.issueId===issue.id&&ctx.projectId===issue.projectId&&
+    (!state.authRequired||!!state.currentUser?.id)&&issueProjectWritable(issue.projectId)&&canDecideRun(run);
+}
+// Only display known explanations. Never copy diagnostics, gate findings or output into the drawer.
+function issueFailureAdvice(result){
+  if(result?.status!=='failed')return null;
+  const known=runRecoveryGuidance(result.recoveryState==='none'?{...result,recoveryState:''}:result);
+  if(known)return known;
+  if(['fail','rework'].includes(result.gateResult?.decision))return {
+    reason:lfT('节点未通过验收。','The step did not pass review.'),
+    next:lfT('核对验收条件和本轮产物，修正未通过项。','Review the criteria and outputs and fix the unmet checks.')
+  };
+  // A dispatch wrapper may precede the preflight error. Ignore subsequent log lines.
+  const error=String(result.error||'').split(/[\r\n]/,1)[0];
+  const legacy=error.includes('Codex CLI 版本未知或过低，无法确认工具级审批支持');
+  const detail=legacy?'':error.match(/Codex 工具级审批预检失败：(.+)/)?.[1]||'';
+  const measured=detail.match(/^沙箱 CLI 版本过低（实测 (0\.\d{1,6}\.\d{1,6})）/);
+  if(detail.startsWith('沙箱镜像未就绪'))return {
+    reason:lfT('沙箱镜像未就绪，无法检查 Codex CLI 版本。','The sandbox image is unavailable, so the Codex CLI version could not be checked.'),
+    next:lfT('请先在执行机器上准备流程指定的沙箱镜像。','Prepare the configured sandbox image on the runner first.')
+  };
+  if(detail.startsWith('执行机器不支持沙箱版本预检'))return {
+    reason:lfT('执行机器无法检查沙箱内的 Codex 工具审批能力。','The runner cannot check Codex tool approval support in the sandbox.'),
+    next:lfT('更新执行器及配套的沙箱辅助程序后重新发起流程。','Update the runner and sandbox helper, then start a new run.')
+  };
+  if(!legacy&&!measured&&!detail.startsWith('沙箱 CLI 版本未知'))return null;
+  return {
+    reason:measured?
+      lfT(`沙箱实测 Codex CLI ${measured[1]}，低于工具审批所需版本。`,`The detected sandbox Codex CLI version ${measured[1]} is too old for tool approvals.`):
+      lfT('无法确认 Codex CLI 版本满足工具审批要求。','Could not confirm that the Codex CLI version supports tool approvals.'),
+    next:lfT('检查实际执行环境中的 Codex CLI，确保使用 0.177.4 或更高的稳定 0.x 版本。更新沙箱后重新发起流程。','Check the Codex CLI in the execution environment. Use a stable 0.x release from 0.177.4 onward and start a new run after updating the sandbox.')
+  };
+}
+// Use a fresh authorized response. Update only the explanation so typed retry notes survive.
+async function showIssueChildFailure(card,data){
+  const {issue,run}=data;
+  const parent=run?.id===card.dataset.failureParent?run:cachedRun(card.dataset.failureParent);
+  if(!issueFailureAccessible(issue,parent)||parent.status!=='failed')return;
+  const nodeId=failedNodeId(parent),childId=parent.nodes[nodeId]?.childRunId;
+  if(!childId)return;
+  const userId=state.currentUser?.id;
+  let child;
+  try{child=await api(`/api/runs/${encodeURIComponent(childId)}`,{silent:true})}catch{return}
+  if(!card.isConnected||!state.drawerOpen||state.issueDetailData!==data||state.currentUser?.id!==userId||
+     parent.status!=='failed'||parent.nodes[nodeId]?.childRunId!==childId||
+     !issueFailureAccessible(issue,parent)||!issueFailureAccessible(issue,child)||
+     child.id!==childId||child.status!=='failed'||child.executionContext.parentRunId!==parent.id||
+     child.executionContext.parentNodeId!==nodeId)return;
+  const focus=childRunFocus(child);
+  if(focus?.status!=='failed'||!focus.node)return;
+  const advice=issueFailureAdvice(child.nodes[focus.node.id]);
+  if(!advice)return;
+  card.querySelector('[data-failure-reason]').textContent=advice.reason;
+  card.querySelector('[data-failure-next]').textContent=advice.next;
+}
 function issueFailureHTML(issue,run,lane){
   const id=failedNodeId(run),node=failedNodeDef(run);
   const result=run.nodes?.[id];
-  const guidance=runRecoveryGuidance(result);
+  const accessible=issueFailureAccessible(issue,run);
+  const guidance=accessible&&runRecoveryGuidance(result);
   const writable=issueRunWritable(issue,run);
   const retry=writable&&run.status==='failed'&&!!id&&(!runRecoveryKind(result)||!!guidance);
   const assignee=userDisplay(userById(lane?.assigneeUserId))||issueAssigneeName(issue)||lfT('未指定','Unassigned');
   const title=node?.name||lane?.stages?.find(n=>id?n.nodeId===id:n.status==='failed')?.name||id||lfT('未定位到失败节点','Failed step unknown');
-  const gateFailed=['fail','rework'].includes(result?.gateResult?.decision);
-  const reason=guidance?.reason||(gateFailed?lfT('节点未通过验收。','The step did not pass review.'):
-    lfT('没有可确认的具体原因。','No specific cause was confirmed.'));
-  const next=guidance?.next||(gateFailed?lfT('核对验收条件和本轮产物，修正未通过项。','Review the criteria and outputs and fix the unmet checks.'):
-    lfT('请由项目成员查看运行记录，核对输入和执行环境。','Ask a project member to check the run history, inputs and environment.'));
+  const advice=accessible&&issueFailureAdvice(result);
+  const lookup=accessible&&!advice&&result?.childRunId&&run.status==='failed'&&node?.type==='sop';
+  const reason=advice?.reason||lfT('没有可确认的具体原因。','No specific cause was confirmed.');
+  const next=advice?.next||lfT('请由项目成员查看运行记录，核对输入和执行环境。','Ask a project member to check the run history, inputs and environment.');
   const availability=retry?lfT('可从失败节点重试，保留已完成的上游步骤。','Retry is available. Completed upstream steps are preserved.'):
     !issueProjectWritable(issue.projectId)||!canDecideRun(run)?lfT('当前权限只读，请联系有执行权限的项目成员。','Read only. Contact a project member with execution access.'):
     runFailurePhase(run)?lfT('运行尚未结束，暂不能重试。','The run is still in progress. Retry is unavailable.'):
@@ -1017,9 +1074,9 @@ function issueFailureHTML(issue,run,lane){
   // Keep the existing recovery actions without attaching raw diagnostics to the drawer.
   const controls=retry?(guidance&&node?failedNodeRecoveryCalloutHTML(run.id,node,{status:'failed',failureKind:runRecoveryKind(result)},{run}):
     failedResumePanelHTML(run)):'';
-  return `<section class="req-failure">
+  return `<section class="req-failure"${lookup?` data-failure-parent="${escapeHTML(run.id)}"`:''}>
     <strong>${lfT('执行失败','Execution failed')} · <span data-i18n-data>${escapeHTML(title)}</span></strong>
-    ${retry&&guidance&&node?'':`<p>${reason}</p><p>${lfT('下一步','Next step')} · ${next}</p>`}
+    ${retry&&guidance&&node?'':`<p data-failure-reason>${reason}</p><p>${lfT('下一步','Next step')} · <span data-failure-next>${next}</span></p>`}
     <p>${lfT('跟进人','Assigned to')} · <span data-i18n-data>${escapeHTML(assignee)}</span></p><p>${availability}</p>
     ${controls}</section>`;
 }

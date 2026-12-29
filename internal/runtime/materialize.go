@@ -201,11 +201,20 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	if options.BrowserMCP != nil {
 		mergedMCP = append(mergedMCP, *options.BrowserMCP)
 	}
+	if options.prototype != nil && (options.CodexMCPPolicy == nil || !options.CodexMCPPolicy.BrowserVerification ||
+		ex.Kind != "codex" || driver != "docker" || options.NodeID != "ui") {
+		return compiled, fmt.Errorf("原型验证上下文不匹配")
+	}
 	compiled.HasMCP = len(mergedMCP) > 0
 	if hint := mcpUsageHint(ex.Kind, mergedMCP, lang); hint != "" {
 		browserHint := browserUsageHint(mergedMCP, lang)
 		if p := options.CodexMCPPolicy; p != nil && p.BrowserVerification {
 			browserHint = lang.Text("\n浏览器验证仅限导航、等待、页面快照和截图。需点击、填写或提交时请交由人工确认。\n", "\nUse the browser only for navigation, waiting, snapshots and screenshots. Leave clicks, data entry and submissions for human review.\n")
+		}
+		if options.prototype != nil {
+			browserHint = lang.Text(
+				"\n共享浏览器仅可导航、等待、快照、截图。仅本次演示允许在独立断网的 loopforge-prototype 工具中用假数据交互。用 prototype_open 打开 "+prototypePath+"。修改保存后再次调用 prototype_open 读取最新版本，控件引用和存储会重置。按快照 ref 点击、填写、选择，点击提交按钮或按 Enter 仅触发页内模拟。用 1280、1600 两种宽度复核。若操作期间文件变化，丢弃该结果并重新打开。按 SHA256 和 generation 区分实测动作与页面结果，旧版只记历史，仅最终同版复测可作验收。禁止真实资料、外部地址、绕过或虚报通过。工具：",
+				"\nThe shared browser remains read-only. Use synthetic data only in the offline loopforge-prototype tools. Use prototype_open to open "+prototypePath+" and reopen after each edit. Refs and storage reset. Use snapshot refs and submit locally by clicking or pressing Enter. Verify at widths 1280 and 1600. Discard interrupted actions and reopen. Group actual results by SHA256 and generation. Only retests on the final version count. Earlier results are historical. No real data, external URLs or bypasses. Tools: ") + strings.Join(prototypeTools, ", ") + "\n"
 		}
 		content = append(content, []byte("\n"+hint+browserHint)...)
 		if err := os.WriteFile(agentSystemPath, content, 0o600); err != nil {
@@ -231,6 +240,11 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		return compiled, err
 	}
 	provider := providerForKind(ex.Kind)
+	// The one-use stdio endpoint belongs only to this invocation. Keep its
+	// arguments out of the shared MCP catalog and workspace configuration.
+	if options.prototype != nil {
+		runtimeMCP = append(runtimeMCP, *options.prototype)
+	}
 	err = provider.Materialize(&providerMaterializeContext{
 		Workspace: workspace, AgentID: agentID, AgentRel: agentRel, RuntimeRel: runtimeRel,
 		ConfigRoot: configRoot, AgentRoot: agentRoot, Content: content, SkillPaths: skillPaths,

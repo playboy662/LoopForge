@@ -10,7 +10,7 @@ checks = [
     ('npm', ['npm', '--version'], r'\d+\.\d+\.\d+'),
     ('python', ['python3', '--version'], r'Python 3\.'),
     ('mysql-client', ['mysql', '--version'], r'(?:mysql|mariadb)'),
-    ('codex', ['codex', '--version'], r'codex-cli 0\.171\.0'),
+    ('codex', ['codex', '--version'], r'(?m)^codex-cli 0\.177\.4$'),
     ('git', ['git', '--version'], r'git version'),
     ('ripgrep', ['rg', '--version'], r'ripgrep'),
 ]

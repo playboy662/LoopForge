@@ -83,7 +83,7 @@ const runnerWorkspaceRootPending=new Set();
 const runnerRenamePending=new Set();
 const runnerPrivilegedSandboxPending=new Map();
 let runnerRuntimeMenu=null,runnerRuntimeTrigger=null;
-async function refreshRunners(silent){
+async function refreshRunners(silent,signal){
   const request=++runnerRefreshRequest;
   const projectId=currentProject()?.id||'';
   const query=projectId?`?projectId=${encodeURIComponent(projectId)}`:'';
@@ -91,10 +91,11 @@ async function refreshRunners(silent){
   void ensureRunnerBindCode(silent);
   try{
     const [runners,def]=await Promise.all([
-      api('/api/runners'+(query||'?mine=1'),{silent:true}),
-      api('/api/runners/default'+query,{silent:true})
+      api('/api/runners'+(query||'?mine=1'),{silent:true,signal}),
+      api('/api/runners/default'+query,{silent:true,signal})
     ]);
-    if(request!==runnerRefreshRequest||projectId!==(currentProject()?.id||''))return;
+    if(projectId!==(currentProject()?.id||''))return;
+    if(request!==runnerRefreshRequest)return runners;
     state.runners=runners||[];
     state.runnerProjectId=projectId;
     state.defaultRunnerId=def?.runnerId||'';
@@ -106,7 +107,8 @@ async function refreshRunners(silent){
     state.minRunnerVersion=def?.minRunnerVersion||'';
     state.minPrivilegedSandboxRunnerVersion=def?.minPrivilegedSandboxRunnerVersion||'';
     renderRunnersView();
-  }catch(e){if(!silent)toast(e.message)}
+    return state.runners;
+  }catch(e){if(signal)throw e;if(!silent)toast(e.message)}
 }
 // 接入命令携带一次性绑定码（10 分钟有效）：复制即用，无需先创建访问密钥。
 async function ensureRunnerBindCode(silent){
@@ -243,20 +245,108 @@ function runnerAuthHTML(runtime,key,busy,shared){
   const keyHelp=supportsLogin?'':`<button class="runner-auth-tip" type="button" data-runner-key-help="${runtime.provider}" aria-label="${runnerCLILabels[runtime.provider]} ${lfT('API Key 说明','API Key help')}" aria-haspopup="dialog" title="${escapeHTML(runnerKeyDescription(runtime.provider))}"><span aria-hidden="true">?</span></button>`;
   return `<span class="runner-auth-fixed"${title}><span>${runnerAuthLabel[mode]}</span>${keyHelp}</span>`;
 }
+const runnerScans=new Set();
+const runnerAuthChecks=new Map();
+function runnerAuthCheckKey(r,rt){
+  return JSON.stringify([state.currentUser?.id,r.id,rt.provider,runnerRuntimeAuthMode(rt),rt.detectedAt,rt.binaryPath,rt.version]);
+}
+const runnerRescanVersion='0.13.14';
+function runnerDiscoveredCLIs(r){
+  return (r.runtimes||[]).filter(rt=>runnerCLILabels[rt.provider]);
+}
+function runnerScanTime(r){
+  return r?.runtimes?.find(rt=>rt.detectedAt)?.detectedAt;
+}
+function runnerScanHTML(r,shared){
+  const at=runnerScanTime(r);
+  const time=at&&Number.isFinite(Date.parse(at))?new Date(at).toLocaleString():lfT('未知','Unknown');
+  const online=r.status==='online',supported=runnerVersionAtLeast(r.runnerVersion,runnerRescanVersion);
+  const busy=runnerScans.has(r.id);
+  const hint=!online?lfT('机器离线','Offline'):!supported?lfT('请升级至 Runner 0.13.14 或更高版本','Upgrade to Runner 0.13.14 or later'):'';
+  const icon=busy?'<svg class="agent-icon harness-icon" data-icon="arc-spinner" data-icon-motion="busy" width="14" height="14" aria-hidden="true" focusable="false"></svg>':huiIcon('refresh');
+  return `<div class="runner-scan">
+    <span>${lfT('最近检测','Last scan')} <time>${escapeHTML(time)}</time></span>
+    ${shared?'':`<button type="button" class="button ghost runner-check-update" data-runner-rescan="${escapeHTML(r.id)}" aria-busy="${busy}" ${busy?`aria-label="${lfT('正在检测 CLI','Scanning CLIs')}"`:''} ${!online||!supported||busy?'disabled':''}>${icon}${lfT('重新检测 CLI','Rescan CLIs')}</button>
+    ${hint?`<span role="status">${hint}</span>`:''}`}
+  </div>`;
+}
+async function rescanRunner(id,notify=false){
+  if(runnerScans.has(id))return;
+  const previous=runnerScanTime(state.runners.find(r=>r.id===id));
+  runnerScans.add(id);
+  // Allow the server's 80-second scan and heartbeat deadline, then refresh the list.
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),90000);
+  try{
+    renderRunnersView();
+    const result=await api(`/api/runners/${encodeURIComponent(id)}/rescan`,{method:'POST',silent:true,signal:controller.signal});
+    if(result?.status!=='scanned')throw new Error(lfT('未收到检测结果','Missing scan result'));
+    const runners=await refreshRunners(true,controller.signal);
+    const runner=runners?.find(r=>r.id===id);
+    if(!notify||!runner||controller.signal.aborted)return;
+    const count=runnerDiscoveredCLIs(runner).length,name=runner.name||id;
+    // Empty inventories carry no timestamp. The targeted POST confirms the heartbeat.
+    if(runner.runtimes?.length&&!(Date.parse(runnerScanTime(runner))>(Date.parse(previous)||0)))return;
+    toast(lfT(`${name} 检测完成，发现 ${count} 个 CLI`,`${name} scan complete, ${count} CLI${count===1?'':'s'} found`),'ok',2600,{data:true});
+  }catch(err){
+    toast(controller.signal.aborted?lfT('检测超时，请重试','Scan timed out. Retry.'):err.message,'err',5000);
+  }finally{
+    clearTimeout(timer);
+    runnerScans.delete(id);
+    renderRunnersView();
+  }
+}
+const runnerInstallCommands={
+  'claude-code':['claude','@anthropic-ai/claude-code'],codex:['codex','@openai/codex'],
+  codebuddy:['codebuddy','@tencent-ai/codebuddy-code'],opencode:['opencode','opencode-ai'],
+  cursor:['cursor-agent','https://cursor.com/install'],agy:['agy','https://antigravity.google/cli/install.sh'],
+  kimi:['kimi','@moonshot-ai/kimi-code'],pi:['pi','@earendil-works/pi-coding-agent'],
+  dsh:['dsh','@deepseek-ai/dsh@0.2.2-rc.1'],zcode:['zcode','']
+};
+function runnerInstallHTML(r){
+  const missing=Object.keys(runnerCLILabels).filter(p=>!r.runtimes?.some(rt=>rt.provider===p));
+  if(!missing.length)return '';
+  return `<div class="runner-install">
+    <label>${lfT('未检测到','Not detected')}<select class="runner-auth-select" aria-label="${lfT('选择未检测到的 CLI','Choose an undetected CLI')}">${missing.map(p=>`<option value="${p}">${runnerCLILabels[p]}</option>`).join('')}</select></label>
+    <button type="button" class="button ghost small" data-runner-install="${escapeHTML(r.id)}">${lfT('安装指引','Install guide')}</button>
+  </div>`;
+}
+async function runnerInstallGuide(r,provider){
+  const [binary,source]=runnerInstallCommands[provider];
+  const target=r.name||r.id;
+  const steps=source.startsWith('https:')?lfT('从官方地址获取并检查安装脚本','Review the official installer')+' '+source:
+    source?'npm install -g '+source:lfT('请使用官方 ZCode 客户端提供的 CLI，避免安装同名包。','Use the CLI bundled with official ZCode. Avoid namesake packages.');
+  const canScan=r.status==='online'&&runnerVersionAtLeast(r.runnerVersion,runnerRescanVersion);
+  const message=lfT(`目标机器「${target}」\n请在这台机器上按 Runner 的运行账号和环境操作。平台不会远程安装。\n\n${steps}\n${binary} --version\n\n确保命令位于 Runner 的 PATH 或其 HOME 下的 .local/bin。已安装时先检查路径。安装后重新检测 CLI。`,
+    `Target machine: ${target}\nUse the Runner service account and environment on this machine. No remote install will run.\n\n${steps}\n${binary} --version\n\nUse the Runner PATH or .local/bin under its HOME. Check the path first if already installed. Rescan when ready.`);
+  const title=runnerCLILabels[provider]+' · '+lfT('安装指引','Install guide');
+  if(!canScan)return afAlert({title,message});
+  if(await afConfirm({title,message,messageData:true,confirmText:lfT('已安装，重新检测','Installed, rescan'),info:true}))await rescanRunner(r.id);
+}
+
 function runnerRuntimeHTML(runner,runtime,shared){
   const provider=runtime.provider,label=runnerCLILabels[provider];
   const key=`${runner.id}|${provider}`,safeKey=escapeHTML(key);
   const testing=runnerRuntimeTests.has(key),updating=runnerMaintenancePending.has(key);
   const busy=testing||updating||runnerAuthChanges.has(key);
   const disabled=runtime.status==='disabled';
+  const path=shared?'':runtime.binaryPath||'';
+  const detail=shared?runtime.version:runtime.version||runtime.binaryPath;
+  const mode=shared?'personal':runnerRuntimeAuthMode(runtime);
+  const checked=!shared&&runnerAuthChecks.get(key)===runnerAuthCheckKey(runner,runtime);
+  const auth=mode==='personal'&&!runnerPersonalCredentialConfigured(provider)?lfT('未配置密钥 · 未验证','No key · Unverified'):
+    checked?lfT('本次认证测试通过','Auth test passed'):lfT('认证未验证','Auth unverified');
   const icon=window.AgentFlowAssistantModels?.cliIcon(provider);
   return `<div class="runner-runtime-row ${disabled?'off':''}">
     <label class="runner-runtime-label">
       <input type="checkbox" data-runner-cli="${safeKey}" ${disabled?'':'checked'} ${shared?'disabled':''} aria-label="${lfT('启用','Enable')} ${label}">
       <span class="runner-runtime-icon ${provider}" aria-hidden="true">${icon?`<img src="${icon}" alt="">`:''}</span>
-      <span class="runner-runtime-name"><b>${label}</b><small title="${escapeHTML(runtime.binaryPath||'')}">${escapeHTML(runtime.version||runtime.binaryPath||lfT('已发现','Detected'))}</small></span>
+      <span class="runner-runtime-name"><b>${label}</b><small title="${escapeHTML(path)}">${escapeHTML(detail||lfT('已发现','Detected'))}</small></span>
     </label>
     ${runnerAuthHTML(runtime,key,busy,shared)}
+    <div class="runner-cli-state">
+      <span>${lfT('已安装','Installed')} · ${disabled?lfT('已停用','Disabled'):lfT('已启用','Enabled')} · ${auth}</span>
+      ${path?`<code data-i18n-data>${escapeHTML(path)}</code>`:''}
+    </div>
     ${shared?'':`<button class="runner-more" type="button" data-runner-runtime-menu="${safeKey}" aria-label="${label} ${lfT('更多操作','more actions')}" aria-haspopup="menu" aria-expanded="false" aria-busy="${testing||updating}">${huiIcon(testing||updating?'arc-spinner':'more-horizontal')}</button>`}
   </div>`;
 }
@@ -492,6 +582,8 @@ function renderRunnersView(){
   }
   const focusedMenu=document.activeElement?.dataset.runnerRuntimeMenu;
   const focusedUpdate=document.activeElement?.dataset.runnerCheckUpdate;
+  const focusedScan=document.activeElement?.dataset.runnerRescan;
+  const installChoices=new Map([...list.querySelectorAll('[data-runner-install]')].map(btn=>[btn.dataset.runnerInstall,btn.parentNode.querySelector('select').value]));
   const focusedShare=document.activeElement?.dataset.runnerShare;
   const focusedWorkspaceRoot=document.activeElement?.dataset.runnerWorkspaceRoot;
   const focusedRename=document.activeElement?.dataset.runnerRename;
@@ -506,7 +598,7 @@ function renderRunnersView(){
   }
   const runnerCards=runners.map(r=>{
     const isDefault=r.id===defaultId;
-    const discoveredCLIs=(r.runtimes||[]).filter(rt=>runnerCLILabels[rt.provider]);
+    const discoveredCLIs=runnerDiscoveredCLIs(r);
     const shared=!own(r);
     const isPersonalDefault=r.id===personalDefaultId;
     const isProjectDefault=r.id===projectDefaultId;
@@ -544,8 +636,10 @@ function renderRunnersView(){
         <div class="runner-head-actions">${runnerStatusLabel(r.status,r.lastSeenAt)}${shared?'':`<button class="button ghost runner-check-update" type="button" data-runner-check-update="${escapeHTML(r.id)}" ${r.status!=='online'?'disabled':checking?'aria-disabled="true"':''}>${huiIcon(checking?'arc-spinner':'refresh')}${checking?lfT('处理中…','Working…'):lfT('检查更新','Check for updates')}</button>`}</div>
       </div>
       <div class="runner-runtime-list${shared?' is-shared':''}">
+        ${runnerScanHTML(r,shared)}
         ${cliRows?`<div class="runner-runtime-heading"><span>CLI</span><button class="runner-auth-help" type="button" data-runner-auth-help aria-label="${lfT('模型认证说明','Model authentication help')}" aria-haspopup="dialog">${lfT('模型认证','Model auth')} ${huiIcon('info')}</button></div>`:''}
         ${cliSection}
+        ${shared?'':runnerInstallHTML(r)}
       </div>
       <div class="runner-card-foot">
         <div class="runner-card-settings">${settingsItems}</div>
@@ -614,13 +708,23 @@ function renderRunnersView(){
     btn.onkeydown=e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();showRunnerRuntimeMenu(btn,e.key==='ArrowUp')}};
     if(btn.dataset.runnerRuntimeMenu===focusedMenu)btn.focus({preventScroll:true});
   });
+  list.querySelectorAll('[data-runner-rescan]').forEach(btn=>{
+    btn.onclick=()=>rescanRunner(btn.dataset.runnerRescan,true);
+    if(!btn.disabled&&btn.dataset.runnerRescan===focusedScan)btn.focus({preventScroll:true});
+  });
+  list.querySelectorAll('[data-runner-install]').forEach(btn=>{
+    const id=btn.dataset.runnerInstall,select=btn.parentNode.querySelector('select');
+    const choice=installChoices.get(id);
+    if([...select.options].some(option=>option.value===choice))select.value=choice;
+    btn.onclick=()=>runnerInstallGuide(runners.find(r=>r.id===id),select.value);
+  });
   list.querySelectorAll('[data-runner-check-update]').forEach(btn=>{
     btn.onclick=()=>checkRunnerUpdate(btn.dataset.runnerCheckUpdate);
     if(!btn.disabled&&btn.dataset.runnerCheckUpdate===focusedUpdate)btn.focus({preventScroll:true});
   });
   [platformHost,list].forEach(el=>el&&window.AgentFlowHarnessIcons?.hydrate?.(el));
   if(!runnerRefreshTimer)runnerRefreshTimer=setInterval(()=>{
-    if(!document.hidden&&activeViewName()==='runners'&&!runnerRuntimeTrigger&&!$('#confirmModal.open')&&!document.activeElement?.matches?.('[data-runner-run-limit],[data-platform-run-limit],[data-runner-auth],[data-runner-key-help]'))refreshRunners(true);
+    if(!document.hidden&&activeViewName()==='runners'&&!runnerRuntimeTrigger&&!$('#confirmModal.open')&&!document.activeElement?.matches?.('[data-runner-run-limit],[data-platform-run-limit],[data-runner-auth],[data-runner-key-help],.runner-install select,[data-runner-install]'))refreshRunners(true);
   },15000);
 }
 async function editRunnerName(runner){
@@ -756,6 +860,7 @@ async function runnerRuntimeRequest(runnerId,provider,status){
 }
 async function setRunnerRuntimeAuth(runnerId,provider,authMode){
   const key=`${runnerId}|${provider}`;
+  runnerAuthChecks.delete(key);
   runnerAuthChanges.set(key,authMode);
   renderRunnersView();
   try{
@@ -774,10 +879,15 @@ async function setRunnerRuntimeAuth(runnerId,provider,authMode){
 async function testRunnerRuntime(runnerId,provider){
   const key=`${runnerId}|${provider}`;
   if(runnerRuntimeTests.has(key)||runnerAuthChanges.has(key))return;
+  const runner=state.runners.find(r=>r.id===runnerId);
+  const runtime=runner?.runtimes?.find(rt=>rt.provider===provider);
+  const check=runtime&&runnerAuthCheckKey(runner,runtime);
+  runnerAuthChecks.delete(key);
   runnerRuntimeTests.add(key);
   renderRunnersView();
   try{
     await api('/api/runners/runtimes/test',{method:'POST',silent:true,body:JSON.stringify({runnerId,provider})});
+    if(check)runnerAuthChecks.set(key,check);
     toast(lfT(`${runnerCLILabels[provider]} 测试通过`,`${runnerCLILabels[provider]} test passed`),'ok');
   }catch(err){toast(`${runnerCLILabels[provider]}：${err.message}`,'err',5000)}
   finally{

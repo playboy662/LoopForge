@@ -231,8 +231,7 @@ func (h *runnersHandlers) runners(c *gin.Context) {
 		list := domain.PublicRunners(h.repo.Runners())
 		if !signedIn {
 			for i := range list {
-				list[i].SharedProjectIDs = nil
-				list[i].LoginModels = nil
+				list[i] = runnerViewForUser(list[i], 0)
 			}
 		}
 		c.JSON(http.StatusOK, list)
@@ -292,6 +291,7 @@ func runnerViewForUser(runner domain.Runner, userID int64) domain.Runner {
 	runner.SharedProjectIDs = nil
 	runner.LoginModels = nil
 	runner.Labels = nil
+	runner.Runtimes = slices.Clone(runner.Runtimes)
 	for i := range runner.Runtimes {
 		runner.Runtimes[i].BinaryPath = ""
 		runner.Runtimes[i].AuthMode = domain.RuntimeAuthPersonal

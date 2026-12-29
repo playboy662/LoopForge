@@ -3444,3 +3444,17 @@ html[data-theme="dark"] #runnersView .runner-runtime-icon:is(.codex,.claude-code
 
 #runsView .run-brief{font-size:13px;color:var(--rl-muted);margin-top:4px}
 #runsView button.run-ref{background:none;border:0;padding:0;color:var(--rl-focus);cursor:pointer;font:inherit}
+
+/* CLI inventory, operator actions and the authentication source are independent. */
+#runnersView :is(.runner-scan,.runner-install,.runner-install label){display:flex;align-items:center;flex-wrap:wrap;min-width:0;gap:6px;font-size:12px;color:var(--rv-muted)}
+#runnersView :is(.runner-scan,.runner-install){justify-content:space-between;padding:9px 0}
+#runnersView .runner-scan [data-runner-rescan]{flex:none;margin-inline-start:auto}
+/* Disabled buttons suppress Harness animations. Keep only the active scan spinning. */
+@media (prefers-reduced-motion:no-preference){
+  #runnersView [data-runner-rescan][aria-busy=true] .motion-target{animation:agentIconBusyTurn 850ms linear infinite!important}
+}
+#runnersView .runner-scan [role=status]{flex-basis:100%}
+#runnersView .runner-install select{width:auto;max-width:100%}
+#runnersView .runner-cli-state{grid-column:1/-1;grid-row:2;display:grid;gap:3px;min-width:0;padding-bottom:8px;color:var(--rv-muted);font-size:11px}
+#runnersView .runner-cli-state code{overflow-wrap:anywhere;user-select:text;color:var(--rv-muted-2);font:11px/1.4 var(--hui-mono,monospace)}
+#runnersView .runner-runtime-row{padding-top:8px;row-gap:5px}

@@ -15,6 +15,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/managedcli"
+	"agentflow/internal/runtime"
 )
 
 // providerSpec maps a platform executor kind to the local CLI binary the
@@ -85,15 +86,41 @@ func extraSearchPaths() []string {
 	return paths
 }
 
+// HostCLIOverrides reads only named entries from the service environment,
+// before loading any workspace .env. No login shell or foreign HOME is used.
+func HostCLIOverrides() (map[string]string, error) {
+	out := map[string]string{}
+	for _, spec := range defaultProviders {
+		if path := runtime.NativeCLIOverride(spec.Kind); path != "" {
+			if !filepath.IsAbs(path) {
+				return nil, fmt.Errorf("%s CLI override requires an absolute path", spec.Kind)
+			}
+			out[spec.Kind] = filepath.Clean(path)
+		}
+	}
+	return out, nil
+}
+
 // lookupCLI resolves a binary name against PATH first, then the common
 // user-local installation directories.
 func lookupCLI(binary string) (string, bool) {
-	if path, err := exec.LookPath(binary); err == nil && strings.TrimSpace(path) != "" {
+	if filepath.IsAbs(binary) {
+		info, err := os.Stat(binary)
+		if err != nil || !info.Mode().IsRegular() || (goruntime.GOOS != "windows" && info.Mode().Perm()&0002 != 0) {
+			return "", false
+		}
+		path, err := exec.LookPath(binary)
+		if err != nil {
+			return "", false
+		}
+		return path, true
+	}
+	if path, err := exec.LookPath(binary); err == nil && filepath.IsAbs(path) {
 		return path, true
 	}
 	for _, dir := range extraSearchPaths() {
 		candidate := filepath.Join(dir, binary)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		if _, err := exec.LookPath(candidate); err == nil {
 			return candidate, true
 		}
 	}
@@ -124,7 +151,8 @@ func detectRuntimes(ctx context.Context, extraBinaries map[string]string, invent
 		if !managed {
 			binary = spec.Binary
 		}
-		if explicit := strings.TrimSpace(extraBinaries[spec.Kind]); explicit != "" {
+		explicit := strings.TrimSpace(extraBinaries[spec.Kind])
+		if explicit != "" {
 			binary, managed = explicit, false
 		}
 		path, ok := lookupCLI(binary)
@@ -142,7 +170,7 @@ func detectRuntimes(ctx context.Context, extraBinaries map[string]string, invent
 		capabilities := []string{"non_interactive"}
 		if managed && slices.Contains(enabledProviders, spec.Kind) {
 			capabilities = append(capabilities, domain.RuntimeCapabilityManagedUpdate)
-		} else if !managed && spec.Update != "" {
+		} else if !managed && spec.Update != "" && explicit == "" {
 			// Inspect the installed CLI's subcommands only when asked to update.
 			capabilities = append(capabilities, domain.RuntimeCapabilityNativeUpdate)
 		}
@@ -207,6 +235,7 @@ func probeVersion(ctx context.Context, path string, flags []string, environments
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, path, append(append([]string{}, flags...), "--version")...)
+	cmd.WaitDelay = time.Second
 	if len(environments) > 0 && len(environments[0]) > 0 {
 		cmd.Env = os.Environ()
 		for key, value := range environments[0] {

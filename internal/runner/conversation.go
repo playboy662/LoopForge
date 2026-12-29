@@ -15,6 +15,21 @@ import (
 	"time"
 )
 
+func (d *Daemon) conversationBinary(provider string, inventory managedcli.Inventory) string {
+	if explicit := strings.TrimSpace(d.cfg.ExtraBinaries[provider]); explicit != "" {
+		path, _ := lookupCLI(explicit)
+		return path
+	}
+	if path, ok := inventory.BinaryFor(provider); ok {
+		return path
+	}
+	if path, ok := providerBinaryPath(d.currentRuntimes(), provider); ok {
+		return path
+	}
+	path, _ := lookupCLI(defaultProviderBinary(provider))
+	return path
+}
+
 var conversationKeyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (d *Daemon) conversationProcess(ctx context.Context, request domain.RunnerWorkspaceRequest) domain.RunnerWorkspaceResponse {
@@ -42,6 +57,12 @@ func (d *Daemon) conversationProcess(ctx context.Context, request domain.RunnerW
 			return domain.RunnerWorkspaceResponse{Status: 400, Code: domain.WorkspaceErrorConversationSetup, Error: "对话工作区只支持 Docker 或 native 沙箱"}
 		}
 	}
+	if req.Command != nil && request.RunID != "" && request.Sandbox.Profile.Driver == domain.SandboxDriverNative {
+		req.NativeBinary = d.conversationBinary(req.Command.Provider, nil)
+		if req.NativeBinary == "" {
+			return domain.RunnerWorkspaceResponse{Status: 400, Code: domain.WorkspaceErrorConversationProcess, Error: "执行机器未安装 CLI " + req.Command.Provider}
+		}
+	}
 	d.conversationMu.Lock()
 	forward := d.conversationForward
 	d.conversationMu.Unlock()
@@ -66,16 +87,7 @@ func (d *Daemon) conversationProcess(ctx context.Context, request domain.RunnerW
 			}
 			release := func() { _ = lease.Close() }
 			provider := req.Command.Provider
-			binary := strings.TrimSpace(d.cfg.ExtraBinaries[provider])
-			if binary == "" {
-				binary, _ = inventory.BinaryFor(provider)
-			}
-			if binary == "" {
-				binary, _ = providerBinaryPath(d.currentRuntimes(), provider)
-			}
-			if binary == "" {
-				binary, _ = lookupCLI(defaultProviderBinary(provider))
-			}
+			binary := d.conversationBinary(provider, inventory)
 			if binary == "" {
 				release()
 				return nil, nil, fmt.Errorf("执行机器未安装 CLI %s", provider)

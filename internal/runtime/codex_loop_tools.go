@@ -100,7 +100,7 @@ func PrepareLoopMCPAssets(ctx context.Context, assets domain.AgentAssetBundle, a
 		bound := project != "" && m.ProjectID == project && agent.ProjectID == project && slices.Contains(agent.MCPServers, m.ID) && m.Scope != "personal"
 		if p != nil {
 			id := safeID(m.ID)
-			if id == "" || seen[id] || id == BrowserMCPServerID || id == safeID(gateMCPServerID) {
+			if id == "" || seen[id] || id == BrowserMCPServerID || id == prototypeServer || id == safeID(gateMCPServerID) {
 				return assets, fmt.Errorf("Codex MCP 标识重复或与内置工具冲突，请检查角色绑定")
 			}
 			seen[id] = true
@@ -188,6 +188,9 @@ func appendCodexPolicy(compiled *compiledConfig, options InvocationOptions) erro
 			tools = map[string][]string{}
 		}
 		tools[BrowserMCPServerID] = []string{"browser_navigate", "browser_snapshot", "browser_take_screenshot", "browser_wait_for"}
+		if options.prototype != nil {
+			tools[prototypeServer] = prototypeTools
+		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(tools)) {
 		prefix := "mcp_servers." + safeID(id) + "."
@@ -210,18 +213,27 @@ func appendCodexPolicy(compiled *compiledConfig, options InvocationOptions) erro
 	return nil
 }
 
+const CodexToolMinimum = "0.177.4"
+
 // 0.177.4 is the oldest CLI validated here. Check the actual host/container
 // binary after path resolution. Fail closed when its capabilities are unknown.
 func checkCodexToolVersion(version string) error {
+	if SupportsCodexToolVersion(version) {
+		return nil
+	}
+	return fmt.Errorf("Codex CLI 版本未知或过低，无法确认工具级审批支持，请将执行机器升级至 %s 或更新版本", CodexToolMinimum)
+}
+
+func SupportsCodexToolVersion(version string) bool {
 	parts := strings.Split(NormalizeCLIVersion(version), ".")
 	if len(parts) == 3 && parts[0] == "0" {
 		minor, e1 := strconv.Atoi(parts[1])
 		patch, e2 := strconv.Atoi(parts[2])
 		if e1 == nil && e2 == nil && (minor > 177 || minor == 177 && patch >= 4) {
-			return nil
+			return true
 		}
 	}
-	return fmt.Errorf("Codex CLI 版本未知或过低，无法确认工具级审批支持，请将执行机器升级至 0.177.4 或更新版本")
+	return false
 }
 
 func CheckHostCodexTools(ctx context.Context, command CommandSpec) error {

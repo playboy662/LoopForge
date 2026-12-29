@@ -119,8 +119,11 @@ func (d *Daemon) taskManagedEnvironment(task domain.RunnerTask) map[string]strin
 
 func (d *Daemon) invocationExecutor(task domain.RunnerTask) domain.ExecutorDefinition {
 	executor := task.Invocation.Executor
-	if binary, ok := d.managedBinary(task); ok {
-		executor.Binary = binary
+	// Keep explicit workflow binaries and container paths unchanged.
+	if !strings.EqualFold(runnerTaskSandboxDriver(task), "docker") && (executor.Binary == "" || executor.Binary == defaultProviderBinary(task.Provider)) {
+		if binary, ok := d.taskProviderBinary(task); ok {
+			executor.Binary = binary
+		}
 	}
 	return executor
 }

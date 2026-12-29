@@ -498,6 +498,14 @@ func (e *Engine) Retry(runID, nodeID, reason, humanContext string, expected ...N
 
 // RetryContext reuses the caller's workspace lease while restoring a reclaimed run.
 func (e *Engine) RetryContext(ctx context.Context, runID, nodeID, reason, humanContext string, expected ...NodeExpectation) error {
+	if r, ok := e.repo.RunState(runID); ok {
+		if err := CheckRetryTarget(r, nodeID, expected); err != nil {
+			return err
+		}
+		if err := e.preflightRetryCodex(ctx, r, nodeID); err != nil {
+			return err
+		}
+	}
 	if err := e.retryContext(ctx, runID, nodeID, reason, humanContext, "", expected...); err != nil {
 		return err
 	}

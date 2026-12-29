@@ -37,7 +37,18 @@ esac
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	d := &Daemon{cfg: Config{ExtraBinaries: map[string]string{"cursor": binary}}, heartbeatWake: make(chan struct{}, 1)}
+	// Exercise ordinary PATH discovery. An explicit host override is not an
+	// installation the daemon may update, and other real host CLIs must not run.
+	overrides := map[string]string{}
+	for _, spec := range defaultProviders {
+		if spec.Kind != "cursor" {
+			overrides[spec.Kind] = filepath.Join(dir, "absent", spec.Binary)
+		}
+	}
+	// Discovery must not reread a stale environment variable after choosing the
+	// actual installation from the frozen configuration and PATH.
+	t.Setenv("AGENTFLOW_CURSOR_BIN", filepath.Join(dir, "unused"))
+	d := &Daemon{cfg: Config{ExtraBinaries: overrides}, heartbeatWake: make(chan struct{}, 1)}
 	d.refreshRuntimes(ctx)
 	rt, ok := d.cliUpdateRuntime("cursor")
 	if !ok || !slices.Contains(rt.Capabilities, domain.RuntimeCapabilityNativeUpdate) || rt.Version != "1.0.0" {
@@ -52,5 +63,17 @@ esac
 	}
 	if result = d.applyCLIUpdate(ctx, "cursor"); result.Status != "manual" {
 		t.Fatalf("unsupported installation: %+v", result)
+	}
+
+	// Conversely, a frozen explicit override remains manual-only even when
+	// the environment no longer contains that override.
+	overrides["cursor"] = binary
+	t.Setenv("AGENTFLOW_CURSOR_BIN", "")
+	d.refreshRuntimes(ctx)
+	if _, ok := d.cliUpdateRuntime("cursor"); ok {
+		t.Fatal("explicit CLI override must not advertise native update")
+	}
+	if path, ok := providerBinaryPath(d.currentRuntimes(), "cursor"); !ok || path != binary {
+		t.Fatal("explicit CLI override should still be detected")
 	}
 }
