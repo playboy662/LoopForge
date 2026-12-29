@@ -17,11 +17,9 @@ import { usePanelPresence } from "./usePanelPresence";
 import { EXECUTORS, personalEngineConfigured } from "./engines.js";
 import { openCredentialSettings } from "./credentials";
 import { uiText } from "./display-copy.js";
-import { isDeliveryWorkflow } from "./operations.js";
 import "./quick-access-wizard.css";
 
-const LEGACY_BACKEND_ID = "generic-backend-delivery";
-const selectableWorkflow = (w) => w.id && !w.disabled && (!w.status || w.status === "published");
+const selectableWorkflow = (w) => w.id && !w.disabled && w.status === "published";
 const workflowStages = (w) => (w?.nodes || []).filter((n) => n.type === "agent" || n.type === "sop");
 const credentialsRequired = () => uiText(
   "请先添加一个 GitLab 访问令牌或执行器。",
@@ -51,7 +49,7 @@ const wizardSteps = () => [
   {
     id: "workflow",
     title: uiText("默认角色与 LOOP", "Default roles and LOOP"),
-    desc: uiText("使用平台默认角色与通用交付流程", "Use the platform's default roles and delivery LOOP"),
+    desc: uiText("选择本项目已发布流程，或暂不绑定", "Choose a published project workflow or leave unbound"),
   },
   {
     id: "done",
@@ -59,110 +57,6 @@ const wizardSteps = () => [
     desc: uiText("保存配置，直接开始使用", "Save and start"),
   },
 ];
-
-const buildFallbackRoles = () => [
-  {
-    id: "loopforge-requirement",
-    name: uiText("需求定型", "Requirements clarification"),
-    description: uiText("澄清需求边界与验收标准", "Clarify scope and acceptance criteria"),
-    prompt: uiText(
-      "根据需求输入与代码库现状，确认目标、范围、排除项与验收标准，产出结构化需求说明与执行计划。\n\n任务输入：{{input}}",
-      "Review the request and codebase. Confirm the goals, scope, exclusions, and acceptance criteria. Produce a structured requirements document and execution plan in English.\n\nTask input: {{input}}",
-    ),
-    artifactId: "requirement-report",
-    artifactPath: "requirement-report.md",
-  },
-  {
-    id: "loopforge-design",
-    name: uiText("方案设计", "Technical design"),
-    description: uiText("产出技术方案与实现计划", "Produce a technical design and implementation plan"),
-    prompt: uiText(
-      "分析受影响模块与调用链，设计接口、数据模型与最小改动方案，明确风险与验证范围。\n\n任务输入：{{input}}",
-      "Analyze the affected modules and call paths. Design the interfaces, data model, and smallest viable change. Document the risks and validation scope in English.\n\nTask input: {{input}}",
-    ),
-    artifactId: "tech-design",
-    artifactPath: "tech-design.md",
-  },
-  {
-    id: "loopforge-implement",
-    name: uiText("代码实现", "Implementation"),
-    description: uiText("在工作分支实现并自测", "Implement and test the changes on the working branch"),
-    prompt: uiText(
-      "按方案与计划完成代码实现，运行受影响模块的单元测试并记录变更报告。\n\n任务输入：{{input}}",
-      "Implement the design on the working branch, run unit tests for the affected modules, and write a change report in English.\n\nTask input: {{input}}",
-    ),
-    artifactId: "change-report",
-    artifactPath: "change-report.md",
-  },
-  {
-    id: "loopforge-review",
-    name: uiText("独立评审", "Independent review"),
-    description: uiText("审查改动质量与规范", "Review the changes for quality and conformance"),
-    prompt: uiText(
-      "独立审查代码改动的正确性、回归风险、安全边界与测试证据，给出评审结论。\n\n任务输入：{{input}}",
-      "Independently review the changes for correctness, regression risk, and security boundaries. Assess the test evidence and write your findings and verdict in English.\n\nTask input: {{input}}",
-    ),
-    artifactId: "review-report",
-    artifactPath: "review-report.md",
-  },
-  {
-    id: "loopforge-test",
-    name: uiText("测试验证", "Test validation"),
-    description: uiText("运行测试并给出验收结论", "Run tests and report the acceptance results"),
-    prompt: uiText(
-      "按验收标准执行自动化或回归测试，核对每条验收项并输出测试报告。\n\n任务输入：{{input}}",
-      "Run automated or regression tests against the acceptance criteria. Verify each criterion and write the test report in English.\n\nTask input: {{input}}",
-    ),
-    artifactId: "test-report",
-    artifactPath: "test-report.md",
-  },
-  {
-    id: "loopforge-mr",
-    name: uiText("发起 MR", "Open a pull request"),
-    description: uiText("推送分支并创建合并请求", "Push the branch and open a pull request"),
-    prompt: uiText(
-      "将工作分支推送到代码仓库，创建或更新 Pull Request 并整理变更摘要。\n\n任务输入：{{input}}",
-      "Push the working branch to the repository. Open or update its pull request and describe the changes in English.\n\nTask input: {{input}}",
-    ),
-    artifactId: "mr-body",
-    artifactPath: "mr-body.md",
-  },
-  {
-    id: "loopforge-summary",
-    name: uiText("交付汇总", "Delivery summary"),
-    description: uiText("汇总产物与沉淀知识", "Summarize the artifacts and capture reusable findings"),
-    prompt: uiText(
-      "汇总本次交付的改动、验证结果与 MR 链接，提炼可复用的项目经验。\n\n任务输入：{{input}}",
-      "Summarize the changes, validation results, and pull request links in English. Record what the project can reuse in future work.\n\nTask input: {{input}}",
-    ),
-    artifactId: "summary-report",
-    artifactPath: "summary-report.md",
-  },
-];
-
-const FALLBACK_STAGES = [
-  { id: "requirement", metricStage: "clarification" },
-  { id: "design", metricStage: "development" },
-  { id: "implement", metricStage: "development" },
-  { id: "review", metricStage: "testing" },
-  { id: "test", metricStage: "testing" },
-  { id: "mr", metricStage: "development" },
-  { id: "summary", metricStage: "none" },
-];
-
-function buildFallbackTemplate() {
-  const roles = buildFallbackRoles();
-  const nodes = FALLBACK_STAGES.map((node) => {
-    const agentId = `loopforge-${node.id}`;
-    return {
-      ...node,
-      agentId,
-      type: "agent",
-      name: roles.find((role) => role.id === agentId).name,
-    };
-  });
-  return { roles, nodes };
-}
 
 const branchOptions = () => [
   { value: "main", label: "main", hint: uiText("常用主分支", "Common default branch") },
@@ -590,98 +484,6 @@ function deriveProjectKey(value) {
   return clean || "PROJ";
 }
 
-async function provisionFallbackProjectSOP(projectId, workflowId, owner, template) {
-  const sandboxId = `local-${projectId}`.slice(0, 60);
-  await write(
-    "/api/sandboxes",
-    {
-      id: sandboxId,
-      name: uiText("本地开发沙箱", "Local development sandbox"),
-      projectId,
-      driver: "native",
-      shared: false,
-    },
-    "PUT",
-  );
-
-  const agentIdMap = {};
-  for (const role of template.roles) {
-    const agentId = `${role.id}-${projectId}`.slice(0, 60);
-    agentIdMap[role.id] = agentId;
-    await write(
-      "/api/agents",
-      {
-        id: agentId,
-        name: role.name,
-        projectId,
-        version: 1,
-        description: role.description,
-        prompt: role.prompt,
-        artifactOutputs: [
-          {
-            name: role.artifactId,
-            path: role.artifactPath,
-            mediaType: "text/markdown",
-            required: true,
-          },
-        ],
-      },
-      "PUT",
-    );
-  }
-
-  const nodes = template.nodes.map((node, index) => ({
-    id: node.id,
-    name: node.name,
-    type: "agent",
-    agentId: agentIdMap[node.agentId] || node.agentId,
-    metricStage: node.metricStage || "development",
-    maxAttempts: 1,
-    maxReworks: 1,
-    position: { x: 80 + index * 220, y: 200 },
-    artifactOutputs: [
-      {
-        name: `${node.id}-report`,
-        path: `${node.id}-report.md`,
-        mediaType: "text/markdown",
-        required: true,
-      },
-    ],
-  }));
-
-  const edges = nodes.slice(1).map((node, index) => ({
-    id: `e-${nodes[index].id}-${node.id}`,
-    source: nodes[index].id,
-    target: node.id,
-    when: "success",
-  }));
-
-  const draft = await write(
-    "/api/workflows",
-    {
-      id: workflowId,
-      name: uiText("后端交付 LOOP", "Backend delivery LOOP"),
-      projectId,
-      owner,
-      status: "draft",
-      version: 1,
-      revision: 0,
-      sopLane: "backend",
-      sandboxProfileId: sandboxId,
-      tags: [uiText("快速接入", "quick-setup"), `generic-source:${LEGACY_BACKEND_ID}`],
-      description:
-        uiText("从需求定型、方案设计、代码实现、独立评审、测试验证到发起 MR 的标准交付流程。", "A standard delivery workflow for clarification, design, implementation, review, testing, and pull request creation."),
-      nodes,
-      edges,
-    },
-    "PUT",
-  );
-  return write(
-    `/api/workflows/${encodeURIComponent(draft.id)}/publish`,
-    {},
-  ).catch(() => draft);
-}
-
 export default function QuickAccessWizard({
   open,
   user,
@@ -721,7 +523,7 @@ export default function QuickAccessWizard({
   const [repoBranch, setRepoBranch] = useState("main");
   const [bindRepoNow, setBindRepoNow] = useState(true);
   const [makeDefaultRepo, setMakeDefaultRepo] = useState(true);
-  const [pickedWorkflowId, setPickedWorkflowId] = useState("");
+  const [pickedWorkflowId, setPickedWorkflowId] = useState(null);
   const [previewTab, setPreviewTab] = useState("stages");
   const [completedSummary, setCompletedSummary] = useState(null);
   const [direction, setDirection] = useState("forward");
@@ -730,7 +532,6 @@ export default function QuickAccessWizard({
   const bodyRef = useRef(null);
   const presence = usePanelPresence(open, 300);
   const reopenedWhileClosing = presence.phase === "closing";
-  const fallbackTemplate = useMemo(buildFallbackTemplate, []);
   const branches = useMemo(branchOptions, []);
   const sharedModels = sharedModelNames(sponsoredModels, sponsoredModel);
 
@@ -793,40 +594,12 @@ export default function QuickAccessWizard({
     const projectIdTarget =
       projectMode === "existing" ? currentProject?.id : "";
     return workflows.filter((w) => selectableWorkflow(w) && (
-      w.generic || w.shared || (projectIdTarget && w.projectId === projectIdTarget)
+      projectIdTarget && w.projectId === projectIdTarget && !w.generic && !w.shared
     ));
   }, [workflows, projectMode, currentProject]);
 
-  const sopSelectOptions = useMemo(
-    () =>
-      availableWorkflows.map((workflow) => {
-        const stageCount = workflowStages(workflow).length;
-        const scopeLabel = workflow.generic
-          ? uiText("平台默认模板", "Platform template")
-          : projectMode === "existing" &&
-              workflow.projectId === currentProject?.id
-            ? uiText("本项目已有 LOOP（直接复用）", "Existing project LOOP")
-            : uiText("共享 LOOP", "Shared LOOP");
-        return {
-          value: workflow.id,
-          label: workflow.name,
-          asTyped: true,
-          hint: uiText(
-            `${stageCount} 个阶段 · ${scopeLabel}`,
-            `${stageCount} ${stageCount === 1 ? "stage" : "stages"} · ${scopeLabel}`,
-          ),
-        };
-      }),
-    [availableWorkflows, currentProject, projectMode],
-  );
-
   const existing = projectMode === "existing" ? currentProject : null;
-  const templates = availableWorkflows.filter((w) => w.generic);
-  const defaultTemplate = templates.find((w) => w.id === "generic-full-delivery") ||
-    templates.find((w) => w.id === LEGACY_BACKEND_ID) ||
-    templates.find((w) => !isDeliveryWorkflow(w.id));
-  const owned = existing && availableWorkflows.find((w) => w.projectId === existing.id);
-  const selectedWorkflowId = pickedWorkflowId || existing?.workflowId || owned?.id || defaultTemplate?.id || "";
+  const selectedWorkflowId = pickedWorkflowId ?? existing?.workflowId ?? "";
   // A retired template can remain bound, but must not reappear as a choice.
   const [retained, setRetained] = useState(null);
   const unlisted = existing?.workflowId && !workflows.some((w) => w.id === existing.workflowId)
@@ -836,15 +609,30 @@ export default function QuickAccessWizard({
     if (!open || !unlisted || loading) return;
     let active = true;
     api(`/api/workflows/${encodeURIComponent(unlisted)}`).then((w) => {
-      if (active && w?.generic && w.id === unlisted && selectableWorkflow(w)) setRetained(w);
+      if (active && w?.id === unlisted) setRetained(w);
     }).catch(() => {});
     return () => { active = false; };
   }, [open, unlisted, loading]);
+  const originalSelection = !!existing?.workflowId && selectedWorkflowId === existing.workflowId;
   const activeWorkflow = availableWorkflows.find((w) => w.id === selectedWorkflowId) ||
-    (unlisted && retained?.id === unlisted && !pickedWorkflowId ? retained : null);
+    (originalSelection ? workflows.find((w) => w.id === selectedWorkflowId) || retained : null);
+  const sopSelectOptions = [
+    { value: "", label: uiText("暂不绑定", "Leave unbound") },
+    ...availableWorkflows.map((workflow) => ({
+      value: workflow.id, label: workflow.name, asTyped: true,
+      hint: uiText("本项目已发布流程", "Published project workflow"),
+    })),
+  ];
+  if (originalSelection && !availableWorkflows.some((w) => w.id === selectedWorkflowId)) {
+    sopSelectOptions.push({
+      value: selectedWorkflowId, asTyped: true,
+      label: activeWorkflow?.name || selectedWorkflowId,
+      hint: uiText("原绑定", "Existing binding"),
+    });
+  }
   const workflowPlaceholder = selectedWorkflowId
-    ? uiText(`${selectedWorkflowId}（不在可选列表，请改选）`, `${selectedWorkflowId} (not listed, choose another LOOP)`)
-    : uiText("请选择可用 LOOP", "Choose an available LOOP");
+    ? uiText(`${selectedWorkflowId}（原绑定）`, `${selectedWorkflowId} (existing binding)`)
+    : uiText("暂不绑定，可先保存项目", "Leave unbound and save the project first");
 
   const parsedRepo = parseGitLabRepo(repoUrl, gitLabHosts);
 
@@ -1002,10 +790,11 @@ export default function QuickAccessWizard({
   }, [parsedRepo, projectMode, newProjectName, idTouched, keyTouched]);
 
   useEffect(() => {
-    setPickedWorkflowId("");
+    setPickedWorkflowId(null);
   }, [open, projectMode, currentProject?.id]);
 
   const roles = useMemo(() => {
+    if (!activeWorkflow) return [];
     if (activeWorkflow && !activeWorkflow.generic) {
       const boundIds = new Set(
         (activeWorkflow.nodes || []).map((n) => n.agentId).filter(Boolean),
@@ -1017,8 +806,8 @@ export default function QuickAccessWizard({
       );
       return matched;
     }
-    return !templateAgents.length && !unlisted && activeWorkflow?.id === LEGACY_BACKEND_ID ? fallbackTemplate.roles : templateAgents;
-  }, [activeWorkflow, projectAgents, currentProject?.id, templateAgents, fallbackTemplate.roles, unlisted]);
+    return templateAgents;
+  }, [activeWorkflow, projectAgents, currentProject?.id, templateAgents]);
 
   if (!presence.mounted) return null;
 
@@ -1107,8 +896,9 @@ export default function QuickAccessWizard({
       let targetProject = currentProject;
       // Save the LOOP the page shows; a stale id hidden by the current
       // filter must never be bound to the project.
-      if (!activeWorkflow) throw new Error(workflowPlaceholder);
-      const sopId = activeWorkflow.id;
+      const sopId = selectedWorkflowId;
+      if (sopId && !originalSelection && !availableWorkflows.some((w) => w.id === sopId))
+        throw new Error(uiText("请先复制并发布本项目私有流程，再选择默认流程。", "Copy and publish a private workflow in this project before selecting it as the default."));
       if (projectMode === "create") {
         const id = slugifyProjectId(newProjectId || newProjectName);
         const key = deriveProjectKey(newProjectKey || id);
@@ -1127,6 +917,7 @@ export default function QuickAccessWizard({
             color: "#536dfe",
             ownerId: Number(user?.id) || 0,
             workflowId: sopId,
+            defaultRepositoryId: "",
             members: [],
           },
           "POST",
@@ -1161,29 +952,10 @@ export default function QuickAccessWizard({
           : await write("/api/repositories", repository);
       }
 
-      let provisionedWorkflow = activeWorkflow;
       if (targetProject?.id) {
-        // Only the old backend starter provisioned project-local roles. Other
-        // templates run by reference; never clone over an existing binding.
-        if (projectMode === "create" && activeWorkflow.generic && sopId === LEGACY_BACKEND_ID) {
-          const cloneId = `${sopId}-${targetProject.id}`.slice(0, 60);
-          const owner = user?.chineseName || user?.loginName || uiText("平台", "Platform");
-          try {
-            const cloned = await write(
-              `/api/workflows/${encodeURIComponent(sopId)}/clone`,
-              { id: cloneId, name: activeWorkflow.name.replace(/^通用/, ""), owner, projectId: targetProject.id },
-            );
-            provisionedWorkflow = await write(
-              `/api/workflows/${encodeURIComponent(cloned.id)}/publish`, {},
-            ).catch(() => cloned);
-          } catch {
-            provisionedWorkflow = await provisionFallbackProjectSOP(targetProject.id, cloneId, owner, fallbackTemplate);
-          }
-        }
-
         if (
           Number(targetProject.ownerId) === Number(user?.id) &&
-          (boundRepo?.id || provisionedWorkflow?.id !== targetProject.workflowId)
+          boundRepo?.id
         ) {
           const nextDefaultRepoId =
             bindRepoNow && parsedRepo && boundRepo?.id &&
@@ -1196,8 +968,7 @@ export default function QuickAccessWizard({
             "/api/projects",
             {
               ...targetProject,
-              workflowId:
-                provisionedWorkflow?.id || targetProject.workflowId || sopId,
+              workflowId: sopId,
               defaultRepositoryId: nextDefaultRepoId,
             },
             "PUT",
@@ -1220,7 +991,7 @@ export default function QuickAccessWizard({
           name: displayProjectName(targetProject.id, targetProject.name),
         },
         repository: boundRepo,
-        workflow: provisionedWorkflow || activeWorkflow,
+        workflow: activeWorkflow,
         roles: roles.map(({ id, name }) => ({ id, name })),
         gitAccess: gitAccess(parseSavedRepo(boundRepo, gitLabHosts)),
         cliNames: EXECUTORS.filter(cli => personalEngineConfigured(storedUser, cli.id)).map(cli => cli.label),
@@ -1258,7 +1029,7 @@ export default function QuickAccessWizard({
               <HarnessIcon name="sparkles" size={20} />
             </div>
             <h2 id="qa-wizard-title">{uiText("快速接入", "Quick setup")}</h2>
-            <p>{uiText("提供最低限度的鉴权与仓库，直接使用默认角色和 LOOP。", "Set up the credentials and repository you need to use the default roles and LOOP.")}</p>
+            <p>{uiText("配置凭据、仓库与项目流程。", "Set up credentials, a repository, and project workflows.")}</p>
           </div>
           <ol className="qa-steps">
             {steps.map((item, index) => {
@@ -1343,9 +1114,9 @@ export default function QuickAccessWizard({
                       {uiText("快速接入已完成", "Quick setup complete")}
                     </h3>
                     <p className="qa-lede qa-success-item" style={{ "--i": 1 }}>
-                      {uiText("已关联默认角色与「", "Linked the default roles and ")}
+                      {completedSummary?.workflow ? uiText("已保留流程「", "Workflow: ") : uiText("项目已保存，可稍后复制并配置本项目流程。", "Project saved. You can copy and configure its workflow later.")}
                       <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id}</span>
-                      {uiText("」，现在可以直接在工作台对话或派发需求。", ". You can now chat or dispatch an issue from the workbench.")}
+                      {completedSummary?.workflow ? uiText("」，使用前请核对其发布状态及资源。", ". Verify its published state and resources before using it.") : null}
                     </p>
                   </div>
 
@@ -1369,8 +1140,8 @@ export default function QuickAccessWizard({
                           <span className="qa-avatar is-flow">
                             <HarnessIcon name="workflow" size={13} />
                           </span>
-                          <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id}</span>
-                          <small>{uiText("已绑定", "Linked")}</small>
+                          <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id || uiText("暂不绑定", "Leave unbound")}</span>
+                          <small>{completedSummary?.workflow ? uiText("原配置", "Saved setting") : null}</small>
                         </li>
                       </ul>
                     </section>

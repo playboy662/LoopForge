@@ -141,23 +141,26 @@ describe("QuickAccessWizard", () => {
 
     expect(await screen.findByText("快速接入已完成")).toBeInTheDocument();
     const roles = screen.getByText("默认角色与流程").closest("section");
-    expect(within(roles).getAllByText("默认角色")).toHaveLength(7);
-    expect(within(roles).getByText("交付汇总")).toBeInTheDocument();
+    expect(within(roles).queryAllByText("默认角色")).toHaveLength(0);
+    expect(within(roles).getByText("通用后端交付 LOOP")).toBeInTheDocument();
     expect(completed).toHaveBeenCalledWith("p1");
   });
 
-  test.each(["retained", "manual", "new", "stage"])("uses the advertised catalog and respects %s bindings", async (mode) => {
+  test.each(["retained", "manual", "new", "stage", "clear"])("uses private defaults and respects %s bindings", async (mode) => {
     const action = userEvent.setup();
-    const full = { id: "generic-full-delivery", generic: true, name: "00 完整交付", status: "published",
-      nodes: [{ id: "one", name: "01 产品", type: "sop" }] };
-    const testing = { ...full, id: full.id + "-testing", name: "04 测试与缺陷", nodes: [{id: "test", type: "agent", name: "仅测试"}] };
+    const full = { id: "private-full", projectId: "p1", name: "本项目完整交付", status: "published",
+      nodes: [{ id: "one", name: "本项目阶段", type: "sop" }] };
+    const testing = { ...full, id: "private-testing", name: "本项目测试", nodes: [{id: "test", type: "agent", name: "仅测试"}] };
     mockState.catalog = [
-      testing,
+      testing, full,
+      { ...full, id: "builtin", generic: true, name: "内置原件" },
+      { ...full, id: "shared", shared: true, name: "共享原件" },
+      { ...full, id: "foreign", projectId: "p2", name: "外项目私有" },
       { ...full, id: "inactive", name: "已停用", disabled: true },
+      { ...full, id: "draft", name: "未发布草稿", status: "draft" },
       { ...full, id: "archive", name: "已归档", status: "archived" },
-      { id: "other", projectId: "p1", name: "其他流程", status: "published" }, full,
     ];
-    mockState.retired = { id: project.workflowId, generic: true, name: "原项目绑定" };
+    mockState.retired = { id: project.workflowId, generic: true, disabled: true, status: "archived", name: "原项目绑定" };
     writeMock.mockClear();
     try {
       render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1" />);
@@ -169,18 +172,25 @@ describe("QuickAccessWizard", () => {
       }
       await action.click(screen.getByRole("button", { name: "下一步" }));
       const select = await screen.findByRole("combobox", { name: "默认交付 LOOP" });
-      await waitFor(() => expect(select).toHaveTextContent(mode === "new" ? full.name : "原项目绑定"));
+      await waitFor(() => expect(select).toHaveTextContent(mode === "new" ? "暂不绑定" : "原项目绑定"));
       await action.click(select);
       const list = within(screen.getByRole("listbox"));
-      expect(list.queryByText(/已停用|已归档|原项目绑定/)).toBeNull();
-      if (mode === "stage") await action.click(list.getByText(testing.name));
+      expect(list.queryByText(/内置原件|共享原件|外项目私有|未发布草稿|已停用|已归档/)).toBeNull();
+      if (mode === "new") {
+        expect(list.queryByText(full.name)).toBeNull();
+        await action.keyboard("{Escape}");
+      } else if (mode === "stage") await action.click(list.getByText(testing.name));
       else if (mode === "manual") await action.click(list.getByText(full.name));
+      else if (mode === "clear") await action.click(list.getByText("暂不绑定"));
       else await action.keyboard("{Escape}");
-      if (mode !== "retained") expect(screen.getByText(mode === "stage" ? "仅测试" : "01 产品")).toBeVisible();
       await action.click(screen.getByRole("button", { name: "完成接入" }));
       expect(await screen.findByText("快速接入已完成")).toBeVisible();
       if (mode === "retained") expect(writeMock).not.toHaveBeenCalled();
-      else expect(writeMock.mock.calls.map(([path, body]) => [path, body.workflowId])).toEqual([["/api/projects", mode === "stage" ? testing.id : full.id]]);
+      else {
+        const id = mode === "stage" ? testing.id : mode === "manual" ? full.id : "";
+        expect(writeMock.mock.calls.map(([path, body]) => [path, body.workflowId])).toEqual([["/api/projects", id]]);
+      }
+      expect(writeMock.mock.calls.some(([path]) => /clone|publish|agents|sandboxes|workflows/.test(path))).toBe(false);
     } finally {
       delete mockState.catalog;
       delete mockState.retired;
@@ -221,10 +231,10 @@ describe("QuickAccessWizard", () => {
 
       await action.click(screen.getByRole("button", { name: "Next" }));
       expect(screen.getByText("Step 3 of 3")).toBeInTheDocument();
-      expect(screen.getByRole("combobox", { name: "Default delivery LOOP" })).toHaveTextContent("not listed");
+      expect(screen.getByRole("combobox", { name: "Default delivery LOOP" })).toHaveTextContent("Existing binding");
       expect(screen.queryByText("Requirements clarification")).toBeNull();
       await action.click(screen.getByRole("button", { name: "Finish setup" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("choose another LOOP");
+      expect(await screen.findByText("Quick setup complete")).toBeVisible();
       expectEnglishCopy();
       expect(writeMock).not.toHaveBeenCalled();
     } finally {
@@ -394,7 +404,7 @@ describe("QuickAccessWizard", () => {
     mockState.unconfigured = false;
   });
 
-  test("creates a project, binds a parsed repository, and previews roles", async () => {
+  test("creates an unbound project and binds only the requested repository", async () => {
     mockState.failClone = true;
     const userAction = userEvent.setup();
     render(
@@ -423,14 +433,10 @@ describe("QuickAccessWizard", () => {
     await userAction.click(screen.getByRole("button", { name: "下一步" }));
     await screen.findByText("默认角色与 LOOP", { selector: "h3" });
     await userAction.click(screen.getByRole("tab", { name: /默认角色/ }));
-    expect(screen.getByText("需求定型")).toBeInTheDocument();
+    expect(screen.queryByText("需求定型")).toBeNull();
     await userAction.click(screen.getByRole("button", { name: "完成接入" }));
     expect(await screen.findByText("快速接入已完成")).toBeInTheDocument();
-    expect(writeMock).toHaveBeenCalledWith(
-      "/api/sandboxes",
-      expect.objectContaining({ driver: "native" }),
-      "PUT",
-    );
+    expect(writeMock.mock.calls.some(([url]) => /sandboxes|agents|workflows|clone|publish/.test(url))).toBe(false);
     expect(writeMock).toHaveBeenCalledWith(
       "/api/repositories",
       expect.objectContaining({
@@ -440,8 +446,7 @@ describe("QuickAccessWizard", () => {
       }),
     );
     const roleWrites = writeMock.mock.calls.filter(([path]) => path === "/api/agents");
-    expect(roleWrites).toHaveLength(7);
-    for (const [, role] of roleWrites) expect(role.executorId).toBeFalsy();
+    expect(roleWrites).toHaveLength(0);
     mockState.failClone = false;
   });
 });
@@ -518,7 +523,7 @@ describe("QuickAccessWizard repository permission (#122)", () => {
     await action.click(screen.getByRole("button", {name:"下一步"}));
     await action.click(screen.getByRole("button", {name:"完成接入"}));
     expect(await screen.findByText("快速接入已完成")).toBeInTheDocument();
-    expect(writeMock).toHaveBeenCalledWith("/api/projects", expect.objectContaining({id:"new-workspace", defaultRepositoryId:""}), "PUT");
+    expect(writeMock).toHaveBeenCalledWith("/api/projects", expect.objectContaining({id:"new-workspace", workflowId:"", defaultRepositoryId:""}), "POST");
     apiMock.mockReset();
   });
 
