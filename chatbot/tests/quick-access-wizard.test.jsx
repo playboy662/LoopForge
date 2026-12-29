@@ -185,6 +185,12 @@ describe("QuickAccessWizard", () => {
       else await action.keyboard("{Escape}");
       await action.click(screen.getByRole("button", { name: "完成接入" }));
       expect(await screen.findByText("快速接入已完成")).toBeVisible();
+      if (mode !== "new" && mode !== "clear") {
+        expect(screen.getByText(/已保存流程「/)).toBeVisible();
+        const summary = screen.getByText("默认角色与流程").closest("section");
+        expect(within(summary).getByText("默认流程")).toBeVisible();
+        expect(within(summary).queryByText("原配置")).not.toBeInTheDocument();
+      }
       if (mode === "retained") expect(writeMock).not.toHaveBeenCalled();
       else {
         const id = mode === "stage" ? testing.id : mode === "manual" ? full.id : "";

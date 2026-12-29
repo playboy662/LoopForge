@@ -1114,7 +1114,7 @@ export default function QuickAccessWizard({
                       {uiText("快速接入已完成", "Quick setup complete")}
                     </h3>
                     <p className="qa-lede qa-success-item" style={{ "--i": 1 }}>
-                      {completedSummary?.workflow ? uiText("已保留流程「", "Workflow: ") : uiText("项目已保存，可稍后复制并配置本项目流程。", "Project saved. You can copy and configure its workflow later.")}
+                      {completedSummary?.workflow ? uiText("已保存流程「", "Workflow: ") : uiText("项目已保存，可稍后复制并配置本项目流程。", "Project saved. You can copy and configure its workflow later.")}
                       <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id}</span>
                       {completedSummary?.workflow ? uiText("」，使用前请核对其发布状态及资源。", ". Verify its published state and resources before using it.") : null}
                     </p>
@@ -1141,7 +1141,7 @@ export default function QuickAccessWizard({
                             <HarnessIcon name="workflow" size={13} />
                           </span>
                           <span data-i18n-skip="">{completedSummary?.workflow?.name || completedSummary?.workflow?.id || uiText("暂不绑定", "Leave unbound")}</span>
-                          <small>{completedSummary?.workflow ? uiText("原配置", "Saved setting") : null}</small>
+                          <small>{completedSummary?.workflow ? uiText("默认流程", "Default workflow") : null}</small>
                         </li>
                       </ul>
                     </section>
