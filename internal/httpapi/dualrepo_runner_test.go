@@ -210,6 +210,23 @@ func TestSevenGraphsHTTPNewRunDefaultsAreResponsibleOnly(t *testing.T) {
 			if got, _ := s.RunState(run.ID); got.Nodes[gate].Status != "waiting_approval" || len(got.Events) != len(run.Events) {
 				t.Fatal("denied decision changed the run")
 			}
+			stored.Name += " display update"
+			requestJSONAuthed[domain.WorkflowDefinition](t, h, actor, http.MethodPut, "/api/workflows", stored, 200)
+			requestJSONAuthed[map[string]any](t, h, actor, http.MethodPost, "/api/workflows/"+id+"/publish", nil, 200)
+			requestJSONAuthed[map[string]any](t, h, actor, http.MethodPost, "/api/runs/"+run.ID+"/refresh-sop", nil, 200)
+			refreshed, _ := s.RunState(run.ID)
+			policy = refreshed.WorkflowSnapshot.ApprovalNodeApprovers(gate)
+			if policy == nil || !policy.Allows(actor.ID, project, actor.ID) || policy.Allows(viewer.ID, project, actor.ID) {
+				t.Fatal("explicit refresh lost the responsible-only review rule")
+			}
+			for _, other := range []domain.User{owner, member, viewer} {
+				if other.ID == actor.ID {
+					continue
+				}
+				for _, action := range []string{"approve", "reject", "retry"} {
+					requestJSONAuthed[map[string]any](t, h, other, http.MethodPost, "/api/runs/"+run.ID+"/"+action, map[string]any{"nodeId": gate, "reason": "Denied after refresh"}, 403)
+				}
+			}
 		}
 	}
 	requestJSONAuthed[map[string]any](t, h, viewer, "POST", "/api/runs", map[string]any{"workflowId": root + "-product", "projectId": project.ID}, 403)

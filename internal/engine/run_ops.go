@@ -1210,6 +1210,10 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	if previousVersion == latest.Version && previousRevision == latest.Revision {
 		return nil
 	}
+	// Refresh adopts a new run snapshot, just like start/preflight. Resolve
+	// empty seven-stage reviewers before either graph replacement or the
+	// restricted routed-script comparison, without rewriting catalog/history.
+	latest = dualRepoRunDefaults(latest)
 	if err := e.resolveDelivery(&latest, r.RepositoryContexts(), r.ExecutionContext); err != nil {
 		return err
 	}

@@ -228,3 +228,83 @@ func TestSevenGraphsRunDefaultsPreserveExplicitOrdinaryAndHistoricalRules(t *tes
 		t.Fatal("empty configuration did not become responsible-only in the new snapshot")
 	}
 }
+
+func TestSevenGraphsRefreshPreservesReviewScopeAndFrozenWork(t *testing.T) {
+	for _, kind := range []string{"renamed", "same-version", "routed-script", "explicit-reviewer", "ordinary", "historical-unrefreshed"} {
+		t.Run(kind, func(t *testing.T) {
+			e, s := newRecoveryEngine(t)
+			e.executeRuns = false
+			// This reduced frozen-graph fixture never enters run admission.
+			// Real enabled seven-stage start/refresh is covered through HTTP.
+			w := domain.WorkflowDefinition{ID: "refresh-review", Name: "Original", ProjectID: "platform", Disabled: true, Version: 1, Revision: 1,
+				BuiltinOrigin: &domain.BuiltinOrigin{Bundle: repo.DualRepoBundle, Group: "private-group"},
+				Nodes: []domain.WorkflowNode{
+					{ID: "done", Type: "script", Script: "completed original"},
+					{ID: "repair", Type: "script", Script: "old body"},
+					{ID: "review", Type: "approval", RejectTo: "repair"},
+				}, Edges: []domain.WorkflowEdge{{ID: "chosen", Source: "done", Target: "repair"}, {ID: "gate", Source: "repair", Target: "review"}}}
+			if kind == "ordinary" {
+				w.BuiltinOrigin = nil
+			}
+			if kind == "explicit-reviewer" {
+				w.Nodes[2].Approvers = &domain.NodeApprovers{UserIDs: []int64{42}}
+			}
+			if err := s.PutWorkflow(w); err != nil {
+				t.Fatal(err)
+			}
+			w, _ = s.Workflow(w.ID)
+			r := domain.Run{ID: "refresh-review-run", WorkflowID: w.ID, WorkflowSnapshot: dualRepoRunDefaults(w), Status: "waiting",
+				ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: 1},
+				Nodes: map[string]*domain.NodeRun{
+					"done":   {NodeID: "done", Status: "succeeded", Attempt: 3, Output: "approved originals", ReviewBatch: &domain.ReviewBatch{Kind: "product", Digest: "frozen", Accepted: true}},
+					"repair": {NodeID: "repair", Status: "pending", Attempt: 2},
+					"review": {NodeID: "review", Status: "waiting_approval", Attempt: 2},
+				}}
+			if kind == "routed-script" {
+				r.Nodes["done"].RouteDecision = &domain.RouteDecision{SelectedEdges: map[string]bool{"id:chosen": true}}
+				r.Nodes["review"].Status = "pending"
+			}
+			if kind == "historical-unrefreshed" {
+				r.WorkflowSnapshot = w
+			}
+			if err := s.PutRun(r); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := s.RunState(r.ID)
+			latest := w
+			latest.Nodes = append([]domain.WorkflowNode(nil), w.Nodes...)
+			if kind != "same-version" {
+				latest.Name, latest.Version = "Display name only", 2
+			}
+			if kind == "routed-script" {
+				latest.Nodes[1].Script = "repaired body"
+			}
+			if err := s.PutWorkflow(latest); err != nil {
+				t.Fatal(err)
+			}
+			if kind != "historical-unrefreshed" {
+				if err := e.RefreshRunSOP(r.ID); err != nil {
+					t.Fatal("explicit refresh:", err)
+				}
+			}
+			after, _ := s.RunState(r.ID)
+			if !reflect.DeepEqual(before.Nodes, after.Nodes) {
+				t.Fatal("refresh changed originals, attempts, gate state or route decision")
+			}
+			want := before.WorkflowSnapshot.ApprovalNodeApprovers("review")
+			if !reflect.DeepEqual(after.WorkflowSnapshot.ApprovalNodeApprovers("review"), want) {
+				t.Fatalf("refresh changed the review authorization: got %+v want %+v", after.WorkflowSnapshot.ApprovalNodeApprovers("review"), want)
+			}
+			if kind == "routed-script" && reviewNode(after.WorkflowSnapshot, "repair").Script != "repaired body" {
+				t.Fatal("frozen route prevented a safe pending script repair")
+			}
+			if kind == "same-version" && !reflect.DeepEqual(before, after) {
+				t.Fatal("same revision refresh modified a run")
+			}
+			stored, _ := s.Workflow(w.ID)
+			if !reflect.DeepEqual(stored.ApprovalNodeApprovers("review"), w.ApprovalNodeApprovers("review")) {
+				t.Fatal("refresh rewrote catalog approval rules")
+			}
+		})
+	}
+}

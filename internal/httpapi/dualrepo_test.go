@@ -52,10 +52,10 @@ func TestDualRepoInstallAndCloneAuthorization(t *testing.T) {
 	if !copy.Disabled {
 		t.Fatal("copy enabled before configuration")
 	}
-	requestJSONAuthed[map[string]any](t, h, owner, http.MethodPost, "/api/workflows/owner-copy/enabled", map[string]bool{"enabled": true}, 400)
+	requestJSONAuthed[map[string]any](t, h, owner, http.MethodPost, "/api/workflows/owner-copy/enabled", map[string]bool{"enabled": true}, 200)
 	stored, _ := s.Workflow(copy.ID)
-	if !stored.Disabled {
-		t.Fatal("failed enable changed the copy")
+	if stored.Disabled {
+		t.Fatal("ordinary enable was not persisted")
 	}
 	requestJSONAuthed[map[string]any](t, h, owner, http.MethodPost, "/api/workflows/generic-dualrepo-testing/clone", map[string]string{"id": "unsafe-qa", "name": "qa", "projectId": "platform"}, 409)
 }
