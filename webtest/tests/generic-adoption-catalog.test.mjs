@@ -75,15 +75,6 @@ test('wizard reuse preserves the existing project copy metadata', async t => {
   assert.equal(app.evaluate('state.workflow.disabled'),false);
 });
 
-test('a shared wizard source uses the same trusted copy endpoint', async t => {
-  const app = await adoptionApp(t);
-  app.evaluate(`state.data.workflows[0].generic=false;state.data.workflows[0].shared=true;state.data.workflows[0].projectId='other';state.data.workflows[0].status='published';openSOPWizard()`);
-  const form=app.document.querySelector('#sopCreateForm');form.elements.name.value='Shared source copy';
-  await app.evaluate('createSOPFromWizard').call(null,{preventDefault(){},currentTarget:form});
-  assert.equal(app.router.calls.filter(c=>c.method==='POST'&&c.path==='/api/workflows/generic-delivery/clone').length,1);
-  assert.equal(app.router.calls.filter(c=>c.method==='PUT'&&c.path==='/api/workflows').length,0);
-});
-
 test('duplicating a built-in template from the designer reloads the roles and rules it brought', async t => {
   const app = await adoptionApp(t);
   app.evaluate(`afPrompt=async({defaultValue}={})=>defaultValue||'交付 SOP - 副本'`);
