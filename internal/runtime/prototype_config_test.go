@@ -17,7 +17,7 @@ func TestPrototypeInvocationIsolation(t *testing.T) {
 			ex := domain.ExecutorDefinition{Kind: kind}
 			agent := domain.AgentDefinition{ID: "same-role", ProjectID: "demo"}
 			roots := map[string]bool{}
-			for _, id := range []string{"first-task", "second-task"} {
+			for _, id := range []string{strings.Repeat("same-prefix-", 6) + "one", strings.Repeat("same-prefix-", 6) + "two"} {
 				binding := &domain.PrototypeBinding{ProjectID: "demo", RunID: "same-run", NodeID: "renamed-step", InvocationID: id, AgentID: agent.ID, Path: "reports/visual.htm"}
 				opts := InvocationOptions{Prototype: binding, RunID: binding.RunID, NodeID: binding.NodeID, BrowserMCP: &domain.MCPServerDefinition{ID: BrowserMCPServerID, Transport: "http", URL: "http://127.0.0.1:8931/mcp"}, prototypeToken: "one-use-secret"}
 				opts.prototype = &domain.MCPServerDefinition{ID: prototypeServer, Transport: "stdio", Command: "python3", Args: []string{"-c", prototypePipe, "@test-" + id, "client"}}

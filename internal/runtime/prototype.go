@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"agentflow/internal/domain"
 	"golang.org/x/sys/unix"
@@ -38,8 +40,15 @@ func prototypeAllowed(ctx context.Context, invocationID string, ex domain.Execut
 		(agent.ProjectID != "" && agent.ProjectID != b.ProjectID) || domain.ValidatePrototypePath(b.Path) != nil {
 		return false
 	}
-	for _, id := range []string{b.ProjectID, b.RunID, b.NodeID, b.InvocationID, b.AgentID} {
-		if id == "" || safeID(id) != id {
+	for _, id := range []string{b.ProjectID, b.AgentID} {
+		if domain.ValidateResourceID(id) != nil {
+			return false
+		}
+	}
+	// These identify exact frozen tasks, not filesystem names. Child run and
+	// invocation IDs include parent/step suffixes and may exceed catalog IDs.
+	for _, id := range []string{b.RunID, b.NodeID, b.InvocationID} {
+		if !prototypeTaskID(id) {
 			return false
 		}
 	}
@@ -52,6 +61,18 @@ func prototypeAllowed(ctx context.Context, invocationID string, ex domain.Execut
 	default:
 		return IsAgentCLI(ex.Kind)
 	}
+}
+
+func prototypeTaskID(id string) bool {
+	if id == "" || len(id) > 4096 || !utf8.ValidString(id) || id == "." || id == ".." {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func prototypeAgentID(agentID, invocationID string) string {

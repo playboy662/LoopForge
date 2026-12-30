@@ -76,6 +76,30 @@ func TestPrototypeScope(t *testing.T) {
 	}
 }
 
+func TestPrototypeDomainIdentifiersAndLongChildInvocation(t *testing.T) {
+	for _, role := range []string{"Design-Team", "画图师", strings.Repeat("d", 64)} {
+		for _, node := range []string{"map_preview", "customer-prototype-draft", strings.Repeat("step-", 20)} {
+			v := prototypeTaskFixture().Invocation
+			v.LoopProjectID, v.Prototype.ProjectID, v.Agent.ProjectID = "custom_TEST", "custom_TEST", "custom_TEST"
+			v.CodexMCPPolicy.ProjectID = "custom_TEST"
+			v.Agent.ID, v.Prototype.AgentID = role, role
+			v.RunID = "run-1798603204439349479--" + node
+			v.NodeID, v.Prototype.NodeID = node, node
+			v.InvocationID = v.RunID + "--" + node + "-1-1"
+			v.Prototype.RunID, v.Prototype.InvocationID = v.RunID, v.InvocationID
+			ctx := WithLoopProjectCredentials(t.Context(), "custom_TEST", nil)
+			if !prototypeAllowed(ctx, v.InvocationID, v.Executor, v.Agent, InvocationOptions{RunID: v.RunID, NodeID: v.NodeID, Prototype: v.Prototype, CodexMCPPolicy: v.CodexMCPPolicy}) {
+				t.Fatal(role, node, "rejected")
+			}
+		}
+	}
+	for _, bad := range []string{"", "../other", "a/b", "a\\b", "line\n", "bad\x00", strings.Repeat("a", 4097)} {
+		if prototypeTaskID(bad) {
+			t.Fatal("invalid compound id accepted", bad)
+		}
+	}
+}
+
 func TestPrototypeVersion(t *testing.T) {
 	for _, mode := range []string{"missing", "empty", "link", "parent", "hardlink", "changed", "replaced", "root"} {
 		t.Run(mode, func(t *testing.T) {
@@ -487,6 +511,11 @@ func TestPrototypeDocker(t *testing.T) {
 	run := func(t *testing.T, html string, check func(string, invoke)) {
 		t.Helper()
 		task := prototypeTaskFixture()
+		task.RunID, task.Invocation.RunID, task.Invocation.Prototype.RunID = "run-1798603204439349479", "run-1798603204439349479", "run-1798603204439349479"
+		task.NodeID, task.Invocation.NodeID, task.Invocation.Prototype.NodeID = "customer-prototype-draft", "customer-prototype-draft", "customer-prototype-draft"
+		task.Invocation.InvocationID = task.RunID + "--" + task.NodeID + "-1-1"
+		task.Invocation.Prototype.InvocationID = task.Invocation.InvocationID
+		task.Invocation.Agent.ID, task.Invocation.Prototype.AgentID = "画图师", "画图师"
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)

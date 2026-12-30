@@ -46,7 +46,11 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	if options.CodexMCPPolicy != nil && options.stdioBindings == nil && len(assets.MCPServers) > 0 {
 		return compiledConfig{}, fmt.Errorf("Codex MCP 缺少本次运行的授权检查")
 	}
+	fullInvocationID := invocationID
 	invocationID = safeID(invocationID)
+	if options.Prototype != nil {
+		invocationID = prototypeAgentID("invocation", fullInvocationID)
+	}
 	if invocationID == "" {
 		return compiledConfig{}, fmt.Errorf("empty invocation id")
 	}
@@ -57,7 +61,7 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	defer unlock()
 	agentID := safeID(a.ID)
 	if options.Prototype != nil {
-		agentID = prototypeAgentID(a.ID, invocationID)
+		agentID = prototypeAgentID(a.ID, fullInvocationID)
 	}
 	if agentID == "" {
 		return compiledConfig{}, fmt.Errorf("agent id is required for runtime isolation")
