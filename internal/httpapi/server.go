@@ -576,6 +576,8 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/builtin-dualrepo/install", api.catalog.installDualRepo)
 	g.PUT("/api/workflows", api.catalog.workflows)
 	g.GET("/api/workflows/:id", api.catalog.workflow)
+	g.GET("/api/workflows/:id/template-sandbox", api.catalog.templateSandbox)
+	g.PUT("/api/workflows/:id/template-sandbox", api.catalog.templateSandbox)
 	g.DELETE("/api/workflows/:id", api.catalog.workflow)
 	g.GET("/api/workflows/:id/revisions", api.catalog.workflow)
 	g.GET("/api/workflows/:id/revisions/:rev", api.catalog.workflow)
