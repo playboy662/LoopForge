@@ -695,11 +695,8 @@ exec sleep 30
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	e, id := checkpointFixture(t)
-	initial, _ := e.repo.RunState(id)
-	initial.WorkflowSnapshot.SandboxProfileID = repo.TestNativeSandboxID
-	if err := e.repo.PutRun(initial); err != nil {
-		t.Fatal(err)
-	}
+	// Use the host fixture above even when Docker is the default profile.
+	e.updateRun(id, func(run *domain.Run) { run.WorkflowSnapshot.SandboxProfileID = repo.TestNativeSandboxID })
 	t.Cleanup(func() {
 		_, _ = runtime.HandleBrowser(context.Background(), id, domain.BrowserRequest{Operation: "stop"})
 		_ = e.releaseRunEnvironment(id, true)

@@ -148,6 +148,12 @@ func (r *RunsRepo) OpenWorkspaceCheckpointArchive(runID string) (io.ReadCloser, 
 	if err := r.DB.Where("run_id = ?", runID).Take(&item).Error; err != nil {
 		return nil, err
 	}
+	if item.Expired() {
+		return nil, ErrCheckpointExpired
+	}
+	if item.RunnerLocal() {
+		return nil, fmt.Errorf("工作区快照保存在原执行机器，请连接原 Runner 后恢复")
+	}
 	if item.ObjectID != "" {
 		o, err := lookupObject(r.DB, item.ObjectID, workspaceCheckpointArchiveBytes)
 		if err != nil || o.Size == 0 || o.Size != item.ArchiveBytes || o.Digest != item.SHA256 || item.ArchiveID != "" || item.ArchiveChunks != 0 || len(item.Archive) != 0 {

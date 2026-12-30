@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
@@ -309,5 +310,19 @@ esac
 				t.Fatalf("wrong daemon calls: %q, %v", out, err)
 			}
 		})
+	}
+}
+
+func TestDescribeSOPRepositoryBranchWithConversationCheckout(t *testing.T) {
+	repository := domain.RepositoryContext{DefaultBranch: "master"}
+	branch := DescribeSOPRepositoryBranch(repository, true, locale.Chinese)
+	if !branch.ReuseCheckout || branch.Continue || branch.StartBranch != "master" || branch.TargetBranch != "master" {
+		t.Fatalf("conversation HEAD with a master fallback and MR target: %+v", branch)
+	}
+	repository.RequireExistingWorkBranch = true
+	repository.WorkBranch = "feature/continue"
+	branch = DescribeSOPRepositoryBranch(repository, true, locale.Chinese)
+	if branch.ReuseCheckout || !branch.Continue || branch.StartBranch != repository.WorkBranch || branch.TargetBranch != "master" {
+		t.Fatalf("explicit continuation branch: %+v", branch)
 	}
 }

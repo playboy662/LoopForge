@@ -107,11 +107,66 @@ func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, b
 		if !cloneDirectoryStillPinned(workspace, root) {
 			return fmt.Errorf("clone directory %s was replaced during checkout", workspace)
 		}
+		// Git versions differ in whether an explicit shallow --branch clone
+		// materializes origin/HEAD. The cache already holds the authenticated
+		// advertisement. Do not re-query the remote or assume a branch name.
+		if branch != "" {
+			if err := alignShallowOriginHEAD(ctx, dir, workspace, branch); err != nil {
+				return err
+			}
+		}
 		return localGit(ctx, "-C", workspace, "remote", "set-url", "origin", remote)
 	})
 }
 
+func alignShallowOriginHEAD(ctx context.Context, cache, workspace, branch string) error {
+	head, err := localGitOutput(ctx, "--git-dir", cache, "symbolic-ref", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head != "refs/heads/"+branch {
+		return nil
+	}
+	target := "refs/remotes/origin/" + branch
+	if err := localGit(ctx, "-C", workspace, "show-ref", "--verify", "--quiet", target); err != nil {
+		return err
+	}
+	return localGit(ctx, "-C", workspace, "symbolic-ref", "refs/remotes/origin/HEAD", target)
+}
+
+func refreshCacheHEAD(ctx context.Context, dir, remote string, shallow bool, watch procwatch.Options) error {
+	// Fetch updates refs but leaves the bare repository's symbolic HEAD intact.
+	// The subsequent clone uses it to construct origin/HEAD.
+	advertised, err := Watch(ctx, dir, watch, "-C", dir, "ls-remote", "--symref", "--", remote, "HEAD")
+	if err != nil {
+		return fmt.Errorf("git ls-remote HEAD: %w", err)
+	}
+	for _, line := range strings.Split(advertised, "\n") {
+		head, ok := strings.CutSuffix(line, "\tHEAD")
+		if !ok || !strings.HasPrefix(head, "ref: refs/heads/") {
+			continue
+		}
+		ref := strings.TrimPrefix(head, "ref: ")
+		// A single-branch cache may legitimately lack the remote default.
+		// Keep HEAD pointing at it so the checkout never invents origin/HEAD.
+		if !shallow {
+			if err := localGit(ctx, "--git-dir", dir, "show-ref", "--verify", "--quiet", ref); err != nil {
+				return err
+			}
+		}
+		return localGit(ctx, "--git-dir", dir, "symbolic-ref", "HEAD", ref)
+	}
+	return fmt.Errorf("remote does not advertise a symbolic HEAD")
+}
+
 func refreshLockedCache(ctx context.Context, dir, remote, branch string, watch procwatch.Options) error {
+	// Avoid probing configuration on a cold cache, but verify every warm origin.
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return replaceLockedCache(ctx, dir, remote, branch, watch)
+	}
 	configured, err := localGitOutput(ctx, "--git-dir", dir, "config", "--local", "--get", "remote.origin.url")
 	if err := ctx.Err(); err != nil {
 		return err
@@ -124,7 +179,7 @@ func refreshLockedCache(ctx context.Context, dir, remote, branch string, watch p
 	if _, err := Watch(ctx, dir, watch, "-C", dir, "fetch", "--progress", "--depth=1", "--no-tags", "--", remote, "+"+ref+":"+ref); err != nil {
 		return fmt.Errorf("git fetch %s: %w", branch, err)
 	}
-	return nil
+	return refreshCacheHEAD(ctx, dir, remote, true, watch)
 }
 
 func replaceLockedCache(ctx context.Context, dir, remote, branch string, watch procwatch.Options) error {
@@ -138,6 +193,9 @@ func replaceLockedCache(ctx context.Context, dir, remote, branch string, watch p
 	}
 	if err := localGit(ctx, "--git-dir", staging, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
 		return fmt.Errorf("missing remote branch %q: %w", branch, err)
+	}
+	if err := refreshCacheHEAD(ctx, staging, remote, true, watch); err != nil {
+		return err
 	}
 	// Use an explicit Git directory for hosts with safe.bareRepository=explicit.
 	if err := localGit(ctx, "--git-dir", staging, "config", "gc.auto", "0"); err != nil {

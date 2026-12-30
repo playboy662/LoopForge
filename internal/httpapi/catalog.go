@@ -1612,8 +1612,8 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": msg})
 			return
 		}
-		for _, run := range h.repo.Runs() {
-			if run.WorkflowID == id && (run.Status == "running" || run.Status == "waiting") {
+		for _, run := range h.repo.ActiveWorkflowRuns(id) {
+			if run.Status == "running" || run.Status == "waiting" {
 				c.JSON(409, map[string]string{"error": lang.Text("该 LOOP 还有进行中的运行，请先终止后再删除", "This LOOP still has active runs. Stop them before deleting.")})
 				return
 			}

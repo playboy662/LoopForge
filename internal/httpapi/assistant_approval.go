@@ -375,8 +375,8 @@ func (h *assistantHandlers) workflowDeleteWarnings(id string) []string {
 		out = append(out, "共享状态的 LOOP 不能删除，请先取消共享")
 	}
 	running := 0
-	for _, run := range h.repo.Runs() {
-		if run.WorkflowID == id && (run.Status == "running" || run.Status == "waiting") {
+	for _, run := range h.repo.ActiveWorkflowRuns(id) {
+		if run.Status == "running" || run.Status == "waiting" {
 			running++
 		}
 	}

@@ -40,6 +40,7 @@ func TestBrowserStreamPushesFramesAndRunsCommands(t *testing.T) {
 	h := &browserHandlers{deps: a.deps}
 	r, _ := a.repo.RunState("shared-run")
 	r.ID, r.Status, r.Nodes, r.WorkspaceCleanedAt = "stream-run-"+t.Name(), "succeeded", map[string]*domain.NodeRun{}, time.Time{}
+	// Both the loopback page and the checked Chromium binary are on this host.
 	r.WorkflowSnapshot.SandboxSnapshot = nil
 	r.WorkflowSnapshot.SandboxProfileID = repo.TestNativeSandboxID
 	if err := a.repo.PutRun(r); err != nil {

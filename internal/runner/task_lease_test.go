@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -141,5 +142,15 @@ func TestRetrySafetyReceiptDeadline(t *testing.T) {
 		if err == nil || calls != 1 {
 			t.Fatalf("header=%q calls=%d", value, calls)
 		}
+	}
+}
+
+func TestCanceledTaskDoesNotBeginTransfer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	calls := 0
+	err := retryTaskTransfer(ctx, func() error { calls++; return nil })
+	if !errors.Is(err, context.Canceled) || calls != 0 {
+		t.Fatalf("canceled task started a transfer: calls=%d err=%v", calls, err)
 	}
 }

@@ -221,7 +221,7 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 	var cmd *exec.Cmd
 	switch s.driver {
 	case "seatbelt":
-		profile, err := seatbeltProfileCommand(s.workspace, s.requirements)
+		profile, err := seatbeltProfileCommand(s.workspace, s.requirements, s.profile.NativeWritablePaths)
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +235,7 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 		args := append([]string{"-p", profile}, command.Argv...)
 		cmd = exec.CommandContext(ctx, s.binary, args...)
 	case "bwrap":
-		args, err := bwrapArgsCommand(s.workspace, s.requirements)
+		args, err := bwrapArgsCommand(s.workspace, s.requirements, s.profile.NativeWritablePaths)
 		if err != nil {
 			return nil, err
 		}
@@ -461,7 +461,7 @@ func agentStateDirectories(requirements SandboxRequirements) ([]resolvedCLIState
 	return result, nil
 }
 
-func seatbeltProfileCommand(workspace string, requirements SandboxRequirements) (string, error) {
+func seatbeltProfileCommand(workspace string, requirements SandboxRequirements, writablePaths []string) (string, error) {
 	root, err := filepath.Abs(workspace)
 	if err != nil {
 		return "", err
@@ -494,6 +494,13 @@ func seatbeltProfileCommand(workspace string, requirements SandboxRequirements) 
 			return "", err
 		}
 		for _, variant := range seatbeltPathVariants(filepath.Join(conversation, "home")) {
+			fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", strconv.Quote(variant))
+		}
+	}
+	// Extra directories chosen by the sandbox owner. The guard denials below
+	// still win, so approval hooks stay protected inside such a directory.
+	for _, path := range writablePaths {
+		for _, variant := range seatbeltPathVariants(path) {
 			fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", strconv.Quote(variant))
 		}
 	}
@@ -653,7 +660,7 @@ func bwrapChdir(args []string, dir string) []string {
 	return out
 }
 
-func bwrapArgsCommand(workspace string, requirements SandboxRequirements) ([]string, error) {
+func bwrapArgsCommand(workspace string, requirements SandboxRequirements, writablePaths []string) ([]string, error) {
 	root, err := filepath.Abs(workspace)
 	if err != nil {
 		return nil, err
@@ -702,6 +709,12 @@ func bwrapArgsCommand(workspace string, requirements SandboxRequirements) ([]str
 		} else if statErr != nil && !os.IsNotExist(statErr) {
 			return nil, statErr
 		}
+	}
+	// Extra directories chosen by the sandbox owner come after the private
+	// /tmp, so one below /tmp stays visible. A missing directory fails the
+	// launch, as bwrap requires every bind source to exist.
+	for _, path := range writablePaths {
+		args = append(args, "--bind", path, path)
 	}
 	return append(args, "--"), nil
 }
