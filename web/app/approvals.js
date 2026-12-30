@@ -960,7 +960,9 @@ function approvalWaitingRuns(){
 
   const assigned=(state.assignedApprovals||[]).filter(item=>!runs.some(run=>run.id===item.id));
   const waiting=scopedRuns(runs.concat(assigned).filter(r=>{
-    if(!(r.status==='waiting'||(r.status==='running'&&runAcceptsApproval(r)&&waitingNodeId(r))))return false;
+    // Waiting also covers parent admission; only human decisions belong here.
+    const paused=r.status==='waiting'&&r.pauseRequested&&!r.cancelRequested;
+    if(!paused&&!(waitingNodeId(r)&&runAcceptsApproval(r)))return false;
     // Workspaces and retired groups never request LOOP approval.
     if(r.kind==='workspace'||r.workflowSnapshot?.collaborationMode==='group')return false;
     // 基线对齐不再等人确认：不进「待我确认」，由引擎自动合入。

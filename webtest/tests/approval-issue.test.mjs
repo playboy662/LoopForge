@@ -4,7 +4,7 @@ import { loadApp, sampleBootstrap } from '../lib/load-app.mjs';
 
 function rerunPair(issueId, approvers = []) {
   const runs = ['old', 'new'].map((id, i) => ({
-    id, status: 'waiting', workflowId: 'dev', executionContext: { projectId: 'project-1', responsibleUserId: 1 },
+    id, status: 'waiting', workflowId: 'dev', updatedAt: '2026-12-03T00:00:00Z', executionContext: { projectId: 'project-1', responsibleUserId: 1 },
     workflowSnapshot: { id: 'dev', nodes: [{ id: 'gate', type: 'approval' }] },
     nodes: { gate: { status: 'waiting_approval', approvers: approvers[i] } },
   }));
@@ -14,6 +14,89 @@ function rerunPair(issueId, approvers = []) {
   }));
   return { runs, tasks };
 }
+
+function serveApprovalDetails(app, runs) {
+  const seen = new Set();
+  for (const run of runs) {
+    if (seen.has(run.id)) continue;
+    seen.add(run.id);
+    app.router.get('/api/runs/' + encodeURIComponent(run.id), run);
+  }
+}
+
+test('waiting for a parent never creates an approval before or after reconnection', async t => {
+  let run = {
+    id: 'child-reconnecting', status: 'waiting', admissionState: 'awaiting_parent',
+    workflowId: 'child-flow', updatedAt: '2026-12-30T10:00:00Z',
+    executionContext: { projectId: 'project-1', parentRunId: 'parent' },
+    workflowSnapshot: { id: 'child-flow', nodes: [{ id: 'work', type: 'agent' }, { id: 'review', type: 'approval' }] },
+    nodes: { work: { status: 'pending' }, review: { status: 'pending' } },
+  };
+  const app = await loadApp({ hash: '/agents', routes: [
+    { path: '/api/runs', body: () => [run] },
+    { path: '/api/runs/child-reconnecting', body: () => run },
+    { path: '/api/tasks', body: [] },
+  ] });
+  t.after(app.close);
+  const badge = app.document.getElementById('approvalNavBadge');
+  assert.equal(badge.hidden, true, 'boot must not count admission waiting as human approval');
+  assert.equal(badge.textContent, '');
+
+  for (const [status, admissionState, nodeStatus, expected] of [
+    ['waiting', 'awaiting_parent', 'pending', 0],
+    ['running', 'held', 'running', 0],
+    ['waiting', 'released', 'waiting_approval', 1],
+    ['running', 'held', 'succeeded', 0],
+  ]) {
+    run = { ...run, status, admissionState,
+      nodes: { work: { status: 'succeeded' }, review: { status: nodeStatus } } };
+    await app.evaluate('renderApprovals()');
+    assert.equal(app.document.querySelectorAll('#approvalList .ap-card').length, expected, `${status}/${nodeStatus} cards`);
+    assert.match(app.document.getElementById('approvalStats').textContent, new RegExp(`^${expected} 条待确认`));
+    assert.equal(badge.hidden, expected === 0);
+    assert.equal(badge.textContent, expected ? '1' : '');
+    if (expected) assert.equal(app.document.querySelector('#approvalList [data-approve]').dataset.approve, run.id);
+    else assert.equal(app.document.querySelector('#approvalList [data-approve]'), null);
+  }
+  assert.equal(app.router.calls.filter(call => call.method !== 'GET').length, 0, 'rendering must not resume or approve a run');
+});
+
+test('pending cards and badge keep actionable pauses, retries and parallel gates only', async t => {
+  const gate = id => ({
+    id, status: 'waiting', workflowId: 'flow', updatedAt: '2026-12-30T10:00:00Z',
+    executionContext: { projectId: 'project-1' },
+    workflowSnapshot: { id: 'flow', nodes: [{ id: 'review', type: 'approval' }, { id: 'work', type: 'agent' }] },
+    nodes: { review: { status: 'waiting_approval' } },
+  });
+  const runs = [
+    gate('approval'),
+    { ...gate('parallel'), status: 'running', nodes: { review: { status: 'waiting_approval' }, work: { status: 'running' } } },
+    { ...gate('retry'), nodes: { review: { status: 'waiting_approval', recoveryState: 'retry_decision_required' } } },
+    { ...gate('pause'), pauseRequested: true, nodes: {} },
+    { ...gate('empty'), nodes: {} },
+    { ...gate('pending-input'), nodes: { work: { status: 'pending_input' } } },
+    { ...gate('cancelling'), cancelRequested: true },
+    { ...gate('cancelled-pause'), pauseRequested: true, cancelRequested: true, nodes: {} },
+    { ...gate('queued'), status: 'queued' },
+    { ...gate('finished'), status: 'succeeded' },
+    { ...gate('workspace'), kind: 'workspace' },
+  ];
+  const app = await loadApp({ hash: '/approvals', routes: [
+    { path: '/api/runs', body: runs },
+    { path: /^\/api\/runs\/[^/]+$/, body: call => runs.find(run => call.path.endsWith('/' + run.id)) },
+    { path: '/api/tasks', body: [] },
+  ] });
+  t.after(app.close);
+  await app.evaluate('renderApprovals()');
+  assert.deepEqual(Array.from(app.evaluate('approvalItems().map(run=>run.id)')), ['approval', 'parallel', 'retry', 'pause']);
+  assert.equal(app.document.querySelectorAll('#approvalList .ap-card').length, 4);
+  assert.match(app.document.getElementById('approvalStats').textContent, /^4 条待确认/);
+  assert.equal(app.document.getElementById('approvalNavBadge').textContent, '4');
+  assert.deepEqual([...app.document.querySelectorAll('#approvalList [data-approve]')].map(button => button.dataset.approve), ['approval', 'parallel']);
+  assert.equal(app.document.querySelector('#approvalList [data-resume-paused]').dataset.resumePaused, 'pause');
+  assert.equal(app.document.querySelector('#approvalList [data-decline-retry]').dataset.declineRetry, 'retry');
+  assert.equal(app.document.querySelector('#approvalList [data-retry-node="retry"]').dataset.node, 'review');
+});
 
 test('the badge excludes superseded gates before opening approvals on any entry path', async t => {
   const { runs: _runs, tasks: _tasks, issues, ...shell } = sampleBootstrap();
@@ -25,6 +108,7 @@ test('the badge excludes superseded gates before opening approvals on any entry 
     { path: '/api/tasks', body: tasks },
   ] });
   t.after(app.close);
+  serveApprovalDetails(app, runs);
   const badge = app.document.getElementById('approvalNavBadge');
   const counts = { boot: badge.textContent };
   for (const action of ['refreshRuns(false,true)', 'refreshRuns(true)', 'refreshWorkflowMetrics()']) {
@@ -70,6 +154,8 @@ test('a pending note survives a refresh but never transfers to a rerun', async t
     { path: '/api/tasks', body: [tasks[0]] },
   ] });
   t.after(app.close);
+  serveApprovalDetails(app, runs);
+  await app.evaluate('renderApprovals()');
   const field = () => app.document.querySelector('#approvalList [data-human-context]');
   field().value = 'review only the first delivery';
   field().focus();
@@ -89,6 +175,7 @@ test('reassigning a rerun retires the previous gate without granting write acces
   t.after(app.close);
   const { runs, tasks } = rerunPair('i', [{ userIds: [1] }, { roles: ['maintainer'], userIds: [3] }]);
   app.router.get('/api/runs', runs).get('/api/tasks', tasks);
+  serveApprovalDetails(app, runs);
   app.evaluate(`
     state.authRequired=true;
     state.currentUser={id:1};
@@ -107,8 +194,8 @@ test('reassigning a rerun retires the previous gate without granting write acces
   assert.match(list.textContent, /项目维护者、reader/);
   app.evaluate('state.currentUser={id:3}');
   await app.evaluate('renderApprovals(true)');
-  assert.equal(badge.textContent, '1');
-  assert.match(list.textContent, /只读成员/);
+  assert.equal(badge.hidden, true, 'being named as an approver does not grant project write permission');
+  assert.equal(badge.textContent, '');
   assert.equal(list.querySelector('[data-approve],[data-reject],[data-ap-select]'), null);
 });
 
@@ -148,7 +235,7 @@ test('only a later dispatch of the same LOOP retires earlier gates, including ch
     state.data.issues=[{id:'i',projectId:'project-1',number:64,title:'同一需求'}];
     const task=(runId,workflowId,day,dispatchMode='primary')=>({runId,issueId:'i',workflowId,dispatchMode,createdAt:'2026-12-0'+day+'T00:00:00Z'});
     state.data.tasks=[task('old','dev',1),task('new','dev',2,'rerun'),task('ui','ui',3)];
-    const gate=(id,parentRunId='')=>({id,status:'waiting',executionContext:{projectId:'project-1',parentRunId},
+    const gate=(id,parentRunId='')=>({id,status:'waiting',updatedAt:'2026-12-04T00:00:00Z',executionContext:{projectId:'project-1',parentRunId},
       workflowSnapshot:{id:'wf',nodes:[{id:'gate',type:'approval',name:'人工验收'}]},
       nodes:{gate:{status:'waiting_approval',attempt:1}}});
     state.data.runs=[{...gate('old'),status:'running'}, {...gate('child','old'),updatedAt:'2026-12-04T00:00:00Z'},
@@ -156,6 +243,7 @@ test('only a later dispatch of the same LOOP retires earlier gates, including ch
     state.data.runs.push({...gate('ui'), nodes:{gate:{status:'waiting_approval',attempt:0}}});
     approvalSelection().add(approvalKey('child','gate'));
   `);
+  serveApprovalDetails(app, app.evaluate('state.data.runs'));
   await app.evaluate('renderApprovals(true)');
   const list = app.document.getElementById('approvalList');
   const count = app.document.getElementById('approvalNavBadge');
@@ -170,6 +258,7 @@ test('only a later dispatch of the same LOOP retires earlier gates, including ch
   list.querySelector('[data-ap-select="ui"]').click();
   app.evaluate(`state.data.runs.find(r=>r.id==='ui').nodes.gate={status:'waiting_approval',attempt:2};
     state.data.runs.find(r=>r.id==='new').status='succeeded'`);
+  serveApprovalDetails(app, app.evaluate('state.data.runs'));
   await app.evaluate('renderApprovals(true)');
   assert.equal(count.textContent, '3');
   assert.ok(list.querySelector('details.ap-history [data-open-logs="child"]'), 'a completed rerun still supersedes the old gate');

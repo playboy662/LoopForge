@@ -980,16 +980,18 @@ global.state = {
     tasks: [{runId:'run-afp', issueId:'iss-afp'}],
     repositories: [{id:'repo-platform', projectId:'platform'}],
     runs: [
-      {id:'run-afp', status:'waiting', executionContext:{responsibleUserId:7}},
+      {id:'run-afp', status:'waiting', nodes:{gate:{status:'waiting_approval'}}, executionContext:{responsibleUserId:7}},
       {id:'run-align', status:'waiting', workflowId:'scheduled-baseline-align', executionContext:{projectId:'platform', responsibleUserId:7}, repository:{name:'SkillHub', repositoryId:'repo-platform'}},
-      {id:'run-gslb', status:'waiting', executionContext:{projectId:'gslb', responsibleUserId:7}},
-      {id:'run-other-user', status:'waiting', executionContext:{projectId:'gslb', responsibleUserId:99}},
+      {id:'run-gslb', status:'waiting', nodes:{gate:{status:'waiting_approval'}}, executionContext:{projectId:'gslb', responsibleUserId:7}},
+      {id:'run-other-user', status:'waiting', nodes:{gate:{status:'waiting_approval'}}, executionContext:{projectId:'gslb', responsibleUserId:99}},
     ]
   }
 };
 eval(code.slice(code.indexOf('function runContext(r){'), code.indexOf('function taskTriggerInfo(')));
 eval(code.slice(code.indexOf('function runProjectId(r){'), code.indexOf('function preferredWorkflow(')));
 eval(code.slice(code.indexOf('function waitingNodeId('), code.indexOf('function turnsExhausted(')));
+eval(code.slice(code.indexOf('function runAcceptsApproval('), code.indexOf('function runRecoveryKind(')));
+eval(code.slice(code.indexOf('function nodeApprovers('), code.indexOf('function nodeDecisionBlock(')));
 eval(code.slice(code.indexOf('function approvalKey('), code.indexOf('function approvalSelection(')));
 eval(code.slice(code.indexOf('function runIssueLink('), code.indexOf('function gongfengIssueClosed(')));
 eval(code.slice(code.indexOf('function approvalGroups('), code.indexOf('function approvalGroupHTML(')));
@@ -2608,13 +2610,16 @@ const decide = run => humanDecisionPanelHTML('run-x','summary',nr,node,[node],ru
 for (const [label, run] of [
   ['owner', runIn('mine')],
   ['member', runIn('team')],
-  ['project without owner or members', runIn('open')],
-  ['project this client cannot see', runIn('hidden')],
   ['run without a project', runIn('')],
   ['requirement project fallback', runIn('', 'iss-team')],
 ]) {
   assert.equal(canDecideRun(run), true, label);
   assert.match(decide(run), /确认通过，继续下游/, label);
+}
+for (const project of ['open', 'hidden']) {
+  assert.equal(canDecideRun(runIn(project)), false, project + ' requires project membership');
+  assert.match(decide(runIn(project)), /你不是该项目的成员/);
+  assert.doesNotMatch(decide(runIn(project)), /确认通过，继续下游/);
 }
 assert.equal(canDecideRun(runIn('watch')), false);
 assert.match(decide(runIn('watch')), /你是该项目的只读成员/);
