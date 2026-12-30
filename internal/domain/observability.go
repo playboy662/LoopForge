@@ -28,6 +28,7 @@ type TelemetryContext struct {
 	// InputRunIDs is a caller's explicit source selection, validated against
 	// the workflow declarations before WorkflowInputs is frozen by the server.
 	InputRunIDs    map[string]string      `json:"inputRunIds,omitempty"`
+	InputRevision  string                 `json:"inputRevision,omitempty"`
 	WorkflowInputs []WorkflowInputBinding `json:"workflowInputs,omitempty"`
 	// DeliveryMode is frozen by seven-stage admission, never selected by an
 	// executor. Empty remains the historical Git contract.

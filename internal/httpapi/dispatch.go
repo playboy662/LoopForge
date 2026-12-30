@@ -19,6 +19,9 @@ import (
 
 type dispatchRequest struct {
 	InputRunIDs                                                                                                map[string]string
+	InputRevision                                                                                              string
+	WorkflowInputs                                                                                             []domain.WorkflowInputBinding
+	ReselectInputs                                                                                             bool
 	RetryTaskID                                                                                                string
 	TechnicalRunID, TechnicalReviewDigest                                                                      string
 	CasesRunID, CasesReviewDigest, DevelopmentRunID, TestPackagesArtifactID, ProductRunID, ProductReviewDigest string
@@ -247,6 +250,8 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	execution := domain.TelemetryContext{
 		InputRunIDs:    req.InputRunIDs,
+		InputRevision:  req.InputRevision,
+		WorkflowInputs: req.WorkflowInputs,
 		TechnicalRunID: req.TechnicalRunID, TechnicalReviewDigest: req.TechnicalReviewDigest,
 		ConfirmedRequirement: strings.TrimSpace(req.Clarification),
 		CasesRunID:           req.CasesRunID, CasesReviewDigest: req.CasesReviewDigest, DevelopmentRunID: req.DevelopmentRunID, TestPackagesArtifactID: req.TestPackagesArtifactID, ProductRunID: req.ProductRunID, ProductReviewDigest: req.ProductReviewDigest,
@@ -265,9 +270,13 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	if _, err := d.engine.ApprovedProductInputs(wf, &execution); err != nil {
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 	}
-	return issueDispatchPlan{
+	plan := issueDispatchPlan{
 		project: project, workflowID: workflowID, repositories: repositories, execution: execution,
-	}, nil
+	}
+	if err := d.engine.FreezeWorkflowInputs(context.Background(), wf, &plan.execution); err != nil {
+		return plan, err
+	}
+	return plan, nil
 }
 
 // maxDispatchClarificationBytes bounds the conversation clarification a
@@ -333,6 +342,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	}
 	// A delivery entry references a project-local QA stage. Check it before
 	// reserving a task or changing an issue, even when the UI skipped preview.
+	req.InputRevision, req.WorkflowInputs = plan.execution.InputRevision, plan.execution.WorkflowInputs
 	originalInput := dispatchInput(req, plan.workflowID)
 	req.WorkspaceRunID = plan.execution.WorkspaceRunID
 	if wf, ok := d.repo.Workflow(plan.workflowID); ok && (repo.IsFullDelivery(wf) || repo.IsDeliveryStage(wf.ID)) {

@@ -348,6 +348,8 @@ func (h issuesHandlers) issueSOPs(c *gin.Context, issue domain.Issue) {
 func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	var request struct {
 		InputRunIDs            map[string]string `json:"inputRunIds,omitempty"`
+		InputRevision          string            `json:"inputRevision,omitempty"`
+		ReselectInputs         bool              `json:"reselectInputs,omitempty"`
 		RetryTaskID            string            `json:"retryTaskId,omitempty"`
 		TechnicalRunID         string            `json:"technicalRunId,omitempty"`
 		TechnicalReviewDigest  string            `json:"technicalReviewDigest,omitempty"`
@@ -375,6 +377,8 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	}
 	req := dispatchRequest{
 		InputRunIDs:    request.InputRunIDs,
+		InputRevision:  request.InputRevision,
+		ReselectInputs: request.ReselectInputs,
 		RetryTaskID:    request.RetryTaskID,
 		TechnicalRunID: request.TechnicalRunID, TechnicalReviewDigest: request.TechnicalReviewDigest,
 		Language: string(locale.Request(c.Request)),
@@ -394,12 +398,18 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	for _, id := range req.InputRunIDs {
 		sourceIDs = append(sourceIDs, id)
 	}
+	for _, binding := range req.WorkflowInputs {
+		sourceIDs = append(sourceIDs, binding.RunID)
+	}
+	canReadSource := func(id string) bool {
+		source, ok := h.repo.RunProgress(id)
+		return ok && source.ExecutionContext.ProjectID == issue.ProjectID && source.ExecutionContext.IssueID == issue.ID && h.canReadRun(c.Request, source)
+	}
 	for _, id := range sourceIDs {
 		if id == "" {
 			continue
 		}
-		source, ok := h.repo.RunProgress(id)
-		if !ok || source.ExecutionContext.ProjectID != issue.ProjectID || source.ExecutionContext.IssueID != issue.ID || !h.canReadRun(c.Request, source) {
+		if !canReadSource(id) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "无权引用该需求的来源运行"})
 			return
 		}
@@ -413,13 +423,20 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 		plan, err := planIssueDispatch(h.deps, req, issue, responsibleUserID)
 		var check engine.SOPRunPreflight
 		if err != nil {
-			if e, ok := apperr.As(err); !ok || e.Fields["code"] != domain.IssueDispatchRepositoryRequiredCode {
+			if e, ok := apperr.As(err); !ok || e.Fields["code"] != domain.IssueDispatchRepositoryRequiredCode && e.Fields["code"] != "workflow_input_invalid" {
 				respond(c, err)
 				return
 			}
 			check.WorkflowID = plan.workflowID
 		} else {
+			for _, binding := range plan.execution.WorkflowInputs {
+				if !canReadSource(binding.RunID) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "无权引用该需求的来源运行"})
+					return
+				}
+			}
 			check, err = h.engine.PreflightSOPRun(c.Request.Context(), plan.workflowID, plan.repositories, plan.execution)
+			check.InputRevision = plan.execution.InputRevision
 		}
 		if err != nil {
 			check.Blocker = err.Error()
@@ -427,6 +444,33 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 		c.Header("Cache-Control", "private, no-store")
 		c.JSON(http.StatusOK, check)
 		return
+	}
+	project, _ := h.repo.Project(issue.ProjectID)
+	wf, _ := h.repo.Workflow(selectedIssueWorkflow(h.repo, project, issue, req.WorkflowID))
+	if len(wf.Inputs) > 0 {
+		if req.InputRevision == "" {
+			respond(c, apperr.New(apperr.Conflict, "请先预检并确认本次来源原件版本，再派发流程").With("code", "workflow_input_confirmation_required"))
+			return
+		}
+		// Resolve automatic selections as well before checking the actual caller.
+		// Responsible-user access alone must never authorize another caller.
+		_, responsibleUserID, err := loadIssueForDispatch(h.deps, issue.ID, false, locale.Language(req.Language))
+		if err != nil {
+			respond(c, err)
+			return
+		}
+		plan, err := planIssueDispatch(h.deps, req, issue, responsibleUserID)
+		if err != nil {
+			respond(c, err)
+			return
+		}
+		for _, binding := range plan.execution.WorkflowInputs {
+			if !canReadSource(binding.RunID) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "无权引用该需求的来源运行"})
+				return
+			}
+		}
+		req.WorkflowInputs = plan.execution.WorkflowInputs
 	}
 	if origin, ok := botStartOriginFrom(c.Request.Context()); ok {
 		req.ChatOrigin = &origin

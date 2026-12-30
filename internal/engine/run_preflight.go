@@ -17,6 +17,7 @@ import (
 )
 
 type SOPRunPreflight struct {
+	InputRevision     string                   `json:"inputRevision,omitempty"`
 	WorkflowID        string                   `json:"workflowId"`
 	ResponsibleUser   string                   `json:"responsibleUser,omitempty"`
 	Steps             []SOPPreflightStep       `json:"steps,omitempty"`

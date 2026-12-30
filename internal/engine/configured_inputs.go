@@ -81,8 +81,17 @@ func (e *Engine) resolveWorkflowInputs(ctx context.Context, w domain.WorkflowDef
 			}
 		}
 		var selected domain.Run
+		chosen := ec.InputRunIDs[input.Name]
+		if chosen == "" {
+			for _, frozen := range ec.WorkflowInputs {
+				if frozen.Name == input.Name {
+					chosen = frozen.RunID
+					break
+				}
+			}
+		}
 		for _, source := range candidates {
-			if chosen := ec.InputRunIDs[input.Name]; chosen != "" && chosen != source.ID {
+			if chosen != "" && chosen != source.ID {
 				continue
 			}
 			c := source.ExecutionContext

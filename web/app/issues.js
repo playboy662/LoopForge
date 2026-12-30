@@ -1321,9 +1321,9 @@ async function dispatchIssue(){
     const rerun=!!latestIssueTask(issue, workflowId);
     const message=rerun?lfT('需求已保存，确认后将从头开始一条新运行。','The requirement is saved. Confirm to start a new run from the first step.'):
       lfT('需求已保存，确认后启动运行。','The requirement is saved. Confirm to start the run.');
-    const inputRunIds={};
-    if(!await confirmIssueDispatch(issue,{workflowId,rerun,message,inputRunIds}))return;
-    if(await dispatchIssueById(issue.id,rerun,workflowId,{failedBefore,onWait,inputRunIds}))$('#issueModal').classList.remove('open');
+    const inputRunIds={},inputState={};
+    if(!await confirmIssueDispatch(issue,{workflowId,rerun,message,inputRunIds,inputState}))return;
+    if(await dispatchIssueById(issue.id,rerun,workflowId,{failedBefore,onWait,inputRunIds,inputState}))$('#issueModal').classList.remove('open');
   }catch(error){toast(error.message)}
   finally{
     button.disabled=false;
@@ -1331,7 +1331,7 @@ async function dispatchIssue(){
   }
 }
 const issueDispatchInFlight=new Set();
-async function dispatchIssueById(issueId,rerun=false,workflowId='',{failedBefore=issueAttachmentUploadFailures(issueId),onWait,retryTaskId='',inputRunIds={}}={}){
+async function dispatchIssueById(issueId,rerun=false,workflowId='',{failedBefore=issueAttachmentUploadFailures(issueId),onWait,retryTaskId='',inputRunIds={},inputState={}}={}){
   if(issueDispatchInFlight.has(issueId))return null;
   const issue=(state.data.issues||[]).find(i=>i.id===issueId);
   const blocked=issueExecutionBlocked(issue);
@@ -1354,7 +1354,7 @@ async function dispatchIssueById(issueId,rerun=false,workflowId='',{failedBefore
   const sandboxStatus=sopSandboxPendingText(workflowId||issue?.workflowId||defaultSOPForIssue(issue));
   const dismiss=sandboxStatus?toast(sandboxStatus,'info',0):null;
   try{
-    const task=await api(`/api/issues/${encodeURIComponent(issueId)}/dispatch`,{method:'POST',body:JSON.stringify({rerun,workflowId,...(Object.keys(inputRunIds).length?{inputRunIds}:{}),...(retryTaskId?{retryTaskId}:{})})});
+    const task=await api(`/api/issues/${encodeURIComponent(issueId)}/dispatch`,{method:'POST',body:JSON.stringify({rerun,workflowId,...(Object.keys(inputRunIds).length?{inputRunIds}:{}),...(inputState.revision?{inputRevision:inputState.revision}:{}),...(inputState.reselect?{reselectInputs:true}:{}),...(retryTaskId?{retryTaskId}:{})})});
     if(issue){
       issue.latestTaskId=task.id;
       issue.status='in_progress';
@@ -1456,14 +1456,14 @@ async function triggerIssue(issueId,workflowId){
   const active=laneTask&&['queued','dispatched','running'].includes(laneTask.status);
   const message=active?lfT('这条 LOOP 已有进行中的任务。确认后会另外启动一条运行。','This LOOP already has an active task. Confirm to start another run.'):
     laneTask?lfT('从头开始一条新运行。要从失败节点继续，请使用「重试」。','Start a new run from the first step. To continue from a failed step, use Retry.'):'';
-  const inputRunIds={};
-  if(!await confirmIssueDispatch(issue,{workflowId:targetWorkflow,rerun:!!laneTask,message,inputRunIds}))return;
+  const inputRunIds={},inputState={};
+  if(!await confirmIssueDispatch(issue,{workflowId:targetWorkflow,rerun:!!laneTask,message,inputRunIds,inputState}))return;
   try{
-    await dispatchIssueById(issue.id,!!laneTask,targetWorkflow,{failedBefore,inputRunIds});
+    await dispatchIssueById(issue.id,!!laneTask,targetWorkflow,{failedBefore,inputRunIds,inputState});
   }catch(err){toast(err.message)}
 }
 const issueDispatchPreflights=new Set();
-async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,message='',retryTaskId='',inputRunIds={}}){
+async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,message='',retryTaskId='',inputRunIds={},inputState={}}){
   const missing=missingIssueWorkflows(issue);
   if(missing.length&&(!workflowId||missing.includes(workflowId))){
     if(!$('#issueModal').classList.contains('open'))openIssueDetail(issue.id,'sop');
@@ -1497,15 +1497,15 @@ async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,m
         showSteps:true,
         projectId:issue.projectId,
         loadCheck:async()=>{
-          const result=await api(`/api/issues/${encodeURIComponent(issue.id)}/dispatch-preflight`,{method:'POST',silent:true,body:JSON.stringify({workflowId,rerun,reopen,...(Object.keys(inputRunIds).length?{inputRunIds}:{}),...(retryTaskId?{retryTaskId}:{})})});
+          const result=await api(`/api/issues/${encodeURIComponent(issue.id)}/dispatch-preflight`,{method:'POST',silent:true,body:JSON.stringify({workflowId,rerun,reopen,...(Object.keys(inputRunIds).length?{inputRunIds}:{}),...(inputState.revision?{inputRevision:inputState.revision}:{}),...(inputState.reselect?{reselectInputs:true}:{}),...(retryTaskId?{retryTaskId}:{})})});
           if(requiresDeliveryIssue(workflow)&&result.workflowId!==workflowId&&!result.blocker)
             throw new Error(lfT('预检流程与所选流程不一致，请重新确认。','The checked workflow differs from the selection. Review it again.'));
           return {...result,issueDispatch:true};
         },
-        onResult:ready=>{start.disabled=!ready}
+        onResult:(ready,result)=>{start.disabled=!ready;if(ready)inputState.revision=result?.inputRevision||''}
       });
       const sources=document.createElement('section');
-      if(workflow?.inputs?.length&&!retryTaskId){
+      const loadSources=()=>{
         sources.setAttribute('data-workflow-input-selection','');
         host.before(sources);
         host.textContent=lfT('正在读取可选来源…','Loading source runs…');
@@ -1517,10 +1517,19 @@ async function confirmIssueDispatch(issue,{workflowId,rerun=false,reopen=false,m
           }).join('');
           sources.querySelectorAll('[data-input-run]').forEach(select=>select.onchange=()=>{
             if(select.value)inputRunIds[select.dataset.inputRun]=select.value;else delete inputRunIds[select.dataset.inputRun];
+            delete inputState.revision;
             check();
           });
           check();
         }).catch(error=>{if(sources.isConnected)host.textContent=error.message});
+      };
+      if(workflow?.inputs?.length){
+        if(retryTaskId){
+          host.before(sources);
+          sources.innerHTML=`<button type="button" class="button ghost small" data-reselect-inputs>${lfT('重新选择来源并确认','Choose sources and confirm again')}</button>`;
+          sources.querySelector('[data-reselect-inputs]').onclick=()=>{inputState.reselect=true;delete inputState.revision;loadSources()};
+          check();
+        }else loadSources();
       }else check();
       return {focus:cancel,value:confirmed=>{
         const ready=!start.disabled;
@@ -1599,8 +1608,8 @@ async function retriggerIssue(issueId,workflowId,displayedTaskId=''){
   const message=reopen?lfT('将重新打开需求，并从头启动一条新的 LOOP 运行。','Reopen the requirement and start a new LOOP run from the first step.'):
     lfT('已完成的步骤会重新执行，原运行记录会保留。','Completed steps run again. Existing run history is retained.');
   const failedBefore=issueAttachmentUploadFailures(issue.id);
-  const inputRunIds={};
-  if(!await confirmIssueDispatch(issue,{workflowId:wf,rerun:ran,reopen,message,retryTaskId,inputRunIds}))return;
+  const inputRunIds={},inputState={};
+  if(!await confirmIssueDispatch(issue,{workflowId:wf,rerun:ran,reopen,message,retryTaskId,inputRunIds,inputState}))return;
   if(retryTaskId){
     const latest=latestIssueTask(issue,wf);
     if(!recoverable(latest)||latest.id!==retryTaskId)return staleFailure();
@@ -1609,7 +1618,7 @@ async function retriggerIssue(issueId,workflowId,displayedTaskId=''){
     let target=issue;
     if(reopen)target=await reopenDeliveredIssueSilent(target.id);
     if(!String(target.workflowId||'').trim())target=await persistIssue({...target,workflowId:wf});
-    await dispatchIssueById(target.id,ran,wf,{failedBefore,retryTaskId,inputRunIds});
+    await dispatchIssueById(target.id,ran,wf,{failedBefore,retryTaskId,inputRunIds,inputState});
   }catch(err){if(retryTaskId)refreshIssues().catch(()=>{});toast(err.message)}
 }
 async function reopenDeliveredIssueSilent(issueId){

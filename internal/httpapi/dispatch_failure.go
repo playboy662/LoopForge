@@ -20,7 +20,8 @@ func dispatchInput(req dispatchRequest, workflowID string) *domain.IssueDispatch
 		return nil
 	}
 	return &domain.IssueDispatchInput{WorkflowID: workflowID, Clarification: req.Clarification,
-		InputRunIDs:  req.InputRunIDs,
+		InputRunIDs:   req.InputRunIDs,
+		InputRevision: req.InputRevision, WorkflowInputs: req.WorkflowInputs,
 		ProductRunID: req.ProductRunID, ProductReviewDigest: req.ProductReviewDigest,
 		TechnicalRunID: req.TechnicalRunID, TechnicalReviewDigest: req.TechnicalReviewDigest,
 		CasesRunID: req.CasesRunID, CasesReviewDigest: req.CasesReviewDigest,
@@ -41,7 +42,9 @@ func restoreDispatchInput(d *deps, req dispatchRequest) (dispatchRequest, error)
 		return req, HTTPError{http.StatusConflict, "该派发不能按未启动失败恢复；请刷新需求页核对原任务和运行记录"}
 	}
 	p := task.DispatchInput
-	req.InputRunIDs = p.InputRunIDs
+	if !req.ReselectInputs {
+		req.InputRunIDs, req.InputRevision, req.WorkflowInputs = p.InputRunIDs, p.InputRevision, p.WorkflowInputs
+	}
 	req.WorkflowID, req.Clarification = p.WorkflowID, p.Clarification
 	req.ProductRunID, req.ProductReviewDigest = p.ProductRunID, p.ProductReviewDigest
 	req.TechnicalRunID, req.TechnicalReviewDigest = p.TechnicalRunID, p.TechnicalReviewDigest

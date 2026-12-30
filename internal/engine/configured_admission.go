@@ -14,7 +14,7 @@ func (e *Engine) validateConfiguredAdmission(wf domain.WorkflowDefinition, ec do
 	if err := e.repo.ValidateConfiguredWorkflowReady(wf); err != nil {
 		return apperr.New(apperr.Conflict, err.Error())
 	}
-	if _, err := e.resolveWorkflowInputs(context.Background(), wf, ec); err != nil {
+	if err := e.FreezeWorkflowInputs(context.Background(), wf, &ec); err != nil {
 		return apperr.New(apperr.Conflict, err.Error())
 	}
 	if !wf.RequiresIssue {

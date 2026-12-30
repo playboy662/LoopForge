@@ -95,7 +95,8 @@ Path('result.txt').write_text('selected originals verified')`, ArtifactOutputs: 
 		t.Fatal("ambiguous source did not block preflight")
 	}
 	selected := map[string]string{"approved": producer.ID, "package": producer.ID}
-	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/issues/"+issue.ID+"/dispatch", map[string]any{"workflowId": consumer.ID, "inputRunIds": selected}, 201)
+	check = requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/issues/"+issue.ID+"/dispatch-preflight", map[string]any{"workflowId": consumer.ID, "inputRunIds": selected}, 200)
+	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/issues/"+issue.ID+"/dispatch", map[string]any{"workflowId": consumer.ID, "inputRunIds": selected, "inputRevision": check["inputRevision"]}, 201)
 	result := waitRun(consumer.ID, "succeeded")
 	if len(result.ExecutionContext.WorkflowInputs) != 2 || result.ExecutionContext.WorkflowInputs[0].ReviewDigest != batch.Digest {
 		t.Fatal("lost frozen selection")

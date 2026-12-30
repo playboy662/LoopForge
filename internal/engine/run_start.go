@@ -71,6 +71,9 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if !ok {
 		return domain.Run{}, fmt.Errorf("workflow not found")
 	}
+	if err := e.FreezeWorkflowInputs(ctx, wf, &executionContext); err != nil {
+		return domain.Run{}, err
+	}
 	if err := e.validateConfiguredAdmission(wf, executionContext); err != nil {
 		return domain.Run{}, err
 	}
@@ -424,11 +427,9 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	if seed != nil {
 		seed(&r)
 	}
-	inputBindings, inputErr := e.resolveWorkflowInputs(ctx, wf, executionContext)
-	if inputErr != nil {
-		return domain.Run{}, inputErr
+	if err := e.FreezeWorkflowInputs(ctx, wf, &r.ExecutionContext); err != nil {
+		return domain.Run{}, err
 	}
-	r.ExecutionContext.WorkflowInputs = inputBindings
 	seedWorkflowInputs(&r)
 	executeHere := executeRuns && !workspace && (!borrowsConversationWorkspace(r) || !e.workspaceBlocked(r))
 	if executeHere {
