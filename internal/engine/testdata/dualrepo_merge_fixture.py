@@ -25,19 +25,20 @@ save(delivery / 'flow.json', dict(flowId='F', workspaceRunId='lab', issueKey='Q-
 if case != 'no-decision':
     save(inputs / 'lab--product-acceptance/decision.md', 'Isolated test decision')
 bindings, targets, commits, repositories, remotes = [], [], {}, [], []
+target_branch = 'release/integration' if case == 'alternate-target' else 'test'
 for index in range(count):
     rid, path = 'local' + str(index), workspace / ('local' + str(index))
     remote = root / (rid + '.git')
-    git(root, 'init', '--bare', '-b', 'test', str(remote))
-    git(workspace, 'init', '-b', 'test', rid)
+    git(root, 'init', '--bare', '-b', target_branch, str(remote))
+    git(workspace, 'init', '-b', target_branch, rid)
     git(path, 'remote', 'add', 'origin', str(remote))
-    save(path / 'demo', 'base')
+    save(path / 'demo', 'base ' + rid)
     git(path, 'add', 'demo')
     git(path, 'commit', '-m', '初始化隔离仓库，记录合并前基线')
-    git(path, 'push', 'origin', 'test')
+    git(path, 'push', 'origin', target_branch)
     base = git(path, 'rev-parse', 'HEAD')
     git(path, 'switch', '-c', 'work')
-    save(path / 'demo', 'new')
+    save(path / 'demo', 'new ' + rid)
     git(path, 'add', 'demo')
     git(path, 'commit', '-m', '记录隔离改动，验证已审提交精确合并')
     git(path, 'push', 'origin', 'work')
@@ -45,17 +46,17 @@ for index in range(count):
     design_id = 'design' + str(index)
     commits[design_id] = commit
     repositories.append(dict(id=design_id, repoPath=rid, access='change'))
-    bindings.append(dict(repositoryId=rid, cloneUrl=str(remote), defaultBranch='test',
-                         workBranch='work', workspaceDir=rid, baseBranch='test'))
+    bindings.append(dict(repositoryId=rid, cloneUrl=str(remote), defaultBranch=target_branch,
+                         workBranch='work', workspaceDir=rid, baseBranch=target_branch))
     targets.append(dict(repoId=design_id, repoPath=rid, branch='work', commit=commit,
-                        targetBranch='test', targetCommit=base))
-    remotes.append(dict(path=str(remote), before=base))
+                        targetBranch=target_branch, targetCommit=base))
+    remotes.append(dict(path=str(remote), branch=target_branch, before=base, source=commit))
 if case == 'remote-reject-second':
     hook = Path(remotes[1]['path']) / 'hooks/pre-receive'
     save(hook, '#!/bin/sh\nexit 1\n')
     hook.chmod(0o755)
 if case in ('readonly', 'second-readonly'): bindings[-1]['readOnly'] = True
-if case == 'wrong-branch': bindings[0]['defaultBranch'] = 'main'
+if case == 'wrong-branch': bindings[0]['baseBranch'] = 'other-target'
 if case == 'no-binding': bindings = None
 if case == 'stale-target': targets[0]['targetCommit'] = '1' * 40
 if case == 'stale-source': targets[0]['commit'] = '2' * 40
@@ -68,8 +69,14 @@ if case == 'outside': targets[0]['repoPath'] = '../local0'
 if case == 'duplicate-binding': bindings.append(bindings[0])
 if case == 'wrong-design-id': targets[0]['repoId'] = 'local0'
 if case == 'swapped-design-id': targets[0]['repoId'], targets[1]['repoId'] = targets[1]['repoId'], targets[0]['repoId']
+if case == 'swapped-design-commit': targets[0]['commit'], targets[1]['commit'] = targets[1]['commit'], targets[0]['commit']
 if case == 'ambiguous-design-path': repositories.append({**repositories[0], 'id': 'other'})
+if case == 'conflicting-design-path':
+    repositories.append({**repositories[0], 'id': 'other'})
+    commits['other'] = '4' * 40
 if case == 'ambiguous-design-id': repositories.append({**repositories[0], 'repoPath': 'other'})
+if case == 'wrong-design-path': targets[0]['repoPath'] = 'local1'
+if case == 'escaped-design-path': repositories[0]['repoPath'] = '../local0'
 if case == 'noncanonical-design': repositories[0]['repoPath'] = 'other/../local0'
 if case == 'noncanonical-receipt': targets[0]['repoPath'] = 'other/../local0'
 ref = dict(runId='b', digest='a' * 64)
