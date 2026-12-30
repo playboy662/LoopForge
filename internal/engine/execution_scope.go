@@ -113,6 +113,17 @@ func bindExecutionTarget(command string, target executionTarget) string {
 
 // bindScriptContext exposes the requirement key and feedback to script nodes.
 func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) string {
+	if len(run.ExecutionContext.WorkflowInputs) > 0 {
+		inputs := map[string][]map[string]any{}
+		for _, binding := range run.ExecutionContext.WorkflowInputs {
+			for _, file := range binding.Files {
+				artifact := domain.Artifact{NodeID: domain.WorkflowInputNode(binding.Name), Name: file.As, MediaType: file.MediaType}
+				inputs[binding.Name] = append(inputs[binding.Name], map[string]any{"name": file.As, "path": artifactInputRelPath(run, artifact), "sha256": file.SHA256, "size": file.Size, "sourceRunId": binding.RunID, "sourceArtifactId": file.SourceID})
+			}
+		}
+		raw, _ := json.Marshal(inputs)
+		command = "export AGENTFLOW_INPUTS_JSON=" + shellSingleQuote(string(raw)) + "\n" + command
+	}
 	// The mode is frozen by repository admission, independently of template
 	// provenance. Export it only when it agrees with the actual workspace.
 	if isWorkspaceDelivery(run) || run.ExecutionContext.DeliveryMode == gitDeliveryMode && len(run.RepositoryContexts()) > 0 {

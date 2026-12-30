@@ -347,19 +347,20 @@ func (h issuesHandlers) issueSOPs(c *gin.Context, issue domain.Issue) {
 
 func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	var request struct {
-		RetryTaskID            string `json:"retryTaskId,omitempty"`
-		TechnicalRunID         string `json:"technicalRunId,omitempty"`
-		TechnicalReviewDigest  string `json:"technicalReviewDigest,omitempty"`
-		Rerun                  bool   `json:"rerun"`
-		CasesRunID             string `json:"casesRunId,omitempty"`
-		CasesReviewDigest      string `json:"casesReviewDigest,omitempty"`
-		DevelopmentRunID       string `json:"developmentRunId,omitempty"`
-		TestPackagesArtifactID string `json:"testPackagesArtifactId,omitempty"`
-		ProductRunID           string `json:"productRunId"`
-		ProductReviewDigest    string `json:"productReviewDigest"`
-		WorkflowID             string `json:"workflowId"`
-		Reopen                 bool   `json:"reopen"`
-		Clarification          string `json:"clarification"`
+		InputRunIDs            map[string]string `json:"inputRunIds,omitempty"`
+		RetryTaskID            string            `json:"retryTaskId,omitempty"`
+		TechnicalRunID         string            `json:"technicalRunId,omitempty"`
+		TechnicalReviewDigest  string            `json:"technicalReviewDigest,omitempty"`
+		Rerun                  bool              `json:"rerun"`
+		CasesRunID             string            `json:"casesRunId,omitempty"`
+		CasesReviewDigest      string            `json:"casesReviewDigest,omitempty"`
+		DevelopmentRunID       string            `json:"developmentRunId,omitempty"`
+		TestPackagesArtifactID string            `json:"testPackagesArtifactId,omitempty"`
+		ProductRunID           string            `json:"productRunId"`
+		ProductReviewDigest    string            `json:"productReviewDigest"`
+		WorkflowID             string            `json:"workflowId"`
+		Reopen                 bool              `json:"reopen"`
+		Clarification          string            `json:"clarification"`
 	}
 	if !decodeOptional(c, &request) {
 		return
@@ -373,6 +374,7 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 		triggerUserID = current.ID
 	}
 	req := dispatchRequest{
+		InputRunIDs:    request.InputRunIDs,
 		RetryTaskID:    request.RetryTaskID,
 		TechnicalRunID: request.TechnicalRunID, TechnicalReviewDigest: request.TechnicalReviewDigest,
 		Language: string(locale.Request(c.Request)),
@@ -388,7 +390,11 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	}
 	// Recheck the actual caller's access to preserved source references too.
 	// Selecting another responsible user never grants the caller their access.
-	for _, id := range []string{req.ProductRunID, req.TechnicalRunID, req.CasesRunID, req.DevelopmentRunID} {
+	sourceIDs := []string{req.ProductRunID, req.TechnicalRunID, req.CasesRunID, req.DevelopmentRunID}
+	for _, id := range req.InputRunIDs {
+		sourceIDs = append(sourceIDs, id)
+	}
+	for _, id := range sourceIDs {
 		if id == "" {
 			continue
 		}

@@ -25,6 +25,10 @@ type TelemetrySource struct {
 
 // TelemetryContext correlates all three platform layers plus product context.
 type TelemetryContext struct {
+	// InputRunIDs is a caller's explicit source selection, validated against
+	// the workflow declarations before WorkflowInputs is frozen by the server.
+	InputRunIDs    map[string]string      `json:"inputRunIds,omitempty"`
+	WorkflowInputs []WorkflowInputBinding `json:"workflowInputs,omitempty"`
 	// DeliveryMode is frozen by seven-stage admission, never selected by an
 	// executor. Empty remains the historical Git contract.
 	DeliveryMode string `json:"deliveryMode,omitempty"`

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"strings"
 
 	"agentflow/internal/apperr"
@@ -11,6 +12,9 @@ import (
 // Only explicitly configured constraints augment the ordinary admission rules.
 func (e *Engine) validateConfiguredAdmission(wf domain.WorkflowDefinition, ec domain.TelemetryContext) error {
 	if err := e.repo.ValidateConfiguredWorkflowReady(wf); err != nil {
+		return apperr.New(apperr.Conflict, err.Error())
+	}
+	if _, err := e.resolveWorkflowInputs(context.Background(), wf, ec); err != nil {
 		return apperr.New(apperr.Conflict, err.Error())
 	}
 	if !wf.RequiresIssue {

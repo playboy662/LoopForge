@@ -100,6 +100,16 @@ func (e *Engine) loadHandoffText(run *domain.Run, wf domain.WorkflowDefinition, 
 // artifactInputRelPath is where an upstream artifact is mounted for the
 // consuming node, relative to the run workspace.
 func artifactInputRelPath(run domain.Run, artifact domain.Artifact) string {
+	for _, input := range run.WorkflowSnapshot.Inputs {
+		if artifact.NodeID == domain.WorkflowInputNode(input.Name) {
+			// Configured identifiers may be Unicode or differ only in punctuation.
+			// Preserve their full identity instead of collapsing them through the
+			// historical ASCII path sanitizer. Scripts receive the resolved path.
+			group := sha256.Sum256([]byte(nodeControlKey(run, artifact.NodeID)))
+			name := sha256.Sum256([]byte(artifact.Name))
+			return fmt.Sprintf(".agentflow/inputs/input-%x/file-%x%s", group, name, extensionFor(artifact.MediaType))
+		}
+	}
 	key := nodeControlKey(run, artifact.NodeID)
 	// A standalone consumer may read a flow owned by another run. Use
 	// the same input namespace as a child, even on a fresh checkout.
@@ -562,6 +572,9 @@ func selectArtifactInputs(wf domain.WorkflowDefinition, node domain.WorkflowNode
 	prior := ancestors(wf, node.ID)
 	if testConsumer(wf) || productConsumer(wf) != "" || technicalConsumer(wf) != "" {
 		direct[deliveryInputNode] = true
+	}
+	for _, input := range wf.Inputs {
+		direct[domain.WorkflowInputNode(input.Name)] = true
 	}
 	selected := latestInputArtifacts(currentNodeArtifacts(run), direct, prior)
 	paths := map[string]bool{}

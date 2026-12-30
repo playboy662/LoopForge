@@ -283,6 +283,9 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	if err := e.requireWorkspaceDeliveryRunner(executionContext.DeliveryMode, executionContext.ExecutionRunnerID); err != nil {
 		return domain.Run{}, err
 	}
+	if err := e.requireWorkflowInputRunner(wf, executionContext.ExecutionRunnerID); err != nil {
+		return domain.Run{}, err
+	}
 	if len(wf.ProjectCredentialIDs) > 0 {
 		if _, err := e.ResolveRunProjectCredentialEnv(context.Background(), domain.Run{WorkflowSnapshot: wf, ExecutionContext: executionContext}); err != nil {
 			return domain.Run{}, err
@@ -421,6 +424,12 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	if seed != nil {
 		seed(&r)
 	}
+	inputBindings, inputErr := e.resolveWorkflowInputs(ctx, wf, executionContext)
+	if inputErr != nil {
+		return domain.Run{}, inputErr
+	}
+	r.ExecutionContext.WorkflowInputs = inputBindings
+	seedWorkflowInputs(&r)
 	executeHere := executeRuns && !workspace && (!borrowsConversationWorkspace(r) || !e.workspaceBlocked(r))
 	if executeHere {
 		if strings.TrimSpace(instanceID) == "" || ttl <= 0 {

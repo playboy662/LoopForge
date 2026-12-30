@@ -23,6 +23,68 @@ func (r *CatalogRepo) ValidateConfiguredWorkflowReady(w domain.WorkflowDefinitio
 		if err := domain.ValidateWorkflowApprovers(v); err != nil {
 			return err
 		}
+		if err := domain.ValidateWorkflowInputs(v); err != nil {
+			return err
+		}
+		for _, input := range v.Inputs {
+			source, ok := r.Workflow(input.WorkflowID)
+			if !ok || source.Disabled || source.Status != "published" || private && (source.Generic || source.Shared || source.ProjectID != projectID) {
+				return fmt.Errorf("流程输入 %s 的来源未发布、禁用或不属于本项目", input.Name)
+			}
+			for _, name := range input.MatchInputs {
+				found := false
+				for _, prior := range source.Inputs {
+					found = found || prior.Name == name
+				}
+				if !found {
+					return fmt.Errorf("流程输入 %s 的来源未声明待匹配输入 %s", input.Name, name)
+				}
+			}
+			for _, wanted := range input.Artifacts {
+				found := false
+				for _, node := range source.Nodes {
+					if node.ID == wanted.NodeID {
+						for _, output := range node.ArtifactOutputs {
+							if output.Name == wanted.Name {
+								found = true
+							}
+						}
+						if node.WorkspaceExecution != nil {
+							for _, output := range node.WorkspaceExecution.ArtifactOutputs {
+								if output.Name == wanted.Name {
+									found = true
+								}
+							}
+						}
+					}
+				}
+				if !found {
+					return fmt.Errorf("流程输入 %s 未找到声明的来源原件", input.Name)
+				}
+			}
+			if input.ApprovalNodeID != "" {
+				found := false
+				for _, node := range source.Nodes {
+					if node.ID == input.ApprovalNodeID && node.Type == "approval" && len(node.ReviewDocuments) > 0 {
+						found = true
+						for _, wanted := range input.Artifacts {
+							approved := false
+							for _, document := range node.ReviewDocuments {
+								if wanted.WorkflowArtifactRef == document {
+									approved = true
+								}
+							}
+							if !approved {
+								return fmt.Errorf("流程输入 %s 的原件未包含在所选审批中", input.Name)
+							}
+						}
+					}
+				}
+				if !found {
+					return fmt.Errorf("流程输入 %s 必须选择来源的原件审批节点", input.Name)
+				}
+			}
+		}
 		for _, n := range v.Nodes {
 			if n.RequireApprovers {
 				if n.Type != "approval" || n.Approvers.Empty() {

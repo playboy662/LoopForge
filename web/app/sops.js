@@ -442,7 +442,7 @@ function workflowDeleteReason(w){
 }
 // Full delivery and its standalone stages use the saved issue's dispatch preflight.
 function requiresDeliveryIssue(w){
-  return !!w?.requiresIssue;
+  return !!w?.requiresIssue||!!w?.inputs?.length;
 }
 function sopCardMenuItems(w){
   if(!w)return [];

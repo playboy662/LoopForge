@@ -58,6 +58,9 @@ func catalogBindings(value any) catalogRefs {
 			add("mcp-servers", id, "", "角色")
 		}
 	case domain.WorkflowDefinition:
+		for _, input := range v.Inputs {
+			add("workflows", input.WorkflowID, "input/"+input.Name, "流程原件输入")
+		}
 		if !v.AutoSelectSandbox {
 			add("sandboxes", v.SandboxProfileID, "", "LOOP 固定沙箱配置")
 		}

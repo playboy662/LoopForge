@@ -277,6 +277,7 @@ function renderFlowHeader(){
 function renderWorkflowMeta(){
   const workflows=catalogWorkflows();
   const wf=state.workflow;
+  renderWorkflowInputs(wf);
   const browserVerification=$('#workflowBrowserVerification');
   browserVerification.checked=!!wf?.browserVerification;
   browserVerification.disabled=flowReadOnly(wf);
@@ -318,6 +319,38 @@ function renderWorkflowMeta(){
   const pill=$('#flowSettingsPill');if(pill)pill.textContent=flowStatusPill(wf).label;
   renderFlowHeader();
   if(typeof flowPalette!=='undefined')flowPalette.render();
+}
+
+function renderWorkflowInputs(wf){
+  const host=$('#workflowInputEditor'),add=$('#workflowInputAdd');
+  if(!host||!add)return;
+  const ro=flowReadOnly(wf);add.disabled=ro||!wf;
+  add.onclick=()=>{if(flowReadOnly()||!state.workflow)return;const items=state.workflow.inputs||(state.workflow.inputs=[]);let n=1;while(items.some(x=>x.name===`input${n}`))n++;items.push({name:`input${n}`,workflowId:'',artifacts:[]});dirty();renderWorkflowInputs(state.workflow)};
+  const items=wf?.inputs||[],sources=catalogWorkflows().filter(x=>x.id!==wf?.id);
+  host.innerHTML=items.map((item,i)=>{
+    const source=sources.find(x=>x.id===item.workflowId),outputs=[];
+    for(const node of source?.nodes||[])for(const out of [...(node.artifactOutputs||[]),...(node.workspaceExecution?.artifactOutputs||[])])if(!outputs.some(x=>x.nodeId===node.id&&x.name===out.name))outputs.push({nodeId:node.id,name:out.name,label:`${node.name||node.id} / ${out.name}`});
+    return `<div class="flow-field-wrap" data-input-group="${i}">
+      <label class="flow-field-label">输入组标识 <input class="input" data-input-name value="${escapeHTML(item.name||'')}" ${ro?'disabled':''}></label>
+      <label class="flow-field-label">来源流程 <select class="select" data-input-workflow ${ro?'disabled':''}><option value="">选择来源流程</option>${sources.map(x=>`<option value="${escapeHTML(x.id)}" ${x.id===item.workflowId?'selected':''}>${escapeHTML(x.name)}</option>`).join('')}</select></label>
+      <label class="flow-field-label">来源原件审批 <select class="select" data-input-approval ${ro?'disabled':''}><option value="">只要求来源成功</option>${(source?.nodes||[]).filter(n=>n.type==='approval'&&n.reviewDocuments?.length).map(n=>`<option value="${escapeHTML(n.id)}" ${n.id===item.approvalNodeId?'selected':''}>${escapeHTML(n.name||n.id)}</option>`).join('')}</select></label>
+      ${outputs.map((out,k)=>{const selected=item.artifacts?.find(x=>x.nodeId===out.nodeId&&x.name===out.name);return `<label class="flow-field-label"><input type="checkbox" data-input-file="${k}" data-node="${escapeHTML(out.nodeId)}" data-name="${escapeHTML(out.name)}" ${selected?'checked':''} ${ro?'disabled':''}>${escapeHTML(out.label)}${selected?` <input class="input" data-input-alias="${k}" data-node="${escapeHTML(out.nodeId)}" data-name="${escapeHTML(out.name)}" aria-label="输入文件别名" value="${escapeHTML(selected.as||'')}" ${ro?'disabled':''}>`:''}</label>`}).join('')}
+      ${items.slice(0,i).map(prior=>`<label class="flow-field-label"><input type="checkbox" data-input-match="${escapeHTML(prior.name)}" ${item.matchInputs?.includes(prior.name)?'checked':''} ${ro?'disabled':''}>来源必须使用同一 ${escapeHTML(prior.name)} 原件</label>`).join('')}
+      <button type="button" class="btn ghost" data-input-remove ${ro?'disabled':''}>删除输入组</button>
+    </div>`;
+  }).join('');
+  host.onchange=e=>{
+    if(flowReadOnly())return;
+    const el=e.target,card=el.closest('[data-input-group]'),index=Number(card?.dataset.inputGroup),item=state.workflow?.inputs?.[index];if(!item)return;
+    if(el.matches('[data-input-name]')){const before=item.name;item.name=el.value;for(const later of state.workflow.inputs.slice(index+1))later.matchInputs=(later.matchInputs||[]).map(x=>x===before?item.name:x)}
+    if(el.matches('[data-input-workflow]')){item.workflowId=el.value;item.artifacts=[];delete item.approvalNodeId}
+    if(el.matches('[data-input-approval]'))item.approvalNodeId=el.value;
+    if(el.matches('[data-input-file]')){item.artifacts=(item.artifacts||[]).filter(x=>x.nodeId!==el.dataset.node||x.name!==el.dataset.name);if(el.checked)item.artifacts.push({nodeId:el.dataset.node,name:el.dataset.name,as:el.dataset.name.replace(/[\s/\\?#%]/g,'-')})}
+    if(el.matches('[data-input-alias]')){const file=item.artifacts.find(x=>x.nodeId===el.dataset.node&&x.name===el.dataset.name);if(file)file.as=el.value}
+    if(el.matches('[data-input-match]')){item.matchInputs=(item.matchInputs||[]).filter(x=>x!==el.dataset.inputMatch);if(el.checked)item.matchInputs.push(el.dataset.inputMatch)}
+    dirty();renderWorkflowInputs(state.workflow);
+  };
+  host.onclick=e=>{const button=e.target.closest('[data-input-remove]');if(!button||flowReadOnly())return;const i=Number(button.closest('[data-input-group]').dataset.inputGroup),name=state.workflow.inputs[i].name;state.workflow.inputs.splice(i,1);for(const input of state.workflow.inputs)input.matchInputs=(input.matchInputs||[]).filter(x=>x!==name);dirty();renderWorkflowInputs(state.workflow)};
 }
 async function syncWorkflowFromServer(id,{applyIfClean=true}={}){
   if(!id)return null;

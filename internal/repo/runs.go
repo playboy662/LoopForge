@@ -1570,6 +1570,13 @@ func writeRunArtifacts(tx *gorm.DB, run domain.Run) error {
 		if stored[id] {
 			continue
 		}
+		if binding, file, imported := workflowInputFile(run, id); imported {
+			var err error
+			art, err = copyWorkflowInput(tx, run, art, binding, file)
+			if err != nil {
+				return err
+			}
+		}
 		if err := writeRunArtifact(tx, run.ID, id, art); err != nil {
 			return err
 		}

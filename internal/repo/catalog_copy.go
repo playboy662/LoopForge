@@ -422,6 +422,9 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 				if !v.AutoSelectSandbox {
 					v.SandboxProfileID = ids[catalogRef{kind: "sandboxes", id: v.SandboxProfileID}]
 				}
+				for i := range v.Inputs {
+					v.Inputs[i].WorkflowID = ids[catalogRef{kind: "workflows", id: v.Inputs[i].WorkflowID}]
+				}
 				if source := node.value.(domain.WorkflowDefinition); source.Generic {
 					v.Tags = append(append([]string{}, v.Tags...), "generic-source:"+key.id)
 					v.SourceTemplateVersion = source.Version

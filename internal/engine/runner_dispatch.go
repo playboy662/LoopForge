@@ -167,6 +167,9 @@ func (e *Engine) requireRunnerSandboxVersion(runnerID string, profile domain.San
 
 func (e *Engine) runnerSandboxSpec(run domain.Run) (*domain.RunnerSandboxSpec, error) {
 	runnerID := e.defaultExecutionRunner(run)
+	if err := e.requireWorkflowInputRunner(run.WorkflowSnapshot, runnerID); err != nil {
+		return nil, err
+	}
 	if err := e.requireWorkspaceDeliveryRunner(run.ExecutionContext.DeliveryMode, runnerID); err != nil {
 		return nil, err
 	}

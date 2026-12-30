@@ -126,6 +126,7 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 		parent = bound
 		childInput := sopChildInput(parent, node)
 		exec := parent.ExecutionContext
+		exec.InputRunIDs = nil // Nested inputs follow this parent's actual upstream runs.
 		exec.ParentRunID = parent.ID
 		exec.ParentNodeID = node.ID
 		// The child works in the parent's checkout, so its code changes are

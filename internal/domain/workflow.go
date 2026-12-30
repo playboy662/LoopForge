@@ -326,6 +326,7 @@ type WorkflowSharing struct {
 }
 
 type WorkflowDefinition struct {
+	Inputs     []WorkflowInput    `json:"inputs,omitempty"`
 	CopyOrigin *CatalogCopyOrigin `json:"copyOrigin,omitempty"`
 	// BuiltinOrigin identifies an installed bundle or its private project copy.
 	// Catalog writes preserve this provenance; it is not an authorization grant.

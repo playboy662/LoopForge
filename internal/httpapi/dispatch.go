@@ -18,6 +18,7 @@ import (
 )
 
 type dispatchRequest struct {
+	InputRunIDs                                                                                                map[string]string
 	RetryTaskID                                                                                                string
 	TechnicalRunID, TechnicalReviewDigest                                                                      string
 	CasesRunID, CasesReviewDigest, DevelopmentRunID, TestPackagesArtifactID, ProductRunID, ProductReviewDigest string
@@ -245,6 +246,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		req.WorkspaceRunID = ""
 	}
 	execution := domain.TelemetryContext{
+		InputRunIDs:    req.InputRunIDs,
 		TechnicalRunID: req.TechnicalRunID, TechnicalReviewDigest: req.TechnicalReviewDigest,
 		ConfirmedRequirement: strings.TrimSpace(req.Clarification),
 		CasesRunID:           req.CasesRunID, CasesReviewDigest: req.CasesReviewDigest, DevelopmentRunID: req.DevelopmentRunID, TestPackagesArtifactID: req.TestPackagesArtifactID, ProductRunID: req.ProductRunID, ProductReviewDigest: req.ProductReviewDigest,

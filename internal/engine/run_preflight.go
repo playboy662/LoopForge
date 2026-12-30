@@ -378,6 +378,9 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	if err := e.requireWorkspaceDeliveryRunner(ec.DeliveryMode, ec.ExecutionRunnerID); err != nil {
 		return out, err
 	}
+	if err := e.requireWorkflowInputRunner(wf, ec.ExecutionRunnerID); err != nil {
+		return out, err
+	}
 	if err := e.requireRunnerExecutors(wf, ec); err != nil {
 		return out, err
 	}
