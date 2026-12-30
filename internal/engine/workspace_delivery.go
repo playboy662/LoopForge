@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/domain"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -34,8 +35,39 @@ func (e *Engine) BindWorkflowRepositoryMode(w domain.WorkflowDefinition, reposit
 	if err := domain.ValidateWorkflowRepository(w); err != nil {
 		return err
 	}
+	// A child uses the admitted parent's checkout, including its original
+	// branches. Later project/issue edits cannot select a different mode.
+	if ec.ParentRunID != "" {
+		parent, ok := e.repo.RunProgress(ec.ParentRunID)
+		if !ok {
+			return errors.New("无法核实父流程交付模式")
+		}
+		inherited := parent.ExecutionContext.DeliveryMode
+		if inherited == "" && w.RepositoryPolicy == "" {
+			return nil // Ordinary workflows retain their original admission.
+		}
+		invocation := reviewNode(parent.WorkflowSnapshot, ec.ParentNodeID)
+		state := parent.Nodes[ec.ParentNodeID]
+		if parent.ExecutionContext.ProjectID != ec.ProjectID || parent.ExecutionContext.IssueID != ec.IssueID ||
+			parent.ExecutionContext.ResponsibleUserID != ec.ResponsibleUserID ||
+			ec.WorkspaceRunID != workspaceRunID(parent) || invocation.Type != "sop" || invocation.SOPWorkflowID != w.ID ||
+			state == nil || state.Status != "running" || state.Attempt < 1 ||
+			!slices.Equal(parent.RepositoryContexts(), repositories) || ec.DeliveryMode != inherited ||
+			inherited != gitDeliveryMode && inherited != workspaceDeliveryMode {
+			return errors.New("父流程模式、原仓库或分支上下文缺失或发生变化")
+		}
+		if inherited == workspaceDeliveryMode && (len(repositories) != 0 || w.RepositoryPolicy == "required") ||
+			inherited == gitDeliveryMode && (len(repositories) == 0 || w.RepositoryPolicy == "none") {
+			return errors.New("子流程仓库策略与父流程已冻结模式冲突")
+		}
+		ec.DeliveryMode = inherited
+		return nil
+	}
 	if w.RepositoryPolicy == "" {
 		return nil
+	}
+	if ec.ParentNodeID != "" {
+		return errors.New("子流程缺少父运行上下文")
 	}
 	mode := gitDeliveryMode
 	if len(normalizeRepositories(repositories)) == 0 {
@@ -60,18 +92,15 @@ func (e *Engine) BindWorkflowRepositoryMode(w domain.WorkflowDefinition, reposit
 	} else if w.RepositoryPolicy == "none" {
 		return errors.New("此流程配置为无仓执行，请先明确解除项目和需求的仓库绑定")
 	}
-	if ec.ParentRunID != "" {
-		parent, ok := e.repo.RunProgress(ec.ParentRunID)
-		if !ok || parent.ExecutionContext.ProjectID != ec.ProjectID || parent.ExecutionContext.IssueID != ec.IssueID {
-			return errors.New("无法核实父流程交付模式")
-		}
-		inherited := parent.ExecutionContext.DeliveryMode
-		if inherited != mode {
-			return errors.New("父子流程交付模式或仓库绑定发生变化")
-		}
-	}
 	ec.DeliveryMode = mode
-	return nil
+	// Report nested policy conflicts before admitting a task or running the
+	// parent's preparation step. The normal catalog checks still authorize it.
+	return e.walkWorkflowGraph(w, ec.ProjectID, e.storedGraph(), func(child domain.WorkflowDefinition, _ domain.WorkflowNode) error {
+		if mode == workspaceDeliveryMode && child.RepositoryPolicy == "required" || mode == gitDeliveryMode && child.RepositoryPolicy == "none" {
+			return fmt.Errorf("流程 %s 的仓库策略与主流程选定模式冲突", child.Name)
+		}
+		return nil
+	})
 }
 
 func isWorkspaceDelivery(r domain.Run) bool {

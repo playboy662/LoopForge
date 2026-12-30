@@ -15,7 +15,11 @@ func TestWorkflowRepositoryConfiguration(t *testing.T) {
 	if WorkspaceWorkflow(w).Nodes[0].GitWrite != nil || w.Nodes[0].GitWrite == nil {
 		t.Fatal("workspace variant inherited a Git write or mutated its source")
 	}
-	for _, policy := range []string{"required", "", "guess"} {
+	w.RepositoryPolicy = ""
+	if err := ValidateWorkflowRepository(w); err != nil {
+		t.Fatal("default-policy child cannot declare an inherited workspace payload", err)
+	}
+	for _, policy := range []string{"required", "guess"} {
 		bad := w
 		bad.RepositoryPolicy = policy
 		if ValidateWorkflowRepository(bad) == nil {

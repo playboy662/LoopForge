@@ -1589,7 +1589,7 @@ function flowRoutingPane(n){
   return `<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">分支与汇合</span></div><div class="fd-sec-b"><div class="fd-field"><label>汇合规则</label><select class="select" data-p="joinRule"><option value="" ${!n.joinRule||n.joinRule==='all_success'?'selected':''}>全部上游成功</option><option value="none_failed_min_one_success" ${n.joinRule==='none_failed_min_one_success'?'selected':''}>至少一个成功，允许其他分支跳过</option></select>${warning}</div>${rows}${outgoing.length?`<div class="fd-field"><label>默认分支</label><select class="select" data-p="defaultTarget"><option value="">不设置</option>${options}</select><p class="prop-hint">默认分支应选择无条件连线；没有命中且未设置默认分支时节点失败。</p></div>`:''}${n.type==='script'?`<p class="prop-hint">${lfT('脚本通过环境变量 LOOPFORGE_ROUTE_FILE 指定的文件提交 JSON，例如 {"route":"small"}。','Scripts write routing JSON to the file in env var LOOPFORGE_ROUTE_FILE, e.g. {"route":"small"}.')}</p>`:''}</div></section>`;
 }
 function flowWorkspaceExecutionPane(n){
-  if(!['agent','script'].includes(n.type)||!['optional','none'].includes(state.workflow?.repositoryPolicy))return '';
+  if(!['agent','script'].includes(n.type)||!['','optional','none'].includes(state.workflow?.repositoryPolicy||''))return '';
   const c=n.workspaceExecution;
   const body=`<label class="fd-check"><input type="checkbox" id="workspaceExecutionEnabled" ${c?'checked':''}>使用独立的无仓执行配置</label>`+(c?`
     ${n.type==='script'?'<button type="button" class="script-editor-launch-btn" id="editWorkspaceScript">打开无仓脚本编辑器</button>':''}

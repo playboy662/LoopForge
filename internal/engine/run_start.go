@@ -71,21 +71,21 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if !ok {
 		return domain.Run{}, fmt.Errorf("workflow not found")
 	}
+	if err := e.BindWorkflowRepositoryMode(wf, repositories, &executionContext); err != nil {
+		return domain.Run{}, err
+	}
 	if err := e.FreezeWorkflowInputs(ctx, wf, &executionContext); err != nil {
 		return domain.Run{}, err
 	}
 	if err := e.validateConfiguredAdmission(wf, executionContext); err != nil {
 		return domain.Run{}, err
 	}
-	if err := e.BindWorkflowRepositoryMode(wf, repositories, &executionContext); err != nil {
-		return domain.Run{}, err
-	}
 	if wf.Status == "archived" {
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
 	}
-	
+
 	if !admittedChild && !executionContext.IsEvolutionReplay() {
-		
+
 		lang := locale.FromContext(ctx)
 		if executionContext.Language != "" {
 			lang = locale.Language(executionContext.Language)
@@ -120,7 +120,7 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if adaptErr != nil {
 		return domain.Run{}, adaptErr
 	}
-	
+
 	return e.startWorkflowDefinition(ctx, wf, input, repositories, executionContext, false)
 }
 

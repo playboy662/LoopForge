@@ -24,8 +24,8 @@ func ValidateWorkflowRepository(w WorkflowDefinition) error {
 		if n.WorkspaceExecution == nil {
 			continue
 		}
-		if w.RepositoryPolicy != "optional" && w.RepositoryPolicy != "none" {
-			return fmt.Errorf("步骤 %s 的无仓执行配置需要可选或无仓策略", n.ID)
+		if w.RepositoryPolicy == "required" {
+			return fmt.Errorf("步骤 %s 的无仓执行配置与必须有仓策略冲突", n.ID)
 		}
 		if n.Type != "script" && n.Type != "agent" {
 			return fmt.Errorf("步骤 %s 不支持无仓执行配置", n.ID)
