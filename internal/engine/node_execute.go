@@ -1285,7 +1285,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 			rawOutput, runErr := executeForTargets(current, node.ExecutionScope, func(target executionTarget) (string, error) {
-				bound := e.bindScriptContext(current, node.ID, bindExecutionTarget(command, target))
+				guarded, err := e.guardDualRepoRepositories(current, node.ID, command)
+				if err != nil {
+					return "", err
+				}
+				bound := e.bindScriptContext(current, node.ID, bindExecutionTarget(guarded, target))
 				targetSink := executionTargetSink(sink, target)
 				scriptAssets := e.resolveRunScriptMCPAssets(current)
 				if execMachine := e.defaultExecutionRunner(current); execMachine != "" {

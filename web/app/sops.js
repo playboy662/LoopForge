@@ -91,6 +91,9 @@ function tapdMarketItem(){
 function tapdMCPInstalled(){return projectMCPInstalled(tapdMarketItem(),/tapd/i)}
 function genericRequirementRows(w){
   return (w?.requirements||[]).map(req=>{
+    if(w?.builtinOrigin?.bundle==='8ba523eb86a11542a65976077e0e7dac850d15ea753af5ae5614b199e92af35c'&&req.key==='actual-repositories'&&req.label==='本需求前后端仓库'&&req.hint==='按当前checkout核验产品根、独立工作分支和基线。'){
+      req={...req,label:lfT('按步骤绑定代码仓库','Repositories required by each step'),hint:lfT('方案与审批不要求固定仓库数量；代码提交、打包和合并须绑定本次已审改动仓及独立分支。合并前逐仓核对提交和写权限。','Planning and approvals have no fixed repository count. Commits, packaging and merges require the reviewed change repositories and work branches. Each merge checks the tested commit and write permission.')};
+    }
     const meta=GENERIC_REQUIREMENT_CHECKS[req.key]||{};
     let ok=false;
     try{ok=typeof meta.check==='function'?!!meta.check():false}catch(e){ok=false}

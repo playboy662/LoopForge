@@ -523,15 +523,6 @@ func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 	if !ok || !runnerSharedByWritableOwner(runner, project) {
 		return errors.New("请在阶段节点或00起点明确选择已共享给本项目的执行机器")
 	}
-	repositories := 0
-	for _, repository := range r.Repositories() {
-		if repository.ProjectID == w.ProjectID && repository.CloneURL != "" && repository.DefaultBranch != "" {
-			repositories++
-		}
-	}
-	if repositories < 2 {
-		return errors.New("请先为本项目配置双仓地址与默认分支")
-	}
 	for _, t := range p.Templates {
 		// A standalone stage only needs its own bindings; selecting 00
 		// validates the complete seven-stage closure.

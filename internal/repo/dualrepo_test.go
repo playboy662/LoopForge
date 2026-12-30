@@ -435,6 +435,31 @@ func TestDualRepoInstallPreservesLegacyTemplates(t *testing.T) {
 	}
 }
 
+func TestDualRepoReadyChecksResourcesWithoutCountingProjectRepositories(t *testing.T) {
+	s := dualStore(t)
+	root := dualCopy(t, s, "platform", "variable-repositories")
+	bindDualRepoTestResources(t, s, root)
+	for _, repository := range s.Repositories() {
+		if err := s.DeleteRepository(repository.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, count := range []int{0, 1, 3} {
+		for index := 0; index < count; index++ {
+			if err := s.PutRepository(domain.Repository{ID: fmt.Sprintf("optional-%d", index), Name: "Optional", ProjectID: root.ProjectID, CloneURL: "https://example.invalid/code.git", DefaultBranch: "main"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, w := range s.Workflows() {
+			if IsDualRepo(w) && w.ProjectID == root.ProjectID {
+				if err := s.ValidateDualRepoReady(w); err != nil {
+					t.Fatalf("%d repositories, stage %s: %v", count, w.ID, err)
+				}
+			}
+		}
+	}
+}
+
 func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
 	s := dualStore(t)
 	root := dualCopy(t, s, "platform", "product-only")
