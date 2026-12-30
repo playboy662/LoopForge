@@ -106,3 +106,28 @@ test('missing or foreign declared dependency retains the copy and reports an inc
  assert.equal(app.evaluate(`state.data.workflows.some(w=>w.id==='local-entry')`),true);
  assert.equal(app.evaluate(`state.data.workflows.some(w=>w.id==='missing-child')`),false);
 });
+
+test('private dependency refresh requires its declared sandbox without changing ordinary or automatic choices',async t=>{
+ const app=await loadApp();t.after(app.close);
+ const root={id:'local-entry',projectId:'project-1',requirePrivateProjectDependencies:true,nodes:[{id:'load',type:'sop',sopWorkflowId:'load-flow'}]};
+ const loader={id:'load-flow',projectId:'project-1',inputs:[{name:'raw',workflowId:'raw-flow'}],nodes:[]};
+ const raw={id:'raw-flow',projectId:'project-1',sandboxProfileId:'local-box',nodes:[]};
+ const box={id:'local-box',projectId:'project-1',driver:'native'};
+ const cases=[
+  {name:'missing',boxes:[],want:false},
+  {name:'foreign',boxes:[{...box,projectId:'foreign-project'}],want:false},
+  {name:'shared',boxes:[{...box,shared:true}],want:false},
+  {name:'private',boxes:[box],want:true},
+  {name:'automatic',boxes:[],raw:{...raw,autoSelectSandbox:true},want:true},
+  {name:'not selected',boxes:[],raw:{...raw,sandboxProfileId:''},want:true},
+  {name:'ordinary',boxes:[],root:{...root,requirePrivateProjectDependencies:false},want:true},
+ ];
+ for(const scenario of cases){
+  const entry=scenario.root||root,workflows=[entry,loader,scenario.raw||raw];
+  app.evaluate(`state.data.workflows=[];state.data.sandboxes=[]`);
+  app.router.get('/api/bootstrap',{...sampleBootstrap(),workflows,sandboxes:scenario.boxes});
+  assert.equal(await app.evaluate(`reloadCatalogAfterAdoption(${JSON.stringify(entry)})`),scenario.want,scenario.name);
+  assert.equal(app.evaluate(`state.data.workflows.some(w=>w.id==='local-entry')`),true);
+  assert.equal(app.evaluate(`state.data.sandboxes.some(s=>s.projectId==='foreign-project'||s.shared)`),false);
+ }
+});

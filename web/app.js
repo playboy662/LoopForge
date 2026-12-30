@@ -1989,12 +1989,19 @@ async function reloadCatalogAfterAdoption(adopted){
         const old=available.get(w.id);
         if(!old||(w.revision||0)>=(old.revision||0))available.set(w.id,w);
       }
-      const pending=[adopted.id];
+      const pending=[{id:adopted.id,private:false}],privateDependencies=new Set();
       while(pending.length){
-        const id=pending.pop();if(dependencies.has(id))continue;
-        const w=available.get(id);
+        const next=pending.pop(),id=next.id,w=available.get(id);
         if(!w){loaded=false;break}
-        dependencies.set(id,w);pending.push(...adoptedWorkflowReferences(w));
+        const privateScope=next.private||w.requirePrivateProjectDependencies;
+        if(dependencies.has(id)&&(!privateScope||privateDependencies.has(id)))continue;
+        if(privateScope){
+          privateDependencies.add(id);
+          if(!w.autoSelectSandbox&&w.sandboxProfileId&&!shell.sandboxes.some(s=>s.id===w.sandboxProfileId&&s.projectId===adopted.projectId&&!s.shared)){
+            loaded=false;break;
+          }
+        }
+        dependencies.set(id,w);pending.push(...adoptedWorkflowReferences(w).map(id=>({id,private:privateScope})));
       }
     }
     if(loaded&&request>adoptionCatalogApplied){
