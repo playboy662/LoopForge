@@ -88,6 +88,7 @@ import {
 } from "./session-sections.js";
 import { useLocalConversations } from "./useLocalConversations.js";
 import SessionContextMenu from "./SessionContextMenu";
+import { copyPlainText } from "./clipboard.js";
 import { usePanelPresence } from "./usePanelPresence";
 import HomeWelcome, { PersonalOverview } from "./HomeWelcome";
 import ModelPicker from "./ModelPicker";
@@ -505,6 +506,7 @@ export default function App() {
     [selectedArtifact, setSelectedArtifact] = useState(null),
     [menu, setMenu] = useState(null),
     [sessionContext, setSessionContext] = useState(null),
+    [copyNotice, setCopyNotice] = useState(""),
     [dialog, setDialog] = useState(null),
     [issueContextOpen, setIssueContextOpen] = useState(false),
     [searchQuery, setSearchQuery] = useState(""),
@@ -1526,6 +1528,22 @@ export default function App() {
     if (sessionPress.current) window.clearTimeout(sessionPress.current.timer);
     sessionPress.current = null;
   }
+  useEffect(() => {
+    if (!copyNotice) return;
+    const timer = window.setTimeout(() => setCopyNotice(""), 2400);
+    return () => window.clearTimeout(timer);
+  }, [copyNotice]);
+  async function copySessionId(session) {
+    const anchor = sessionContext?.anchor;
+    try {
+      await copyPlainText(session.id);
+      setCopyNotice(uiText("会话 ID 已复制", "Session ID copied"));
+    } catch {
+      setCopyNotice(uiText("复制失败，请重试", "Copy failed. Please try again."));
+    } finally {
+      if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+    }
+  }
   useEffect(() => cancelSessionPress, []);
   function openSessionContext(event, session, keyboard = false) {
     event.preventDefault();
@@ -1684,6 +1702,10 @@ export default function App() {
               重命名
             </button>
           ) : null}
+          <button role="menuitem" onClick={() => void copySessionId(s)}>
+            <HarnessIcon name="copy" size={15} />
+            复制会话 ID
+          </button>
           {!s.shared ? (
             <>
               <button
@@ -1718,6 +1740,7 @@ export default function App() {
     <AgentBrowserLinks.Provider
       value={conversationStarted && workspaceRunId ? openAgentBrowser : null}
     >
+    <div className="session-copy-notice" role="status" aria-live="polite" hidden={!copyNotice}>{copyNotice}</div>
     <div
       className={[
         "chat-shell",

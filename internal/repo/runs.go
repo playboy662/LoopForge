@@ -27,6 +27,22 @@ import (
 
 // ---------- Run header mapping ----------
 
+type storedRunExecutionContext struct {
+	domain.TelemetryContext
+	Origin *domain.RunOrigin `json:"runOrigin,omitempty"`
+}
+
+func runExecutionContextJSON(ctx domain.TelemetryContext) []byte {
+	return jsonBytes(storedRunExecutionContext{TelemetryContext: ctx, Origin: ctx.RunOrigin})
+}
+
+func runExecutionContextFromJSON(raw []byte) domain.TelemetryContext {
+	var stored storedRunExecutionContext
+	_ = json.Unmarshal(raw, &stored)
+	stored.TelemetryContext.RunOrigin = stored.Origin
+	return stored.TelemetryContext
+}
+
 func runFromRow(row runRow) domain.Run {
 	run := domain.Run{
 		ID: row.ID, Kind: row.Kind, WorkflowID: row.WorkflowID, Status: row.Status, Revision: row.Revision,
@@ -46,7 +62,7 @@ func runFromRow(row runRow) domain.Run {
 		_ = json.Unmarshal(row.Repositories, &run.Repositories)
 	}
 	_ = json.Unmarshal(row.Snapshot, &run.WorkflowSnapshot)
-	_ = json.Unmarshal(row.ExecutionContext, &run.ExecutionContext)
+	run.ExecutionContext = runExecutionContextFromJSON(row.ExecutionContext)
 	_ = json.Unmarshal(row.UsageJSON, &run.Usage)
 	if row.Created != nil {
 		run.CreatedAt = *row.Created
@@ -80,7 +96,7 @@ func runRowValues(run domain.Run) map[string]any {
 		"repository": jsonBytes(run.Repository),
 		// master 的 repositoriesJSON：空集合写 SQL NULL 而不是 '[]'。
 		"repositories": repositoriesJSONValue(run.Repositories), "snapshot": jsonBytes(run.WorkflowSnapshot),
-		"execution_context": jsonBytes(run.ExecutionContext), "usage_json": jsonBytes(run.Usage),
+		"execution_context": runExecutionContextJSON(run.ExecutionContext), "usage_json": jsonBytes(run.Usage),
 		"tool_calls": run.ToolCalls, "telemetry_sequence": run.TelemetrySequence, "log_sequence": run.LogSequence,
 		"owner_instance_id": run.OwnerInstanceID, "lease_until": timePtr(run.LeaseUntil),
 		"execution_generation": run.Generation, "workspace_host": run.WorkspaceHost, "workspace_root": run.WorkspaceRoot,
@@ -1692,6 +1708,11 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 }
 
 func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error {
+	// Provenance is chosen once by the authorized entry point. Runner payloads
+	// and later saves omit it; neither those nor retries may replace its source.
+	if current.ID != "" {
+		run.ExecutionContext.RunOrigin = runExecutionContextFromJSON(current.ExecutionContext).RunOrigin
+	}
 	if r.runners.ExecutionScoped() && (current.ID == "" || current.Status != run.Status && run.Status == "running") && (!r.runners.scopedRun(tx, run, true) || current.ID != "" && !r.runners.scope.matches(runFromRow(current))) {
 		return ErrRunnerProjectDenied
 	}

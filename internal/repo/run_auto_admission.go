@@ -362,7 +362,8 @@ func (r *RunsRepo) promoteQueuedRun(tx *gorm.DB, row runRow, key string, runner 
 		wf := candidate.run.WorkflowSnapshot
 		wf.ExecutorDefaults = candidate.plan.ExecutorDefaults
 		values["quota_exempt"] = key != PlatformAdmissionBucketKey
-		values["execution_context"] = jsonBytes(candidate.plan.ExecutionContext)
+		candidate.plan.ExecutionContext.RunOrigin = candidate.run.ExecutionContext.RunOrigin
+		values["execution_context"] = runExecutionContextJSON(candidate.plan.ExecutionContext)
 		values["snapshot"] = jsonBytes(wf)
 		where = where.Where("revision = ?", row.Revision)
 	}

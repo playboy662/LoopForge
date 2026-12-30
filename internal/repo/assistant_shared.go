@@ -216,6 +216,22 @@ func (r *AssistantRepo) SetAssistantSessionSharing(userID int64, id, projectID s
 
 const assistantSessionMetadataColumns = "id, user_id, project_id, title, model, source, task_id, created_at, updated_at, JSON_REMOVE(payload, '$.messages') AS payload"
 
+// AssistantSessionTargets batches link metadata without retrieving transcripts.
+func (r *AssistantRepo) AssistantSessionTargets(ids []string) (map[string]domain.AssistantSession, error) {
+	out := map[string]domain.AssistantSession{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []assistantSessionRow
+	if err := r.DB.Select(assistantSessionMetadataColumns).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = decodeAssistantSession(row)
+	}
+	return out, nil
+}
+
 // AssistantSessionMetadata looks up a conversation without its transcript.
 // Callers authorize access using the returned owner and project.
 func (r *AssistantRepo) AssistantSessionMetadata(id string) (domain.AssistantSession, bool) {

@@ -91,7 +91,7 @@ func (h *streamHandlers) streamRun(c *gin.Context) {
 			if len(logDelta) > 80 {
 				logDelta = logDelta[len(logDelta)-80:]
 			}
-			run = runForViewer(publicLiveRun(run), h.isPlatformAdmin(r))
+			run = h.sourceTargets(c, []domain.Run{runForViewer(publicLiveRun(run), h.isPlatformAdmin(r))})[0]
 			raw, _ := json.Marshal(map[string]any{"run": run, "telemetryDelta": delta, "logDelta": logDelta})
 			_, _ = fmt.Fprintf(w, "id: %d\nevent: run\ndata: %s\n\n", run.Revision, raw)
 			c.Writer.Flush()

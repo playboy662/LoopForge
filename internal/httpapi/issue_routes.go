@@ -72,7 +72,7 @@ func (h issuesHandlers) issueRuns(c *gin.Context, issue domain.Issue) {
 		return
 	}
 	issueRuns := h.readableRuns(c.Request, allRuns)
-	c.JSON(200, summariesForViewer(issueRuns, h.isPlatformAdmin(c.Request), locale.Request(c.Request)))
+	c.JSON(200, h.sourceTargets(c, summariesForViewer(issueRuns, h.isPlatformAdmin(c.Request), locale.Request(c.Request))))
 }
 
 // clarificationSubmission is the clarify panel's save payload: a draft
@@ -368,6 +368,7 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 		triggerUserID = current.ID
 	}
 	req := dispatchRequest{
+		RunOrigin:      h.requestRunOrigin(c.Request, triggerUserID, issue.ProjectID, "issue", issue.ID),
 		InputRunIDs:    request.InputRunIDs,
 		InputRevision:  request.InputRevision,
 		ReselectInputs: request.ReselectInputs,

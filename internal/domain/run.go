@@ -22,6 +22,7 @@ func (r Run) RetainsEnvironment() bool {
 }
 
 type Run struct {
+	SourceTarget       *RunSourceTarget   `json:"sourceTarget,omitempty"`
 	DiscardReviewIDs   []string           `json:"-"`
 	DiscardTransfer    string             `json:"-"`
 	Kind               string             `json:"kind,omitempty"`
@@ -69,6 +70,16 @@ type Run struct {
 	CreatedAt         time.Time           `json:"createdAt"`
 	UpdatedAt         time.Time           `json:"updatedAt"`
 	Revision          int                 `json:"revision"`
+}
+
+// RunSourceTarget is a viewer-authorized projection, never dispatch input.
+type RunSourceTarget struct {
+	Status    string `json:"status"`
+	Kind      string `json:"kind,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	ProjectID string `json:"projectId,omitempty"`
+	IssueKey  string `json:"issueKey,omitempty"`
 }
 
 const RunKindWorkspace = "workspace"

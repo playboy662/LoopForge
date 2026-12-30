@@ -172,17 +172,14 @@ func (r *RunsRepo) LinkConversationRunIssue(runID, issueID string) (bool, error)
 	}
 	linked := false
 	_, err := r.updateConversationWorkspaceRun(runID, func(row *runRow) (map[string]any, bool) {
-		var ctx domain.TelemetryContext
-		if len(row.ExecutionContext) > 0 {
-			_ = json.Unmarshal(row.ExecutionContext, &ctx)
-		}
+		ctx := runExecutionContextFromJSON(row.ExecutionContext)
 		current := strings.TrimSpace(ctx.IssueID)
 		linked = current == "" || current == issueID
 		if current != "" {
 			return nil, false
 		}
 		ctx.IssueID = issueID
-		return map[string]any{"execution_context": jsonBytes(ctx)}, true
+		return map[string]any{"execution_context": runExecutionContextJSON(ctx)}, true
 	})
 	return linked, err
 }

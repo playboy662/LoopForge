@@ -235,6 +235,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			return
 		}
 		summaries := summariesForViewer(visible, h.isPlatformAdmin(c.Request), locale.Request(c.Request))
+		summaries = h.sourceTargets(c, summaries)
 		if summaries == nil {
 			summaries = []domain.Run{}
 		}
@@ -347,6 +348,11 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			c.JSON(http.StatusOK, check)
 			return
 		}
+		var originUserID int64
+		if user, ok := h.requestUser(r, true); ok && user != nil {
+			originUserID = user.ID
+		}
+		executionContext.RunOrigin = h.requestRunOrigin(r, originUserID, req.ProjectID, "direct", "")
 		v, err := h.engine.StartWithRepositories(r.Context(), req.WorkflowID, req.Input, repositories, executionContext)
 		if err != nil {
 			if errors.Is(err, repo.ErrWorkspaceInUse) {
@@ -356,7 +362,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			respond(c, err)
 			return
 		}
-		c.JSON(201, runForViewer(publicRun(v, false, locale.Request(c.Request)), h.isPlatformAdmin(c.Request)))
+		c.JSON(201, h.sourceTargets(c, []domain.Run{runForViewer(publicRun(v, false, locale.Request(c.Request)), h.isPlatformAdmin(c.Request))})[0])
 		return
 	}
 }
@@ -416,7 +422,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 				c.JSON(404, map[string]string{"error": "run not found"})
 				return
 			}
-			c.JSON(200, runForViewer(publicRun(v, false, locale.Request(c.Request)), h.isPlatformAdmin(c.Request)))
+			c.JSON(200, h.sourceTargets(c, []domain.Run{runForViewer(publicRun(v, false, locale.Request(c.Request)), h.isPlatformAdmin(c.Request))})[0])
 			return
 		}
 		if err := h.engine.DeleteRun(id); err != nil {

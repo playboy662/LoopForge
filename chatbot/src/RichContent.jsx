@@ -18,6 +18,7 @@ import SlidingTabs from "./SlidingTabs";
 import { attachmentURL, attachmentThumbnailURL, visibleText } from "./api";
 import { definitionTarget } from "./platform.js";
 import { uiText } from "./display-copy.js";
+import { copyPlainText } from "./clipboard.js";
 import {
   AgentBrowserLinks,
   agentBrowserTarget,
@@ -82,16 +83,7 @@ export function CopyButton({ value, label = uiText("复制", "Copy"), className 
   const [copied, setCopied] = useState(false);
   async function copy() {
     try {
-      if (navigator.clipboard?.writeText)
-        await navigator.clipboard.writeText(value);
-      else {
-        const text = document.createElement("textarea");
-        text.value = value;
-        document.body.append(text);
-        text.select();
-        document.execCommand("copy");
-        text.remove();
-      }
+      await copyPlainText(value);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,8 @@ func TestConversationSOPDispatchUsesBoundWorkspace(t *testing.T) {
 		{"confirmed issue dispatch", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"issues_dispatch","arguments":{"path":{"id":"handoff-issue"}}}}`, false, true, false},
 		{"automatic issue dispatch", "/api/issues/handoff-issue/dispatch", `{}`, true, true, false},
 		{"direct LOOP start", "/api/runs", `{"projectId":"workbench","workflowId":"handoff-sop"}`, false, true, false},
+		{"automatic LOOP start", "/api/runs", `{"projectId":"workbench","workflowId":"handoff-sop"}`, true, true, false},
+		{"confirmed LOOP start", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"runs_start","arguments":{"body":{"projectId":"workbench","workflowId":"handoff-sop"}}}}`, false, true, false},
 		{"ordinary issue dispatch", "/api/issues/handoff-issue/dispatch", `{}`, false, false, false},
 		{"revoked LOOP start", "/api/runs", `{"projectId":"workbench","workflowId":"handoff-sop"}`, false, true, true},
 		{"revoked issue dispatch", "/api/issues/handoff-issue/dispatch", `{}`, false, true, true},
@@ -39,8 +42,11 @@ func TestConversationSOPDispatchUsesBoundWorkspace(t *testing.T) {
 				t.Fatal(err)
 			}
 			issue := domain.Issue{ID: "handoff-issue", Title: "Fix", ProjectID: wf.ProjectID, WorkflowID: wf.ID, AssigneeUserID: user.ID}
-			if err := h.repo.PutIssue(issue); err != nil {
-				t.Fatal(err)
+			loopStart := tc.path == "/api/runs" || strings.Contains(tc.body, "runs_start")
+			if !loopStart {
+				if err := h.repo.PutIssue(issue); err != nil {
+					t.Fatal(err)
+				}
 			}
 			runner := domain.Runner{ID: "conversation-machine", OwnerUserID: user.ID, Status: domain.RunnerStatusOnline, RunnerVersion: domain.RunnerVersionConversationSOPWorkspace}
 			if err := h.repo.PutRunner(runner); err != nil {
@@ -71,8 +77,11 @@ func TestConversationSOPDispatchUsesBoundWorkspace(t *testing.T) {
 			if tc.native {
 				ctx := withConversationSession(context.Background(), sessionID)
 				assistant := &assistantHandlers{deps: h.deps, api: api}
-				_, err := assistant.callAssistantPlatform(withAssistantExecMode(ctx, assistantExecMode{AutoWrite: true}), user, wf.ProjectID,
-					assistantMCPCall{Tool: "issues_dispatch", Arguments: map[string]any{"id": issue.ID}})
+				call := assistantMCPCall{Tool: "issues_dispatch", Arguments: map[string]any{"id": issue.ID}}
+				if loopStart {
+					call = assistantMCPCall{Tool: "runs_start", Body: map[string]any{"projectId": wf.ProjectID, "workflowId": wf.ID}}
+				}
+				_, err := assistant.callAssistantPlatform(withAssistantExecMode(ctx, assistantExecMode{AutoWrite: true}), user, wf.ProjectID, call)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -103,6 +112,17 @@ func TestConversationSOPDispatchUsesBoundWorkspace(t *testing.T) {
 			}
 			if sop.ID == "" {
 				t.Fatal("LOOP was not started")
+			}
+			if loopStart && sop.ExecutionContext.IssueID != "" {
+				t.Fatal("a direct LOOP must not acquire an unrelated issue")
+			}
+			origin := sop.ExecutionContext.RunOrigin
+			if tc.share {
+				if origin == nil || origin.Kind != "conversation" || origin.ID != sessionID {
+					t.Fatal("dispatch lost actual conversation origin", origin)
+				}
+			} else if origin == nil || origin.Kind != "issue" || origin.ID != issue.ID {
+				t.Fatal("issue page dispatch source not recorded", origin)
 			}
 			if !tc.share {
 				if sop.ExecutionContext.WorkspaceRunID != "" || h.engine.RunExecutionRunner(sop) != "" {

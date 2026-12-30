@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const chat = {
@@ -73,6 +73,30 @@ describe("App 2-tab sidebar actions (personal / scheduled & scheduled rerun)", (
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.unstubAllGlobals();
+  });
+
+  test.each(["p1", ""])("copies the clicked non-current session ID in project %s", async (projectId) => {
+    const selected = { id: "selected-" + "x".repeat(100), title: "所点会话", projectId, source: "chat", updatedAt: "2026-11-26T08:00:00Z" };
+    chat.sessions = [selected, { ...selected, id: "current", title: "当前会话" }];
+    chat.activeId = "current";
+    chat.session = { ...chat.sessions[1], messages: [] };
+    globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => [] }));
+    const copy = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
+    vi.stubGlobal("isSecureContext", true);
+    render(<App />);
+    const toggle = screen.queryByRole("button", { name: "显示会话侧边栏" });
+    if (toggle) fireEvent.click(toggle);
+    const row = screen.getByText("所点会话").closest(".session-row");
+    fireEvent.contextMenu(row);
+    const menu = screen.getByRole("menu", { name: "会话操作" });
+    const labels = within(menu).getAllByRole("menuitem").map((item) => item.textContent);
+    expect(labels.indexOf("复制会话 ID")).toBe(labels.indexOf("重命名") + 1);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "复制会话 ID" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith(selected.id));
+    expect(chat.open).not.toHaveBeenCalled();
+    expect(await screen.findByText("会话 ID 已复制")).toBeTruthy();
   });
 
   test("renders personal and scheduled tabs cleanly without an IM tab", async () => {

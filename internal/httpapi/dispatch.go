@@ -18,6 +18,7 @@ import (
 )
 
 type dispatchRequest struct {
+	RunOrigin                                         *domain.RunOrigin
 	InputRunIDs                                       map[string]string
 	InputRevision                                     string
 	WorkflowInputs                                    []domain.WorkflowInputBinding
@@ -221,6 +222,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 	}
 	execution := domain.TelemetryContext{
+		RunOrigin:            req.RunOrigin,
 		InputRunIDs:          req.InputRunIDs,
 		InputRevision:        req.InputRevision,
 		WorkflowInputs:       req.WorkflowInputs,

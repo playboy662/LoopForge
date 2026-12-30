@@ -25,6 +25,9 @@ type TelemetrySource struct {
 
 // TelemetryContext correlates all three platform layers plus product context.
 type TelemetryContext struct {
+	// RunOrigin is server-owned provenance, persisted only by the run repository.
+	// Ordinary run, Runner and telemetry JSON must not expose this identity.
+	RunOrigin *RunOrigin `json:"-"`
 	// InputRunIDs is a caller's explicit source selection, validated against
 	// the workflow declarations before WorkflowInputs is frozen by the server.
 	InputRunIDs    map[string]string      `json:"inputRunIds,omitempty"`
@@ -108,6 +111,11 @@ type TelemetryContext struct {
 	// EvolutionCanaryIDs name the proposals in a trial whose candidate this
 	// business run uses instead of the live body (assigned at run start).
 	EvolutionCanaryIDs []string `json:"evolutionCanaryIds,omitempty"`
+}
+
+type RunOrigin struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id,omitempty"`
 }
 
 type ClarificationInput struct {
