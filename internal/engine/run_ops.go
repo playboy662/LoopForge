@@ -183,9 +183,6 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	if err := checkNodeExpectation(r, expected); err != nil {
 		return err
 	}
-	if err := e.checkDeliveryReviewer(r, nodeID, actorID, expected); err != nil {
-		return err
-	}
 	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
 		return err
 	}
@@ -200,22 +197,6 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	gate := reviewNode(wf, nodeID)
 	if len(gate.ReviewDocuments) > 0 {
 		if err := e.approveConfiguredReview(r, nodeID, actorID, expected); err != nil {
-			return err
-		}
-	} else if gate.ReviewSource != "" {
-		if len(expected) != 1 || expected[0].NodeID != nodeID || actorID <= 0 {
-			return fmt.Errorf("请在审核页明确选择本轮交付文件")
-		}
-		clean := false
-		for _, step := range wf.Nodes {
-			if step.ReviewCleanup == gate.ReviewSource && r.Nodes[step.ID] != nil && r.Nodes[step.ID].Status == "succeeded" {
-				clean = true
-			}
-		}
-		if !clean {
-			return fmt.Errorf("送审文件尚未完成核验清理")
-		}
-		if err := decideReview(&r, gate.ReviewSource, expected[0].Review); err != nil {
 			return err
 		}
 	}
@@ -249,7 +230,7 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	if note != "" {
 		decision += "\n" + note + "\n"
 	}
-	if !managedDelivery(wf) {
+	{
 		appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
 	}
 	approvedMsg := lang.Text("人工门禁已通过", "Human approval passed")
@@ -285,12 +266,7 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 	if !ok {
 		return fmt.Errorf("run not found")
 	}
-	if managedDelivery(r.WorkflowSnapshot) {
-		n := reviewNode(r.WorkflowSnapshot, nodeID)
-		if n.Type == "script" || n.Type == "approval" {
-			return fmt.Errorf("交接、核验及人审步骤不可跳过")
-		}
-	}
+	
 	lang := locale.Language(r.ExecutionContext.Language)
 	if e.executes() && e.workspaceBlocked(r) {
 		return fmt.Errorf(lang.Text("run %s 的工作区绑定在 %s:%s，请在绑定实例上通过该节点（或清理该 run 的 workspace 绑定后重试）", "Run %s has its workspace bound to %s:%s. Pass the step on that instance, or clear its workspace binding and retry."), runID, r.WorkspaceHost, r.WorkspaceRoot)
@@ -398,9 +374,6 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 	if err := checkNodeExpectation(r, expected); err != nil {
 		return err
 	}
-	if err := e.checkDeliveryReviewer(r, req.NodeID, actorID, expected); err != nil {
-		return err
-	}
 	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
 		return err
 	}
@@ -479,9 +452,7 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 			nr.FinishedAt = time.Time{}
 			if id == target {
 				nr.ReworkCount++
-				if managedDelivery(wf) && wf.ID == repo.DeliveryAcceptanceID && req.NodeID == "accept" && target == "receive" {
-					nr.RejectedGateAttempt = r.Nodes["accept"].Attempt
-				}
+				
 				nr.Feedback = recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
 			} else {
 				nr.Feedback = ""
@@ -820,7 +791,7 @@ func (e *Engine) retryLocked(ctx context.Context, runID, nodeID, reason, humanCo
 			e.sandboxes.DiscardRunContainer(context.Background(), runID)
 		}
 	}
-	if managedDelivery(r.WorkflowSnapshot) || configuredHandoff(r.WorkflowSnapshot) {
+	if configuredHandoff(r.WorkflowSnapshot) {
 		affected := descendants(r.WorkflowSnapshot, nodeID)
 		affected[nodeID] = true
 		if err := discardReviewDrafts(&r, affected); err != nil {
@@ -1219,9 +1190,6 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 			return err
 		}
 		latest = adapted
-	}
-	if err := e.resolveDelivery(&latest, r.RepositoryContexts(), r.ExecutionContext); err != nil {
-		return err
 	}
 	// A pending or accepted receipt freezes the files the reviewer saw. Adopt
 	// a changed display contract only when its producer is explicitly reworked.

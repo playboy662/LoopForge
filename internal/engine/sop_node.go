@@ -384,17 +384,7 @@ func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int
 		if len(child.WorkflowSnapshot.Inputs) > 0 && (child.ArtifactIsStale(art) || reviewNode(child.WorkflowSnapshot, art.NodeID).ID == "") {
 			continue
 		}
-		if managedDelivery(child.WorkflowSnapshot) {
-			if art.NodeID == deliveryInputNode || child.ArtifactIsStale(art) {
-				continue
-			}
-			if strings.HasPrefix(art.Path, "delivery/confirmed/") {
-				n := child.Nodes[art.NodeID]
-				if n == nil || n.ReviewBatch == nil || !n.ReviewBatch.Accepted || sha256Hex([]byte(art.Content)) != art.SHA256 {
-					return nil, fmt.Errorf("子流程未确认原件或版本已改变")
-				}
-			}
-		}
+		
 		if ref := child.WorkflowSnapshot.GroupSOPHandoff; ref != nil && art.NodeID == groupSOPHandoffNode && (art.ID == ref.SummaryArtifactID || art.ID == ref.TranscriptArtifactID) {
 			continue // inherited context is not a child deliverable
 		}

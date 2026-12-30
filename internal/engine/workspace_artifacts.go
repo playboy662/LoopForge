@@ -173,17 +173,11 @@ func (e *Engine) hasSavedWorkspace(run domain.Run) bool {
 // saved workspaces, never drafts or mutable outputs of unrelated stages.
 func (e *Engine) executionArchives(run domain.Run, nodeID string) map[string]domain.Artifact {
 	saved := e.hasSavedWorkspace(run)
-	if saved && !managedDelivery(run.WorkflowSnapshot) {
+	if saved {
 		return nil
 	}
 	files := archivedWorkspaceArtifacts(run, nodeID)
-	if saved {
-		for path := range files {
-			if !reviewInputPath(path) || (files[path].NodeID != deliveryInputNode && !strings.HasPrefix(path, "delivery/confirmed/")) {
-				delete(files, path)
-			}
-		}
-	}
+
 	return files
 }
 
@@ -193,7 +187,6 @@ func (e *Engine) runnerArchivedInputs(run domain.Run, nodeID string) []domain.Ru
 	for _, path := range archivedWorkspacePaths(artifacts) {
 		file := runnerInputFile(artifacts[path], path, true)
 		file.Restore = true
-		file.VerifyExisting = managedDelivery(run.WorkflowSnapshot) && reviewInputPath(path)
 		files = append(files, file)
 	}
 	return files

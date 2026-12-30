@@ -96,22 +96,7 @@ func (e *Engine) executeDefectIssueNode(ctx context.Context, runID string, node 
 	if err != nil {
 		return err
 	}
-	if managedDelivery(run.WorkflowSnapshot) {
-		var results struct {
-			Defects []struct{ Priority, Summary string }
-		}
-		if json.Unmarshal(body, &results) != nil || len(results.Defects) != len(routing.Defects) {
-			return fmt.Errorf("缺陷与测试结果不符")
-		}
-		var lines []string
-		for i, d := range results.Defects {
-			if d.Priority != routing.Defects[i].Priority || strings.TrimSpace(d.Summary) == "" {
-				return fmt.Errorf("缺陷明细不完整")
-			}
-			lines = append(lines, "- "+d.Priority+" "+d.Summary)
-		}
-		body = []byte(strings.Join(lines, "\n"))
-	}
+	
 	origin := domain.IssueDefectOrigin{IssueID: source.ID, RunID: runID, NodeID: node.ID}
 	issue := domain.Issue{
 		ID: routing.ID, ProjectID: source.ProjectID, Status: "todo",

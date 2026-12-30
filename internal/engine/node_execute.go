@@ -694,17 +694,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			return
 		}
-		if node.ReviewSource != "" {
-			stored, ok := e.repo.RunState(runID)
-			if !ok {
-				failNode(fmt.Errorf("无法读取本轮原件"), false)
-				return
-			}
-			if _, err := checkReviewReceipt(stored, node.ReviewSource); err != nil {
-				failNode(err, false)
-				return
-			}
-		}
+		
 		auto := false
 		e.updateRun(runID, func(r *domain.Run) {
 			if r.SandboxID != "" {

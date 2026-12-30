@@ -313,9 +313,7 @@ func (e *Engine) freezeAvailableArtifacts(runID string, node domain.WorkflowNode
 	if !ok || !shouldCommitNodeOutcome(current, current.Nodes[node.ID], generation, attempt, false) {
 		return nil
 	}
-	if managedDelivery(current.WorkflowSnapshot) {
-		return nil
-	}
+	
 	recovered := recoverNodeOutputs(outputs, workspace, current.Repository.LocalPath, node)
 	if len(recovered) > 0 {
 		e.observe(runID, node.ID, domain.TelemetryEvent{Category: "artifact", Name: "artifact.recovered", Phase: "progress", Message: "失败路径收回交付物：" + strings.Join(recovered, "；")})
@@ -437,9 +435,7 @@ func collectArtifactsMode(outputs nodeOutputs, run domain.Run, node domain.Workf
 			out = append(out, artifact)
 		}
 	}
-	if managedDelivery(run.WorkflowSnapshot) {
-		return out, nil
-	}
+	
 	patchTargets := run.RepositoryContexts()
 	if len(patchTargets) == 0 {
 		// Runs without any repository context still collect a workspace-root

@@ -144,41 +144,12 @@ func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) strin
 	if isWorkspaceDelivery(run) || run.ExecutionContext.DeliveryMode == gitDeliveryMode && len(run.RepositoryContexts()) > 0 {
 		command = "export AGENTFLOW_DELIVERY_MODE=" + shellSingleQuote(run.ExecutionContext.DeliveryMode) + "\nexport AGENTFLOW_WORKSPACE_OWNER=" + shellSingleQuote(workspaceRunID(run)) + "\n" + command
 	}
-	if managedDelivery(run.WorkflowSnapshot) {
-		files := map[string]string{}
-		for _, a := range currentNodeArtifacts(run) {
-			if reviewInputPath(a.Path) {
-				files[a.Path] = a.SHA256
-			}
-		}
-		raw, _ := json.Marshal(files)
-		command = "export AGENTFLOW_REVIEW_FILES=" + shellSingleQuote(string(raw)) + "\n" + command
-	}
-	if run.WorkflowID == repo.DeliveryArchitectureID || run.WorkflowID == repo.DeliveryAcceptanceID {
-		requirement, approved := false, false
-		for _, a := range run.Artifacts {
-			if a.NodeID == deliveryInputNode {
-				requirement = requirement || a.Name == "requirement.md"
-				approved = approved || a.Name == "approved.json"
-			}
-		}
-		if run.ExecutionContext.ParentRunID == "" && requirement && !approved {
-			command = "export AGENTFLOW_CONFIRMED_REQUIREMENT=1\n" + command
-		} else {
-			command = "unset AGENTFLOW_CONFIRMED_REQUIREMENT\n" + command
-		}
-	}
+	
+	
 	command = "export AGENTFLOW_RUN_ID=" + shellSingleQuote(run.ID) + "\nexport AGENTFLOW_NODE_ID=" + shellSingleQuote(nodeID) + "\n" + command
 	if node := run.Nodes[nodeID]; node != nil {
 		feedback := node.Feedback
-		if nodeID == "receive" && managedDelivery(run.WorkflowSnapshot) && run.WorkflowSnapshot.ID == repo.DeliveryAcceptanceID {
-			// The frozen 05 receive script interprets any node feedback as rejection.
-			gate := run.Nodes["accept"]
-			if gate == nil || gate.Attempt <= 0 || node.RejectedGateAttempt != gate.Attempt || node.ReworkCount == 0 {
-				command = "export AGENTFLOW_RETRY_FEEDBACK=" + shellSingleQuote(feedback) + "\n" + command
-				feedback = ""
-			}
-		}
+		
 		command = "export AGENTFLOW_NODE_FEEDBACK=" + shellSingleQuote(feedback) + "\n" + command
 	}
 	context := run.ExecutionContext

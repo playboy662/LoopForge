@@ -60,9 +60,7 @@ func (e *AlignConflictError) Error() string {
 }
 
 func alignOnlyRun(r domain.Run) bool {
-	if managedDelivery(r.WorkflowSnapshot) {
-		return false
-	}
+	
 	if r.WorkflowID == BaselineAlignWorkflowID || r.WorkflowSnapshot.ID == BaselineAlignWorkflowID {
 		return true
 	}
