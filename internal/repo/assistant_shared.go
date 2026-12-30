@@ -196,6 +196,11 @@ func (r *AssistantRepo) SetAssistantSessionSharing(userID int64, id, projectID s
 		if userID <= 0 || saved.ProjectID != projectID || !ordinaryProjectConversation(saved) {
 			return fmt.Errorf("只能由所有者设置普通项目会话的共享状态")
 		}
+		if saved.ProjectShared != shared {
+			// A visibility transition changes which native journal will resume.
+			// Rebuild it from the complete public transcript on the next turn.
+			saved.HistoryRevision++
+		}
 		saved.ProjectShared = shared
 		return tx.Model(&row).UpdateColumn("payload", encodeAssistantSession(saved)).Error
 	})

@@ -272,6 +272,81 @@ func TestNewSessionCannotChooseSharingInTranscript(t *testing.T) {
 	}
 }
 
+func TestSessionSharingInvalidatesNativeHistoryOnlyOnChange(t *testing.T) {
+	h, owner, _, _, _ := sharedWorkbenchFixture(t)
+	session := domain.AssistantSession{ID: "sharing-history-transition", ProjectID: "workbench"}
+	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range []struct {
+		shared   bool
+		revision int
+	}{{true, 1}, {true, 1}, {false, 2}, {false, 2}, {true, 3}} {
+		saved, err := h.repo.SetAssistantSessionSharing(owner.ID, session.ID, session.ProjectID, step.shared)
+		if err != nil || saved.HistoryRevision != step.revision {
+			t.Fatalf("transition %d: revision=%d error=%v", i, saved.HistoryRevision, err)
+		}
+		// A reply or old tab must not undo the invalidation marker.
+		if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+			t.Fatal(err)
+		}
+		saved, _ = h.repo.AssistantSession(owner.ID, session.ID)
+		if saved.HistoryRevision != step.revision || saved.ProjectShared != step.shared {
+			t.Fatal("late save reverted sharing history")
+		}
+	}
+}
+
+func TestSessionSharingTransitionsRebuildCompletePublicContext(t *testing.T) {
+	h, owner, peer, _, _ := sharedWorkbenchFixture(t)
+	_, calls := nativeCLIRecorder(t)
+	session := domain.AssistantSession{ID: "sharing-context-transition", ProjectID: "workbench", TitleEdited: true,
+		Messages: []domain.AssistantMessage{{Role: "user", Content: "PUBLIC-INITIAL"}, {Role: "assistant", Content: "PUBLIC-WELCOME"}}}
+	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+		t.Fatal(err)
+	}
+	public := []string{"PUBLIC-INITIAL", "PUBLIC-WELCOME"}
+	for i, actor := range []domain.User{owner, owner, owner, peer, peer, owner, peer, owner, peer} {
+		transition := i == 2 || i == 6 || i == 8
+		if transition {
+			if _, err := h.repo.SetAssistantSessionSharing(owner.ID, session.ID, session.ProjectID, i != 6); err != nil {
+				t.Fatal(err)
+			}
+		}
+		session, _ = h.repo.AssistantSession(owner.ID, session.ID)
+		message := fmt.Sprintf("PUBLIC-TURN-%d-END", i)
+		body, _ := json.Marshal(assistantRequest{ProjectID: session.ProjectID, SessionID: session.ID,
+			Messages: append(session.Messages, assistantMessage{Role: "user", Content: message})})
+		c, rec := workbenchContext(actor, "POST", "/api/assistant/chat", bytes.NewBuffer(body))
+		h.chat(c)
+		if i == 6 {
+			if rec.Code != http.StatusForbidden {
+				t.Fatal("revoked peer sent a message", rec.Code)
+			}
+			continue
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("turn %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+		public = append(public, message)
+		if i == 2 || i == 7 || i == 8 {
+			all := calls()
+			last := all[len(all)-1]
+			if last.flag("--resume") != "" {
+				t.Fatal("transition resumed an obsolete journal", i)
+			}
+			previous := -1
+			for _, marker := range public {
+				at := strings.Index(last.prompt(), marker)
+				if strings.Count(last.prompt(), marker) != 1 || at <= previous {
+					t.Fatal("public message missing, duplicated or reordered", i, marker)
+				}
+				previous = at
+			}
+		}
+	}
+}
+
 func TestProjectSharedNativeCacheKeepsEachActorsContinuation(t *testing.T) {
 	h, owner, peer, _, _ := sharedWorkbenchFixture(t)
 	_ = h
