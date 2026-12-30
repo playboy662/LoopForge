@@ -171,12 +171,17 @@ func TestSevenGraphsHTTPConfiguredReviewsAreResponsibleOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, id := range []string{root + "-product", root} {
-			body := map[string]any{"workflowId": id, "projectId": project.ID, "input": "Isolated admission only"}
-			check := requestJSONAuthed[map[string]any](t, h, actor, "POST", "/api/runs/preflight", body, 200)
+			issue := domain.Issue{ID: id + "-" + actor.LoginName, ProjectID: project.ID, Title: "Isolated admission only", WorkflowID: id, Status: "todo", AssigneeUserID: actor.ID}
+			if err := s.PutIssue(issue); err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/issues/" + issue.ID + "/dispatch"
+			check := requestJSONAuthed[map[string]any](t, h, actor, "POST", path+"-preflight", nil, 200)
 			if check["blocker"] != nil {
 				t.Fatal("default configuration blocked:", check["blocker"])
 			}
-			run := requestJSONAuthed[domain.Run](t, h, actor, "POST", "/api/runs", body, 201)
+			task := requestJSONAuthed[domain.Task](t, h, actor, "POST", path, nil, 201)
+			run, _ := s.RunState(task.RunID)
 			if run.ExecutionContext.ResponsibleUserID != actor.ID {
 				t.Fatal("manual starter was reassigned")
 			}

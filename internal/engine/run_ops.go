@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
@@ -1195,6 +1196,27 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	if r.Status == "running" || r.HasActiveNode() || (r.Status != "waiting" && !domain.TerminalRunStatus(r.Status)) {
 		return fmt.Errorf("only a stopped run can update its LOOP")
 	}
+	latest, ok := latestWorkflowDefinition(e.repo, r.WorkflowID)
+	if !ok {
+		return fmt.Errorf("workflow not found")
+	}
+	// Validate the new declaration before acquiring a lease or changing any
+	// frozen approval scope, decision history or run state.
+	if err := e.validateConfiguredAdmission(latest, r.ExecutionContext); err != nil {
+		return err
+	}
+	// A required pending approval belongs to its frozen reviewers. Turning
+	// the rule off in a newer definition must not grant this decision to others.
+	for _, old := range r.WorkflowSnapshot.Nodes {
+		nr := r.Nodes[old.ID]
+		if old.Type != "approval" || !old.RequireApprovers || nr == nil || nr.Status != "waiting_approval" {
+			continue
+		}
+		next := reviewNode(latest, old.ID)
+		if next.Type != old.Type || !next.RequireApprovers || !reflect.DeepEqual(old.Approvers, next.Approvers) {
+			return apperr.New(apperr.Conflict, fmt.Sprintf("审批步骤 %s 正在等待原指定人确认，不能通过刷新更换审批范围", old.Name))
+		}
+	}
 	if e.executes() {
 		var err error
 		r, err = e.acquireLease(r)
@@ -1202,17 +1224,12 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 			return err
 		}
 	}
-	latest, ok := latestWorkflowDefinition(e.repo, r.WorkflowID)
-	if !ok {
-		return fmt.Errorf("workflow not found")
-	}
 	previousVersion, previousRevision := r.WorkflowSnapshot.Version, r.WorkflowSnapshot.Revision
 	if previousVersion == latest.Version && previousRevision == latest.Revision {
 		return nil
 	}
-	// Refresh adopts a new run snapshot, just like start/preflight. Resolve
-	// empty seven-stage reviewers before either graph replacement or the
-	// restricted routed-script comparison, without rewriting catalog/history.
+	// Refresh adopts a new run snapshot, just like start/preflight, without
+	// rewriting the catalog or previous decisions.
 	if r.ExecutionContext.DeliveryMode == workspaceDeliveryMode {
 		adapted, err := adaptWorkspaceDelivery(latest, r.ExecutionContext)
 		if err != nil {

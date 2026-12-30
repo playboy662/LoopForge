@@ -12,6 +12,11 @@ import (
 func sevenGraphRunnerFixture(t *testing.T) (autoAssignFixture, string, string) {
 	t.Helper()
 	f := newAutoAssignFixture(t)
+	issue := domain.Issue{ID: "seven-runner-issue", ProjectID: f.ec.ProjectID, Title: "Runner configuration", Status: "todo"}
+	if err := f.s.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
+	f.ec.IssueID = issue.ID
 	f.machine("seven-shared", 1, false)
 	f.machine("seven-platform", 0, false)
 	if err := f.s.InstallDualRepoTemplates(); err != nil {
