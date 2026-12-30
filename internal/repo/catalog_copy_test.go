@@ -378,26 +378,43 @@ func TestCatalogBatchUsesRealSevenGraphCopierWithRule(t *testing.T) {
 	}
 	rules := map[string]bool{}
 	roles := map[string]bool{}
-	for _, w := range s.Workflows() {
-		if w.BuiltinOrigin == nil || w.BuiltinOrigin.Group != root.ID {
-			continue
+	workflows := map[string]bool{}
+	var visit func(string)
+	visit = func(id string) {
+		if workflows[id] {
+			return
+		}
+		workflows[id] = true
+		w, ok := s.Workflow(id)
+		if !ok || w.ProjectID != root.ProjectID || w.Shared || w.Generic || w.CopyOrigin == nil || !w.Disabled {
+			t.Fatalf("workflow reference escaped the private copy: %s", id)
 		}
 		for _, n := range w.Nodes {
+			if n.Type == "sop" {
+				visit(n.SOPWorkflowID)
+			}
 			if n.Type == "agent" {
-				a, _ := s.Agent(n.AgentID)
+				a, ok := s.Agent(n.AgentID)
+				if !ok || a.ProjectID != root.ProjectID || a.Shared || a.CopyOrigin == nil || !a.Disabled {
+					t.Fatalf("agent reference escaped the private copy: %s", n.AgentID)
+				}
 				roles[a.ID] = true
 				for _, r := range a.Rules {
 					rules[r] = true
 					rule, ok := s.Rule(r)
-					if !ok || rule.Name != "正式交付边界" || rule.Shared || rule.ProjectID != "platform" {
+					if !ok || rule.Name != "正式交付边界" || rule.Shared || rule.ProjectID != root.ProjectID || rule.CopyOrigin == nil || !rule.Disabled {
 						t.Fatalf("rule not copied: %+v", rule)
 					}
 				}
 			}
 		}
+		for _, input := range w.Inputs {
+			visit(input.WorkflowID)
+		}
 	}
-	if len(roles) != 7 || len(rules) != 1 {
-		t.Fatalf("roles=%d rules=%d", len(roles), len(rules))
+	visit(root.ID)
+	if len(workflows) != 7 || len(roles) != 7 || len(rules) != 1 {
+		t.Fatalf("workflows=%d roles=%d rules=%d", len(workflows), len(roles), len(rules))
 	}
 }
 

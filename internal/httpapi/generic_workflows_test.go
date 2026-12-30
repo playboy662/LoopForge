@@ -757,16 +757,16 @@ func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
 		t.Fatal("new project selected a legacy default")
 	}
 	for _, id := range []string{repo.GenericFullDeliveryWorkflowID, repo.DeliveryProductID, repo.DeliveryArchitectureID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID, repo.DeliveryAcceptanceID} {
-		requestJSON[map[string]any](t, h, "POST", "/api/workflows/"+id+"/clone", map[string]string{"id": "no-legacy-copy", "name": "No", "projectId": p.ID}, 409)
+		copied := requestJSON[domain.WorkflowDefinition](t, h, "POST", "/api/workflows/"+id+"/clone", map[string]string{"id": "copy-" + id, "name": "Explicit copy", "projectId": p.ID}, 201)
+		if copied.ProjectID != p.ID || copied.Generic || copied.Shared || !copied.Disabled || copied.CopyOrigin == nil || copied.CopyOrigin.SourceID != id {
+			t.Fatalf("named template did not use normal private-copy rules: %+v", copied)
+		}
 		if _, err := e.StartWithRepositoriesContext(id, "new use", nil, domain.TelemetryContext{ProjectID: p.ID}); err == nil {
 			t.Fatalf("legacy start accepted %s", id)
 		}
 	}
 	if _, exists := s.Workflow(repo.DeliveryTestingID(p.ID)); exists || len(s.Runs()) != 0 {
 		t.Fatal("rejected use created QA or a run")
-	}
-	if _, exists := s.Workflow("no-legacy-copy"); exists {
-		t.Fatal("rejected copy wrote a workflow")
 	}
 }
 
@@ -791,9 +791,9 @@ func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
 			t.Fatalf("cannot resolve %s", id)
 		}
 	}
-	requestJSON[map[string]any](t, h, "POST", "/api/workflows/"+main+"/clone", map[string]string{"id": "other-copy", "name": "Copy", "projectId": "beta"}, 409)
-	if _, ok := s.Workflow("other-copy"); ok {
-		t.Fatal("legacy clone persisted")
+	copied := requestJSON[domain.WorkflowDefinition](t, h, "POST", "/api/workflows/"+main+"/clone", map[string]string{"id": "other-copy", "name": "Copy", "projectId": "beta"}, 201)
+	if copied.ID != "other-copy" || copied.ProjectID != "beta" || copied.Generic || copied.Shared || !copied.Disabled {
+		t.Fatal("explicit copy did not remain private and disabled")
 	}
 	list := requestEmptyJSON[[]domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows", 200)
 	count := 0

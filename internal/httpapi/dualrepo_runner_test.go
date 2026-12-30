@@ -165,6 +165,20 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 
 func TestSevenGraphsHTTPConfiguredReviewsAreResponsibleOnly(t *testing.T) {
 	_, s, root := testSevenGraphsEnableThroughHTTPFollowingProject(t, "inherited-no-legacy")
+	entry, _ := s.Workflow(root)
+	product := ""
+	for _, node := range entry.Nodes {
+		if node.Type != "sop" {
+			continue
+		}
+		child, ok := s.Workflow(node.SOPWorkflowID)
+		if ok && child.CopyOrigin != nil && child.CopyOrigin.SourceID == "generic-dualrepo-product" {
+			product = child.ID
+		}
+	}
+	if product == "" {
+		t.Fatal("product workflow not found through actual SOP references")
+	}
 	owner, _ := s.UserByLoginName("demo-owner")
 	for _, login := range []string{"seven-member", "seven-viewer"} {
 		if err := s.PutUser(domain.User{LoginName: login}); err != nil {
@@ -202,7 +216,7 @@ func TestSevenGraphsHTTPConfiguredReviewsAreResponsibleOnly(t *testing.T) {
 		if err := s.SetProjectRunnerPreference(actor.ID, project.ID, runner.ID, ""); err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range []string{root + "-product", root} {
+		for _, id := range []string{product, root} {
 			issue := domain.Issue{ID: id + "-" + actor.LoginName, ProjectID: project.ID, Title: "Isolated admission only", WorkflowID: id, Status: "todo", AssigneeUserID: actor.ID}
 			if err := s.PutIssue(issue); err != nil {
 				t.Fatal(err)
@@ -266,5 +280,5 @@ func TestSevenGraphsHTTPConfiguredReviewsAreResponsibleOnly(t *testing.T) {
 			}
 		}
 	}
-	requestJSONAuthed[map[string]any](t, h, viewer, "POST", "/api/runs", map[string]any{"workflowId": root + "-product", "projectId": project.ID}, 403)
+	requestJSONAuthed[map[string]any](t, h, viewer, "POST", "/api/runs", map[string]any{"workflowId": product, "projectId": project.ID}, 403)
 }
