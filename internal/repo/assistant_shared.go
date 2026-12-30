@@ -163,7 +163,55 @@ func validSharedAssistantSession(s domain.AssistantSession) bool {
 // stays private to its author too: it edits one person's unsaved canvas and
 // is not a project discussion.
 func ProjectSharedAssistantSession(s domain.AssistantSession) bool {
+	return s.ProjectShared && s.UserID > 0 && OrdinaryProjectConversation(s)
+}
+
+// OrdinaryProjectConversation keeps project continuation independent of visibility.
+func OrdinaryProjectConversation(s domain.AssistantSession) bool {
 	return !s.Shared && s.RunID == "" && strings.TrimSpace(s.ProjectID) != "" && !strings.HasPrefix(s.ID, "sop-") && s.Source != domain.AssistantSourceSOPDesigner
+}
+
+// A temporary workspace belongs to its conversation, including when a
+// participant supplied the execution identity. Formal LOOP runs keep their
+// independent policy. This projection never loads transcripts.
+func (r *AssistantRepo) AssistantWorkspaceSessions() map[string]domain.AssistantSession {
+	rows, err := r.findAssistantSessionSummaries("user_id > ?", 0)
+	out := map[string]domain.AssistantSession{}
+	if err != nil {
+		return nil
+	}
+	for _, row := range rows {
+		s := decodeAssistantSession(row)
+		if s.Shared || s.RunID != "" {
+			continue
+		}
+		for _, id := range append(s.OwnWorkspaceRunIDs, s.WorkspaceRunID) {
+			if id != "" {
+				out[id] = s
+			}
+		}
+	}
+	return out
+}
+
+// Sharing changes only under the transcript/admission lock. Normal saves and
+// late generation receipts cannot restore a sharing choice from an old tab.
+func (r *AssistantRepo) SetAssistantSessionSharing(userID int64, id, projectID string, shared bool) (domain.AssistantSession, error) {
+	var saved domain.AssistantSession
+	err := r.DB.Transaction(func(tx *gorm.DB) error {
+		var row assistantSessionRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", assistantRecordID(id), userID).Take(&row).Error; err != nil {
+			return ErrAssistantSessionNotFound
+		}
+		saved = decodeAssistantSession(row)
+		if userID <= 0 || saved.ProjectID != projectID || !OrdinaryProjectConversation(saved) {
+			return fmt.Errorf("只能由所有者设置普通项目会话的共享状态")
+		}
+
+		saved.ProjectShared = shared
+		return tx.Model(&row).UpdateColumn("payload", encodeAssistantSession(saved)).Error
+	})
+	return saved, err
 }
 
 const assistantSessionMetadataColumns = "id, user_id, project_id, title, model, source, task_id, created_at, updated_at, JSON_REMOVE(payload, '$.messages') AS payload"
@@ -214,6 +262,9 @@ func (r *AssistantRepo) CreateAssistantSessionBranch(source domain.AssistantSess
 		scoped.deps = &base
 		target := old.Execution()
 		branch.ExecutionTarget = &target
+		if !branch.Shared {
+			branch.ProjectShared = false
+		}
 		if err := scoped.copyAssistantActivity(source.ID, branch); err != nil {
 			return err
 		}

@@ -1529,6 +1529,13 @@ export function useChat() {
     setSessions((rows) => rows.map((row) => row.id === id ? withSessionTitle(row, saved) : row));
     return true;
   }
+  async function setProjectShared(projectShared) {
+    const id = sessionRef.current?.id;
+    if (!id) return;
+    const saved = await write(`${sessionPath(id)}/sharing`, { projectShared }, "PUT");
+    setSession(current => current?.id === id ? { ...current, projectShared: saved.projectShared } : current);
+    setSessions(rows => rows.map(row => row.id === id ? { ...row, projectShared: saved.projectShared } : row));
+  }
   async function archive(id, archived) {
     try {
       await write(`${sessionPath(id)}/archive`, { archived });
@@ -2004,6 +2011,7 @@ export function useChat() {
     send,
     stop,
     rename,
+    setProjectShared,
     archive,
     remove,
     edit,

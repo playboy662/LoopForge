@@ -17,10 +17,10 @@ import (
 
 // Ordinary conversations bound to a project are visible to and continuable by
 // every project member; unbound conversations remain private.
-func TestProjectConversationsAreSharedWithMembers(t *testing.T) {
+func TestExplicitlySharedProjectConversationsAreSharedWithMembers(t *testing.T) {
 	h, a, b, out, _ := sharedWorkbenchFixture(t)
 	now := time.Now().UTC()
-	project := domain.AssistantSession{ID: "chat-project", ProjectID: "workbench", Title: "项目讨论", Messages: []domain.AssistantMessage{{Role: "user", Content: "第一问", AuthorID: a.ID, AuthorName: a.LoginName, CreatedAt: now}, {Role: "assistant", Content: `{"message":"第一答","drafts":[]}`, CreatedAt: now}}}
+	project := domain.AssistantSession{ID: "chat-project", ProjectShared: true, ProjectID: "workbench", Title: "项目讨论", Messages: []domain.AssistantMessage{{Role: "user", Content: "第一问", AuthorID: a.ID, AuthorName: a.LoginName, CreatedAt: now}, {Role: "assistant", Content: `{"message":"第一答","drafts":[]}`, CreatedAt: now}}}
 	private := domain.AssistantSession{ID: "chat-private", Title: "私人", Messages: []domain.AssistantMessage{{Role: "user", Content: "私事", CreatedAt: now}}}
 	for _, s := range []domain.AssistantSession{project, private} {
 		if err := h.repo.PutAssistantSession(a.ID, s); err != nil {
@@ -39,7 +39,7 @@ func TestProjectConversationsAreSharedWithMembers(t *testing.T) {
 	if code := get(out, project.ID); code != 403 {
 		t.Fatalf("non-member read project conversation: %d", code)
 	}
-	if code := get(b, private.ID); code != 404 {
+	if code := get(b, private.ID); code != 403 {
 		t.Fatalf("unbound conversation leaked: %d", code)
 	}
 	listed := func(u domain.User) map[string]bool {
@@ -186,7 +186,7 @@ func TestProjectConversationsDenyNonMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	session := domain.AssistantSession{ID: "chat-readonly", ProjectID: "workbench", Title: "只读", Messages: []domain.AssistantMessage{{Role: "user", Content: "问题", AuthorID: a.ID, CreatedAt: now}, {Role: "assistant", Content: `{"message":"回答","drafts":[]}`, Attachments: []domain.AssistantAttachment{inside}, CreatedAt: now}}}
+	session := domain.AssistantSession{ID: "chat-readonly", ProjectShared: true, ProjectID: "workbench", Title: "只读", Messages: []domain.AssistantMessage{{Role: "user", Content: "问题", AuthorID: a.ID, CreatedAt: now}, {Role: "assistant", Content: `{"message":"回答","drafts":[]}`, Attachments: []domain.AssistantAttachment{inside}, CreatedAt: now}}}
 	if err := h.repo.PutAssistantSession(a.ID, session); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestProjectConversationsDenyNonMembers(t *testing.T) {
 
 // Platform admins are treated like members of every project: they see all
 // project conversations in their list and may continue them.
-func TestPlatformAdminSeesAndContinuesAllProjectConversations(t *testing.T) {
+func TestPlatformAdminSeesAndContinuesExplicitlySharedProjectConversations(t *testing.T) {
 	h, a, _, _, _ := sharedWorkbenchFixture(t)
 	if err := h.repo.PutUser(domain.User{LoginName: "platform-boss", CodeBuddyAPIKey: "boss-test-key"}); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func TestPlatformAdminSeesAndContinuesAllProjectConversations(t *testing.T) {
 		t.Fatal("fixture: admin must not be a project member")
 	}
 	now := time.Now().UTC()
-	session := domain.AssistantSession{ID: "chat-admin-view", ProjectID: "workbench", Title: "项目讨论", Messages: []domain.AssistantMessage{{Role: "user", Content: "问题", AuthorID: a.ID, CreatedAt: now}, {Role: "assistant", Content: `{"message":"回答","drafts":[]}`, CreatedAt: now}}}
+	session := domain.AssistantSession{ID: "chat-admin-view", ProjectShared: true, ProjectID: "workbench", Title: "项目讨论", Messages: []domain.AssistantMessage{{Role: "user", Content: "问题", AuthorID: a.ID, CreatedAt: now}, {Role: "assistant", Content: `{"message":"回答","drafts":[]}`, CreatedAt: now}}}
 	if err := h.repo.PutAssistantSession(a.ID, session); err != nil {
 		t.Fatal(err)
 	}

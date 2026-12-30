@@ -266,6 +266,9 @@ func TestWorkspaceRestoreEligibilityUsesWorkspaceEditAccess(t *testing.T) {
 	if err = h.repo.FinishWorkspaceUse(run.ID, token, now, nil, ""); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.repo.PutAssistantSession(owner.ID, domain.AssistantSession{ID: "restore-shared-conversation", ProjectID: "workbench", ProjectShared: true, WorkspaceRunID: run.ID}); err != nil {
+		t.Fatal(err)
+	}
 	run.Kind = domain.RunKindWorkspace
 	run.Status = "succeeded"
 	run.WorkspaceCleanedAt = now

@@ -329,10 +329,11 @@ func TestSessionUpdateAllowsDisabledOrDeletedHistoricalKnowledgeRefs(t *testing.
 
 	sessionID := "sess-receipt-kb"
 	initSess := domain.AssistantSession{
-		ID:        sessionID,
-		UserID:    alice.ID,
-		ProjectID: "p-receipt",
-		Title:     "Receipt Chat",
+		ID:            sessionID,
+		UserID:        alice.ID,
+		ProjectID:     "p-receipt",
+		ProjectShared: true,
+		Title:         "Receipt Chat",
 		Messages: []domain.AssistantMessage{
 			{Role: "user", Content: "创建需求", AuthorID: alice.ID, AuthorName: alice.LoginName},
 			{Role: "assistant", Content: `{"message":"请确认","drafts":[{"tool":"issues_save","body":{"title":"t1"}}]}`},
@@ -433,11 +434,12 @@ func TestProjectSharedSessionHidesCreatorKnowledgeRefsFromMembers(t *testing.T) 
 
 	sessionID := "sess-shared-kb"
 	if err := s.PutAssistantSession(alice.ID, domain.AssistantSession{
-		ID:        sessionID,
-		UserID:    alice.ID,
-		ProjectID: "p-shared-kb",
-		Title:     "Shared Project Chat",
-		Messages:  []domain.AssistantMessage{{Role: "user", Content: "讨论架构", AuthorID: alice.ID, AuthorName: alice.LoginName}},
+		ID:            sessionID,
+		UserID:        alice.ID,
+		ProjectID:     "p-shared-kb",
+		ProjectShared: true,
+		Title:         "Shared Project Chat",
+		Messages:      []domain.AssistantMessage{{Role: "user", Content: "讨论架构", AuthorID: alice.ID, AuthorName: alice.LoginName}},
 	}); err != nil {
 		t.Fatal(err)
 	}

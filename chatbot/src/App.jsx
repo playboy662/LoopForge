@@ -721,9 +721,11 @@ export default function App() {
   const projectName =
     currentProject?.name ||
     displayCopy("个人对话");
-  const conversationVisibility = chat.projectId
-    ? "有项目访问权的用户可查看会话与已发送的附件。"
-    : "个人对话和已发送的附件仅自己可见。";
+  const conversationShared = !!(chat.session?.shared || chat.session?.projectShared);
+  const conversationVisibility = conversationShared
+    ? "已共享给本项目，有项目访问权的成员可查看会话与已发送的附件。"
+    : "会话和已发送的附件仅自己可见。";
+  const [sharingPending, setSharingPending] = useState(false);
   const sessionLoading = !!chat.activeId && chat.session?.id !== chat.activeId;
   const composerLoading = sessionLoading || chat.replyStatePending;
   const hasComposerExecutor = !!chat.executor || chat.local;
@@ -1836,11 +1838,23 @@ export default function App() {
                   {pinnedExecutor.label}
                 </span>
               ) : null}
-              {!chat.local ? <span className="conversation-visibility" role="note" title={conversationVisibility}>
-                <HarnessIcon name={chat.projectId ? "users" : "lock"} size={12} aria-hidden="true" />
-                {chat.projectId ? "项目可见" : "仅自己可见"}
-                <span className="sr-only">{conversationVisibility}</span>
-              </span> : null}
+              {!chat.local && !chat.session?.shared ? <button
+                type="button"
+                className="conversation-visibility conversation-sharing-button"
+                aria-label="共享给本项目"
+                aria-pressed={!!chat.session?.projectShared}
+                disabled={sharingPending || !chat.projectId || chat.session?.userId !== chat.user?.id}
+                title={!chat.projectId ? "绑定项目后可共享" : `${conversationVisibility}${chat.session?.userId === chat.user?.id ? (chat.session?.projectShared ? " 点击关闭共享。" : " 点击共享给本项目。") : " 仅所有者可以更改。"}`}
+                onClick={async () => {
+                  setSharingPending(true);
+                  try { await chat.setProjectShared(!chat.session?.projectShared); }
+                  catch (error) { chat.setError(error.message); }
+                  finally { setSharingPending(false); }
+                }}
+              >
+                <HarnessIcon name={conversationShared ? "users" : "lock"} size={12} aria-hidden="true" />
+                {chat.session?.projectShared ? "已共享" : "共享"}
+              </button> : !chat.local ? <span className="conversation-visibility" title={conversationVisibility}>项目可见</span> : null}
               {chat.local ? <span className="preview-badge">示例</span> : null}
             </>
           ) : null}

@@ -24,8 +24,8 @@ func assistantStorageOwner(st *repo.Store, id string, fallback int64) int64 {
 }
 
 // conversationScope returns the storage owner and whether the conversation is
-// multi-user. LOOP run sessions and every conversation bound to a project are
-// shared with that project's members; only unbound conversations are private.
+// multi-user. Ordinary project conversations require explicit owner sharing.
+// LOOP run sessions retain their existing project authorization.
 func (h *assistantHandlers) conversationScope(c *gin.Context, id, runID, projectID string, userID int64) (int64, bool, error) {
 	if s, ok := h.repo.SharedAssistantSession(id); ok {
 		r, exists := h.repo.RunState(s.RunID)
@@ -41,10 +41,26 @@ func (h *assistantHandlers) conversationScope(c *gin.Context, id, runID, project
 		return 0, false, fmt.Errorf("请从任务运行打开共享 LOOP 会话")
 	}
 	if s, ok := h.repo.ProjectAssistantSession(id); ok {
+		if projectID != "" && projectID != s.ProjectID {
+			return 0, false, fmt.Errorf("会话与项目不匹配")
+		}
 		if !h.workbenchProjectAllowed(c, s.ProjectID, userID) {
 			return 0, false, errProjectConversationReadOnly
 		}
 		return s.UserID, true, nil
+	}
+	if s, ok := h.repo.AssistantSessionMetadata(id); ok {
+		if s.UserID != userID {
+			return 0, false, fmt.Errorf("无权访问此私人会话")
+		}
+		if repo.OrdinaryProjectConversation(s) {
+			if projectID != "" && projectID != s.ProjectID {
+				return 0, false, fmt.Errorf("会话与项目不匹配")
+			}
+			if !h.workbenchProjectAllowed(c, s.ProjectID, userID) {
+				return 0, false, errProjectConversationReadOnly
+			}
+		}
 	}
 	return userID, false, nil
 }
@@ -64,6 +80,10 @@ func (h *assistantHandlers) runConversation(c *gin.Context) {
 	r, ok := h.repo.RunState(c.Param("id"))
 	if !ok {
 		c.JSON(404, gin.H{"error": "运行不存在"})
+		return
+	}
+	if r.IsWorkspace() {
+		c.JSON(403, gin.H{"error": "临时工作区请从所属普通会话打开"})
 		return
 	}
 	project := r.ExecutionContext.ProjectID

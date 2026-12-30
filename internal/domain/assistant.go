@@ -213,7 +213,10 @@ type AssistantSession struct {
 	RootSessionID    string `json:"rootSessionId,omitempty"`
 	ForkMessageIndex int    `json:"forkMessageIndex,omitempty"`
 
-	Shared           bool   `json:"shared,omitempty"`
+	Shared bool `json:"shared,omitempty"`
+	// ProjectShared is an explicit owner choice for an ordinary conversation.
+	// Missing values, including historical project conversations, stay private.
+	ProjectShared    bool   `json:"projectShared,omitempty"`
 	GenerationStatus string `json:"generationStatus,omitempty"`
 	GenerationID     string `json:"generationId,omitempty"`
 	// RecentClientRequestIDs confirms admitted sends after another turn starts.

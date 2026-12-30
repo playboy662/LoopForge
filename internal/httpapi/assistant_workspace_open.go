@@ -459,6 +459,9 @@ func (h *agentToolGateway) bindConversationWorkspace(ctx context.Context, s *Age
 	s.workspaceMu.Lock()
 	defer s.workspaceMu.Unlock()
 	conv, exists := h.repo.AssistantSession(s.ChatOwnerID, s.ChatSessionID)
+	if s.ChatOwnerID != s.UserID && (!exists || !repo.ProjectSharedAssistantSession(conv) && !conv.Shared) {
+		return conversationWorkspaceBinding{}, errAgentToolForbidden
+	}
 	if s.ProjectID == "" {
 		if !s.canOpenConversationWorkspace() || s.User.ID != s.UserID || !exists || conv.ProjectID != "" || conv.Shared || conv.RunID != "" {
 			return conversationWorkspaceBinding{}, errAgentToolForbidden

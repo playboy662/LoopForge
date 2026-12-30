@@ -38,6 +38,7 @@ type readOnlyConversation struct {
 const assistantRecentMessages = 40
 
 func (h *assistantHandlers) listSessions(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
 		c.JSON(401, gin.H{"error": "请先登录后使用 AI 助手"})
@@ -95,6 +96,7 @@ func (h *assistantHandlers) listSessions(c *gin.Context) {
 		}
 	}
 	out := visibleAssistantConversations(append(append(items, shared...), projectChats...), current.ID, sharedIDs, runProjects, allowedProjects)
+
 	out = assistantSessionsForSurface(out, strings.TrimSpace(c.Query("surface")), strings.TrimSpace(c.Query("workflowId")), strings.TrimSpace(c.Query("projectId")), current.ID)
 	ids := make([]string, 0, len(out))
 	for _, item := range out {
@@ -180,8 +182,8 @@ func visibleAssistantConversations(candidates []assistantConversation, userID in
 			if sharedIDs[repo.RunAssistantSessionID(item.RunID)] {
 				continue
 			}
-		} else if item.UserID != userID && !allowedProjects[item.ProjectID] {
-			// Other members' project conversations require current membership.
+		} else if item.UserID != userID && (!repo.ProjectSharedAssistantSession(item) || !allowedProjects[item.ProjectID]) {
+			// Membership never grants access to another person's private chat.
 			continue
 		}
 		out = append(out, item)
@@ -323,6 +325,7 @@ func assistantSessionIncludesUser(item domain.AssistantSession, userID int64) bo
 }
 
 func (h *assistantHandlers) session(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	current, ok := h.requestUser(c.Request, true)
 	if !ok {
 		c.JSON(401, gin.H{"error": "请先登录后使用 AI 助手"})
@@ -525,6 +528,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 		}
 		conv.ID = assistantRecordID(id)
 		conv.Shared = existing.Shared
+		conv.ProjectShared = existing.ProjectShared
 		if !existing.Shared && conv.ProjectID != "" {
 			if !h.workbenchProjectAllowed(c, conv.ProjectID, current.ID) {
 				c.JSON(403, gin.H{"error": "无权绑定此项目"})

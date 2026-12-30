@@ -37,7 +37,7 @@ func TestConversationWorkspaceStartupRecovery(t *testing.T) {
 			h, user, target, workspaceID := workspaceStartupFixture(t, tc.runnerVersion)
 			const chatID = "workspace-fallback"
 			const question = "请查询当前项目的需求"
-			conversation := domain.AssistantSession{ID: chatID, ProjectID: "workbench", WorkspaceRunID: workspaceID, ExecutionTarget: &target}
+			conversation := domain.AssistantSession{ID: chatID, ProjectShared: true, ProjectID: "workbench", WorkspaceRunID: workspaceID, ExecutionTarget: &target}
 			if !tc.fromHandoff {
 				conversation.Messages = []assistantMessage{{Role: "user", Content: "旧问题"}, {Role: "assistant", Content: "旧回复"}}
 			}

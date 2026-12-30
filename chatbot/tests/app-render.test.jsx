@@ -45,6 +45,7 @@ const chat = {
   setModel: vi.fn(),
   setEffort: vi.fn(),
   setSession: vi.fn(),
+  setProjectShared: vi.fn(async () => {}),
   send: vi.fn(async () => true),
   stop: vi.fn(),
   rename: vi.fn(),
@@ -1066,20 +1067,31 @@ describe("App", () => {
     expect(screen.getByRole("dialog", { name: "搜索会话" })).toBeInTheDocument();
   });
 
-  test("ordinary project conversations require project access to read sent files", () => {
+  test("ordinary conversations expose an owner-only explicit sharing button beside the title", async () => {
     const previous = { ...chat };
-    const session = { id: "visibility", title: "交付跟进", projectId: "p1", messages: [] };
+    const session = { id: "visibility", userId: "u1", title: "交付跟进", projectId: "p1", messages: [] };
     Object.assign(chat, { session, activeId: session.id, projectId: "p1", local: false });
     try {
       const view = render(<App />);
-      const badge = screen.getByText("项目可见");
-      expect(badge).toHaveAttribute("title", expect.stringContaining("附件"));
-      expect(badge).toHaveAttribute("title", expect.stringContaining("有项目访问权"));
-      expect(badge.getAttribute("title")).not.toContain("持链接");
-      expect(badge.querySelector(".sr-only")).toHaveTextContent("有项目访问权");
-      chat.session = { ...session, knowledgeRestricted: true };
+      const button = screen.getByRole("button", { name: "共享给本项目" });
+      expect(button).toHaveTextContent("共享");
+      expect(button).toHaveAttribute("aria-pressed", "false");
+      expect(button).toHaveAttribute("title", expect.stringContaining("仅自己可见"));
+      await userEvent.click(button);
+      expect(chat.setProjectShared).toHaveBeenCalledWith(true);
+      chat.session = { ...session, projectShared: true };
       view.rerender(<App />);
-      expect(screen.getByText("项目可见").getAttribute("title")).not.toContain("持链接");
+      expect(button).toHaveTextContent("已共享");
+      expect(button).toHaveAttribute("aria-pressed", "true");
+      await userEvent.click(button);
+      expect(chat.setProjectShared).toHaveBeenCalledWith(false);
+      chat.user = { ...chat.user, id: "another-member" };
+      view.rerender(<App />);
+      expect(button).toBeDisabled();
+      chat.session = { ...session, shared: true };
+      view.rerender(<App />);
+      expect(screen.queryByRole("button", { name: "共享给本项目" })).not.toBeInTheDocument();
+      expect(screen.getByText("项目可见")).toBeInTheDocument();
     } finally {
       Object.assign(chat, previous);
     }

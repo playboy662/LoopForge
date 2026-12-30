@@ -204,6 +204,19 @@ func (d deps) canReadRun(r *http.Request, run domain.Run) bool {
 		projectID = domain.RunProjectID(run, issue.ProjectID)
 	}
 	project, _ := d.repo.Project(projectID)
+	if run.IsWorkspace() {
+		sessions := d.repo.AssistantWorkspaceSessions()
+		if sessions == nil {
+			return false
+		}
+		if session, found := sessions[run.ID]; found {
+			if session.ProjectID != projectID || uid != session.UserID && !repo.ProjectSharedAssistantSession(session) {
+				return false
+			}
+		} else if uid != run.ExecutionContext.ResponsibleUserID {
+			return false
+		}
+	}
 	return runRecordReadable(run, project, projectID, uid, d.isPlatformAdmin(r))
 }
 
@@ -220,6 +233,7 @@ func (d deps) readableRuns(r *http.Request, runs []domain.Run) []domain.Run {
 		projects[p.ID] = p
 	}
 	var issues map[string]string
+	workspaceSessions := d.repo.AssistantWorkspaceSessions()
 	out := runs[:0]
 	for _, run := range runs {
 		ctx := run.ExecutionContext
@@ -235,6 +249,18 @@ func (d deps) readableRuns(r *http.Request, runs []domain.Run) []domain.Run {
 				continue
 			}
 			pid = domain.RunProjectID(run, issues[ctx.IssueID])
+		}
+		if run.IsWorkspace() {
+			if workspaceSessions == nil {
+				continue
+			}
+			if session, found := workspaceSessions[run.ID]; found {
+				if session.ProjectID != pid || uid != session.UserID && !repo.ProjectSharedAssistantSession(session) {
+					continue
+				}
+			} else if uid != ctx.ResponsibleUserID {
+				continue
+			}
 		}
 		if runRecordReadable(run, projects[pid], pid, uid, admin) {
 			out = append(out, run)
@@ -284,7 +310,7 @@ func (d deps) runWriteGuard() gin.HandlerFunc {
 				}
 			}
 		}
-		if path == "/api/runs/:id/conversation" && run.ExecutionContext.ProjectID != "" {
+		if path == "/api/runs/:id/conversation" && !run.IsWorkspace() && run.ExecutionContext.ProjectID != "" {
 			// The conversation endpoint serves a shared transcript, not a run payload.
 			if !d.requireProjectReader(c, run.ExecutionContext.ProjectID) {
 				c.Abort()

@@ -170,7 +170,15 @@ test("screen-reader-only notes stay visually hidden globally so they cannot sque
   assert.match(srOnly, /overflow:\s*hidden/);
   assert.match(srOnly, /clip-path:\s*inset\(50%\)/);
   assert.match(srOnly, /white-space:\s*nowrap/);
-  assert.match(app, /className="conversation-visibility"[\s\S]*?<span className="sr-only">\{conversationVisibility\}<\/span>/);
+  assert.match(app, /aria-label="共享给本项目"/);
+});
+
+test("project sharing is an explicit owner action visible beside the title", () => {
+  assert.match(app, /className="conversation-visibility conversation-sharing-button"/);
+  assert.match(app, /aria-pressed=\{!!chat\.session\?\.projectShared\}/);
+  assert.match(app, /chat\.session\?\.userId !== chat\.user\?\.id/);
+  assert.match(app, /await chat\.setProjectShared\(!chat\.session\?\.projectShared\)/);
+  assert.match(styles, /\.conversation-visibility\.conversation-sharing-button\s*\{\s*display:\s*inline-flex/);
 });
 
 test("the visibility badge stays single-line and yields when the title container gets cramped", () => {

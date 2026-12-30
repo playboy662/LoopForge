@@ -634,7 +634,7 @@ func TestWorkspaceDeletedFileCancelledSearchAndTimeout(t *testing.T) {
 // edit there must not pause it: Main Bot keeps working beside the person.
 func TestConversationWorkspaceIDEEditsWithoutPausing(t *testing.T) {
 	f := cvBNewHTTPFixture(t)
-	run := domain.Run{ID: "cvb-chat-ws", Kind: domain.RunKindWorkspace, WorkflowID: domain.ConversationWorkspaceWorkflowID, Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "platform"}, Nodes: map[string]*domain.NodeRun{}}
+	run := domain.Run{ID: "cvb-chat-ws", Kind: domain.RunKindWorkspace, WorkflowID: domain.ConversationWorkspaceWorkflowID, Status: "waiting", ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: f.user.ID, ExecutionMode: domain.ExecutionModeCloud}, Nodes: map[string]*domain.NodeRun{}}
 	if err := f.s.PutRun(run); err != nil {
 		t.Fatal(err)
 	}

@@ -123,7 +123,11 @@ var assistantPersistedPollInterval = 500 * time.Millisecond
 // reload returns the session's current persisted generation; it lets a
 // process stream a turn that another process (e.g. one draining after a
 // handover) is executing.
-func (h *assistantHandlers) serveAssistantGenerationStream(c *gin.Context, persisted domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool)) {
+func (h *assistantHandlers) serveAssistantGenerationStream(c *gin.Context, persisted domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool), access ...func() bool) {
+	allowed := func() bool { return len(access) == 0 || access[0]() }
+	if !allowed() {
+		return
+	}
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Accel-Buffering", "no")
@@ -133,7 +137,7 @@ func (h *assistantHandlers) serveAssistantGenerationStream(c *gin.Context, persi
 			h.writeAssistantSSE(c, persisted)
 			return
 		}
-		h.streamPersistedAssistantGeneration(c, persisted, reload)
+		h.streamPersistedAssistantGeneration(c, persisted, reload, allowed)
 		return
 	}
 	live := value.(*assistantLiveGeneration)
@@ -143,6 +147,9 @@ func (h *assistantHandlers) serveAssistantGenerationStream(c *gin.Context, persi
 	defer heartbeat.Stop()
 	for {
 		changed := live.signal()
+		if !allowed() {
+			return
+		}
 		g := live.read()
 		if first || (len(g.Events) > 0 && cursor < g.Events[0].Sequence-1) {
 			if g.Stream != nil {
@@ -164,13 +171,20 @@ func (h *assistantHandlers) serveAssistantGenerationStream(c *gin.Context, persi
 		case <-c.Request.Context().Done():
 			return
 		case <-heartbeat.C:
+			if !allowed() {
+				return
+			}
 			_, _ = c.Writer.Write([]byte(": heartbeat\n\n"))
 			c.Writer.Flush()
 		}
 	}
 }
 
-func (h *assistantHandlers) streamPersistedAssistantGeneration(c *gin.Context, g domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool)) {
+func (h *assistantHandlers) streamPersistedAssistantGeneration(c *gin.Context, g domain.AssistantGeneration, reload func() (domain.AssistantGeneration, bool), access ...func() bool) {
+	allowed := func() bool { return len(access) == 0 || access[0]() }
+	if !allowed() {
+		return
+	}
 	cursor := 0
 	if g.Stream != nil {
 		cursor = g.Stream.Sequence
@@ -189,10 +203,16 @@ func (h *assistantHandlers) streamPersistedAssistantGeneration(c *gin.Context, g
 		case <-c.Request.Context().Done():
 			return
 		case <-heartbeat.C:
+			if !allowed() {
+				return
+			}
 			_, _ = c.Writer.Write([]byte(": heartbeat\n\n"))
 			c.Writer.Flush()
 			continue
 		case <-poll.C:
+		}
+		if !allowed() {
+			return
 		}
 		if value, ok := assistantLiveGenerations.Load(id); ok {
 			// The turn moved into this process; its live stream continues.
