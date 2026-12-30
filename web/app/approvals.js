@@ -1094,6 +1094,10 @@ async function preloadApprovalBadge(){
     if(!state.homeOverview&&applyApprovalSnapshot(ticket,runs,tasks))updateApprovalBadge();
   }catch{}
 }
+async function cancelRunFlow(runId){
+  if(!await afConfirm({title:'取消流程确认',message:'确定取消该流程？取消后将不再出现在待我确认列表，对应需求可重新派发。',confirmText:'确认取消',isDanger:true}))return;
+  try{await api(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});toast('流程已取消','ok');await renderApprovals()}catch(e){toast(e.message,'err')}
+}
 function approvalExpectation(run,nodeId){
   const node=run?.nodes?.[nodeId];
   return node?.status?{status:node.status,attempt:node.attempt||0,reworkCount:node.reworkCount||0}:undefined;

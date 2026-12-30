@@ -9,6 +9,26 @@ function source(name) {
   const next = /\n(?:async )?function |\n(?:let|const) [A-Za-z]|\n\/\//.exec(tail);
   return next ? tail.slice(0, next.index) : tail;
 }
+
+// The real card action must exist and must not send a cancellation before
+// confirmation. Exercise it rather than relying on a source-range delimiter.
+async function checkCancelAction() {
+  let approved = false, refreshes = 0;
+  const requests = [];
+  const ctx = vm.createContext({
+    afConfirm: async () => approved,
+    api: async (path, options) => requests.push({path, method: options.method}),
+    toast: () => {}, renderApprovals: async () => { refreshes++; },
+  });
+  vm.runInContext(source('cancelRunFlow'), ctx);
+  await ctx.cancelRunFlow('run/one');
+  assert.equal(requests.length, 0, 'declining cancellation must not send a request');
+  approved = true;
+  await ctx.cancelRunFlow('run/one');
+  assert.deepEqual(requests, [{path: '/api/runs/run%2Fone/cancel', method: 'POST'}]);
+  assert.equal(refreshes, 1, 'confirmed cancellation refreshes pending approvals');
+}
+checkCancelAction().catch(error => { console.error(error); process.exitCode = 1; });
 const users = [{id: 1, loginName: 'owner'}, {id: 2, loginName: 'pm', chineseName: '产品'}, {id: 3, loginName: 'dev'}, {id: 4, loginName: 'viewer'}];
 const project = {id: 'p', ownerId: 1, members: [{userId: 2, role: 'member'}, {userId: 3, role: 'maintainer'}, {userId: 4, role: 'viewer'}]};
 function context(currentUser) {
@@ -93,7 +113,7 @@ delegate.state.assignedApprovals = [{...assigned, approvalOnly: true}];
 assert.equal(delegate.approvalItems()[0].approvalOnly, true);
 assert.equal(delegate.state.data.runs.length, 0, 'assigned gates do not populate run history');
 delegate.state.data.runs = [assigned];
-assert.deepEqual(delegate.approvalItems(), [assigned], 'prefer the readable run without duplicating a gate');
+assert.deepEqual([...delegate.approvalItems()], [assigned], 'prefer the readable run without duplicating a gate');
 
 // An already rendered card must recheck access when submitted.
 const card = context({id: 2});
