@@ -900,23 +900,23 @@ function projectModulesHTML(d,repos){
   const cards=rows.map((m,i)=>{
     const ids=m.repositoryIds||[];
     return `<details class="bm-card" data-bm-row="${i}" ${!m.name?'open':''}>
-      <summary><b data-bm-title>${e(m.name||'新模块')}</b><span data-bm-path>${e(m.productRepositoryId?moduleLanding(m):'待绑定交付仓')}</span></summary>
+      <summary><b data-bm-title>${e(m.name||'新模块')}</b><span data-bm-path>${e(m.productRepositoryId?moduleLanding(m):'交付位置未指定')}</span></summary>
       <div class="bm-grid">
         <label>模块名称或编码<input class="pa-input" data-bm="name" maxlength="48" placeholder="如 WMS" value="${e(m.name||'')}"></label>
         <label>关键词 · 逗号分隔<input class="pa-input" data-bm="keywords" placeholder="仓储，入库，上架" value="${e((m.keywords||[]).join('，'))}"></label>
         <label class="bm-wide">业务说明<input class="pa-input" data-bm="description" maxlength="400" placeholder="供对话和 LOOP 了解业务范围" value="${e(m.description||'')}"></label>
         <div class="bm-wide">关联代码仓库<div class="bm-checks">${repos.map(r=>`<label><input type="checkbox" data-bm-repo value="${e(r.id)}" ${ids.includes(r.id)?'checked':''}>${e(r.name||r.id)}</label>`).join('')||'请先在「代码仓库」中绑定仓库'}</div></div>
         <label class="bm-wide">推荐 LOOP<select class="select" data-bm="workflowId"><option value="">沿用需求或项目默认流程</option>${options(choices,m.workflowId,true)}</select></label>
-        <label>产品交付仓<select class="select" data-bm="productRepositoryId"><option value="">选择关联仓库</option>${options(repos.filter(r=>ids.includes(r.id)),m.productRepositoryId)}</select></label>
-        <label>仓内相对目录<input class="pa-input" data-bm="productDir" placeholder="docs/product/wms" value="${e(m.productDir||'')}"></label>
+        <label>产品交付仓 · 可选<select class="select" data-bm="productRepositoryId"><option value="">不指定</option>${options(repos.filter(r=>ids.includes(r.id)),m.productRepositoryId)}</select></label>
+        <label>仓内相对目录 · 可选<input class="pa-input" data-bm="productDir" placeholder="由流程配置交付位置" value="${e(m.productDir||'')}"></label>
         <div><button type="button" class="button ghost small" data-bm-remove="${i}">移除模块</button></div>
       </div></details>`;
   }).join('');
   const preview=`<div class="bm-preview"><div class="bm-search"><input class="pa-input" data-bm-text aria-label="预览需求" placeholder="输入需求，按本项目配置匹配"><button class="button primary" type="button" data-bm-preview>匹配预览</button></div>
     <div data-bm-result aria-live="polite"></div></div>`;
   return paSection('需求匹配预览','预览不会保存配置、创建需求或启动 LOOP。',preview)+
-    paSection('业务模块','按模块名称或关键词匹配。业务说明仅作上下文，跨模块需求需确认。',cards||'<div class="bm-empty">尚未配置业务模块，继续使用原有流程与仓库设置。</div>','<button type="button" class="button ghost small" data-bm-add>＋ 添加模块</button>')+
-    '<p class="bm-note">启用后，未命中时需手选模块。旧版自定义脚本会被拦截，请先预览并在流程副本适配产品交付。</p>';
+    paSection('业务模块','名称和关键词仅供匹配预览与上下文参考，需求明确选择模块时才应用其默认配置。',cards||'<div class="bm-empty">尚未配置业务模块，继续使用原有流程与仓库设置。</div>','<button type="button" class="button ghost small" data-bm-add>＋ 添加模块</button>')+
+    '<p class="bm-note">模块为可选配置，未选择时沿用需求及流程设置。交付内容、位置与脚本由流程配置决定。</p>';
 }
 function moduleLanding(m,demo=false){
   const r=!demo&&(state.data.repositories||[]).find(r=>r.id===m.productRepositoryId);
@@ -937,7 +937,7 @@ function changeModuleField(t){
     m[t.dataset.bm]=t.dataset.bm==='keywords'?t.value.split(/[,，、;；]/).map(x=>x.trim()).filter(Boolean):t.value.trim();
   }
   row.querySelector('[data-bm-title]').textContent=m.name||'新模块';
-  row.querySelector('[data-bm-path]').textContent=m.productRepositoryId?moduleLanding(m):'待绑定交付仓';
+  row.querySelector('[data-bm-path]').textContent=m.productRepositoryId?moduleLanding(m):'交付位置未指定';
   syncProjectAdminSaveBar();
 }
 async function previewProjectModules(form){

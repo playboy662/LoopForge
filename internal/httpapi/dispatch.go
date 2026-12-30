@@ -108,7 +108,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 	}
 	project, _ := d.repo.Project(issue.ProjectID)
-	module, err := resolveBusinessModule(project, issue, req.Clarification)
+	module, err := resolveBusinessModule(project, issue)
 	if err != nil {
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 	}
@@ -135,9 +135,6 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, locale.Language(req.Language).Text("所选 LOOP 已不存在，请重新选择流程", "The selected LOOP no longer exists. Select another LOOP.")}
 	}
 	if module != nil {
-		if module.WorkflowID != "" && workflowID != module.WorkflowID && issue.BusinessModule == "" {
-			return issueDispatchPlan{}, HTTPError{http.StatusConflict, "需求 LOOP 与模块建议不一致，请编辑需求明确选择业务模块并确认 LOOP"}
-		}
 		if err := checkModuleWorkflow(d.repo, project.ID, workflowID, map[string]bool{}); err != nil {
 			return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 		}

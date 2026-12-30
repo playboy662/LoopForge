@@ -65,10 +65,10 @@ func ValidateBusinessModules(modules []BusinessModule) error {
 			}
 			ids[id] = true
 		}
-		if !ids[m.ProductRepositoryID] {
+		if m.ProductRepositoryID != "" && !ids[m.ProductRepositoryID] {
 			return fmt.Errorf("%s 的产品交付仓必须是已勾选的关联仓库", m.Name)
 		}
-		if !ValidProductDir(m.ProductDir) {
+		if m.ProductDir != "" && !ValidProductDir(m.ProductDir) {
 			return fmt.Errorf("%s 需要安全的仓内相对目录，如 docs/product/wms，不能包含空段、隐藏目录或上级路径", m.Name)
 		}
 	}

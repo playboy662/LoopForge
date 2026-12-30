@@ -330,8 +330,7 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			v.BusinessModule = existing.BusinessModule
 		}
 		if project, ok := h.repo.Project(v.ProjectID); ok && len(project.BusinessModules) > 0 {
-			m, err := resolveBusinessModule(project, v, "")
-			// Ambiguous drafts are editable. They may never auto-dispatch.
+			m, err := resolveBusinessModule(project, v)
 			if err == nil {
 				if !found || req.BusinessModule != nil {
 					if err = applyBusinessModule(&v, m); err != nil {
