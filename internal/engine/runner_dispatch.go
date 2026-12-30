@@ -167,6 +167,9 @@ func (e *Engine) requireRunnerSandboxVersion(runnerID string, profile domain.San
 
 func (e *Engine) runnerSandboxSpec(run domain.Run) (*domain.RunnerSandboxSpec, error) {
 	runnerID := e.defaultExecutionRunner(run)
+	if err := e.requireWorkspaceDeliveryRunner(run.ExecutionContext.DeliveryMode, runnerID); err != nil {
+		return nil, err
+	}
 	if runnerID != "" && run.UsesConversationWorkspace() && len(run.RepositoryContexts()) > 0 {
 		runner, ok := e.repo.Runner(runnerID)
 		if !ok || !runner.SupportsConversationSOPWorkspace() {
@@ -216,6 +219,9 @@ func (e *Engine) runnerSandboxSpec(run domain.Run) (*domain.RunnerSandboxSpec, e
 // task-scoped invocation. The run's repository travels with the task so the
 // sandbox/workspace is created on that machine.
 func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run domain.Run, generation int, node domain.WorkflowNode, sb *runEnvironment, workspace string, ex domain.ExecutorDefinition, agent domain.AgentDefinition, assets domain.AgentAssetBundle, prompt, invocationID string, options runtime.InvocationOptions, sink runtime.EventSink) (string, error) {
+	if err := e.requireWorkspaceDeliveryRunner(run.ExecutionContext.DeliveryMode, runnerID); err != nil {
+		return "", err
+	}
 	if err := e.requireRunnerRepositoryCapabilities(runnerID, run.RepositoryContexts()); err != nil {
 		return "", err
 	}
@@ -513,6 +519,9 @@ func shellSingleQuote(value string) string {
 // the first node; subsequent shared-layout nodes reuse the same checkout and
 // its workspace-local Git index flags.
 func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run domain.Run, generation int, nodeID, invocationID, workspace, language, script, artifactDirectory string, artifacts []domain.ArtifactContract, sb *runEnvironment, gitToken, gitUserName, gitUserEmail string, assets domain.AgentAssetBundle, sink runtime.EventSink) (string, error) {
+	if err := e.requireWorkspaceDeliveryRunner(run.ExecutionContext.DeliveryMode, runnerID); err != nil {
+		return "", err
+	}
 	if err := e.requireRunnerRepositoryCapabilities(runnerID, run.RepositoryContexts()); err != nil {
 		return "", err
 	}

@@ -271,7 +271,7 @@ func technicalReceipt(r domain.Run) ([]domain.Artifact, *domain.ReviewBatch, err
 		return nil, nil, errTechnical
 	}
 	approvedProduct, err := originalEvidence(productEvidence)
-	if err != nil || t["databaseDigest"] != digest || validateTechnicalEvidence(t) != nil || validateTechnicalCoverage(t, approvedProduct) != nil {
+	if err != nil || t["databaseDigest"] != digest || validateTechnicalEvidenceForMode(t, r.ExecutionContext.DeliveryMode) != nil || validateTechnicalCoverage(t, approvedProduct) != nil {
 		return nil, nil, errTechnical
 	}
 	files = append(files, db, technical)
@@ -362,6 +362,14 @@ func stageDocumentFiles(r domain.Run, gate string, files []domain.Artifact, noDa
 }
 
 func validateTechnicalEvidence(t map[string]any) error {
+	return validateTechnicalEvidenceForMode(t, "")
+}
+
+func validateTechnicalEvidenceForMode(t map[string]any, mode string) error {
+	workspace := mode == workspaceDeliveryMode
+	if workspace != (t["deliveryMode"] == workspaceDeliveryMode) {
+		return errTechnical
+	}
 	missing, ok := evidenceStrings(t["missing"], true)
 	if !ok {
 		return errTechnical
@@ -378,8 +386,23 @@ func validateTechnicalEvidence(t map[string]any) error {
 		}
 	}
 	repos, ok := t["repositories"].([]any)
-	if !ok || len(repos) == 0 {
+	if !ok || !workspace && len(repos) == 0 || workspace && len(repos) != 0 {
 		return errTechnical
+	}
+	if workspace {
+		w, _ := t["workspace"].(map[string]any)
+		paths, ok := evidenceStrings(w["sourcePaths"], false)
+		if w["root"] != "app" || !ok || len(paths) == 0 {
+			return errTechnical
+		}
+		seen := map[string]bool{}
+		for _, value := range paths {
+			p, err := deliveryRepositoryPath(value)
+			if err != nil || p != value || seen[p] || !validWorkspaceSourcePath(value) {
+				return errTechnical
+			}
+			seen[p] = true
+		}
 	}
 	roots, access := map[string]bool{}, map[string]string{}
 	for _, entry := range repos {
@@ -423,10 +446,17 @@ func validateTechnicalEvidence(t map[string]any) error {
 			return errTechnical
 		}
 		if change {
-			if access[repoID] != "change" || !nonemptyText(s["buildCommand"]) || !nonemptyText(s["testCommand"]) {
+			if !workspace && access[repoID] != "change" || !nonemptyText(s["buildCommand"]) || !nonemptyText(s["testCommand"]) {
 				return errTechnical
 			}
 			changed[repoID] = true
+		}
+		if workspace {
+			value, _ := s["path"].(string)
+			p, err := deliveryRepositoryPath(value)
+			if repoID != "" || err != nil || p != s["path"] || !nonemptyText(s["buildCommand"]) || !nonemptyText(s["testCommand"]) {
+				return errTechnical
+			}
 		}
 	}
 	for id, mode := range access {
@@ -436,7 +466,11 @@ func validateTechnicalEvidence(t map[string]any) error {
 	}
 	deployables, ok := t["deployables"].([]any)
 	policy, _ := t["deliveryPolicy"].(map[string]any)
-	if !ok || len(deployables) != 0 || policy["scope"] != "code_only" {
+	expectedScope := "code_only"
+	if workspace {
+		expectedScope = "workspace"
+	}
+	if !ok || len(deployables) != 0 || policy["scope"] != expectedScope {
 		return errTechnical
 	}
 	return nil

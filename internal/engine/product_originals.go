@@ -304,6 +304,9 @@ func (e *Engine) approvedProductInputs(w domain.WorkflowDefinition, ec *domain.T
 		return nil, errors.New("请从当前需求选择已批准的产品运行和审核版本")
 	}
 	src, ok := e.repo.RunProgress(ec.ProductRunID)
+	if ec.DeliveryMode == workspaceDeliveryMode && src.ExecutionContext.DeliveryMode != workspaceDeliveryMode || src.ExecutionContext.DeliveryMode == workspaceDeliveryMode && ec.DeliveryMode != workspaceDeliveryMode {
+		return nil, errOriginals
+	}
 	if !ok || src.WorkflowID != sourceID || src.ExecutionContext.ProjectID != ec.ProjectID || src.ExecutionContext.IssueID != ec.IssueID {
 		return nil, errOriginals
 	}

@@ -25,6 +25,12 @@ type TelemetrySource struct {
 
 // TelemetryContext correlates all three platform layers plus product context.
 type TelemetryContext struct {
+	// DeliveryMode is frozen by seven-stage admission, never selected by an
+	// executor. Empty remains the historical Git contract.
+	DeliveryMode string `json:"deliveryMode,omitempty"`
+	// WorkspaceQARunID pins the successful QA selected by workspace admission.
+	// Public start requests do not accept this server-owned field.
+	WorkspaceQARunID       string `json:"workspaceQaRunId,omitempty"`
 	TechnicalRunID         string `json:"technicalRunId,omitempty"`
 	TechnicalReviewDigest  string `json:"technicalReviewDigest,omitempty"`
 	CasesRunID             string `json:"casesRunId,omitempty"`

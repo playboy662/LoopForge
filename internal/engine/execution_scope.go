@@ -113,6 +113,9 @@ func bindExecutionTarget(command string, target executionTarget) string {
 
 // bindScriptContext exposes the requirement key and feedback to script nodes.
 func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) string {
+	if repo.IsDualRepo(run.WorkflowSnapshot) {
+		command = "export AGENTFLOW_DELIVERY_MODE=" + shellSingleQuote(run.ExecutionContext.DeliveryMode) + "\nexport AGENTFLOW_WORKSPACE_OWNER=" + shellSingleQuote(workspaceRunID(run)) + "\n" + command
+	}
 	if managedDelivery(run.WorkflowSnapshot) {
 		files := map[string]string{}
 		for _, a := range currentNodeArtifacts(run) {

@@ -39,6 +39,9 @@ func (e *Engine) approvedStageSource(w domain.WorkflowDefinition, ec domain.Tele
 	src, ok := e.repo.RunProgress(selected.RunID)
 	p, exists := e.repo.Project(ec.ProjectID)
 	u, userExists := e.repo.User(ec.ResponsibleUserID)
+	if ec.DeliveryMode == workspaceDeliveryMode && src.ExecutionContext.DeliveryMode != workspaceDeliveryMode || src.ExecutionContext.DeliveryMode == workspaceDeliveryMode && ec.DeliveryMode != workspaceDeliveryMode {
+		return domain.Run{}, productRef{}, errTechnical
+	}
 	if !ok || !exists || !userExists || p.ArchivedAt != nil || u.Disabled() || src.Status != "succeeded" || src.IsWorkspace() || src.WorkflowID != workflowID || src.WorkflowSnapshot.ID != workflowID || src.WorkflowSnapshot.ProjectID != ec.ProjectID || src.WorkflowSnapshot.Shared || src.WorkflowSnapshot.Generic || src.ExecutionContext.ProjectID != ec.ProjectID || src.ExecutionContext.IssueID != ec.IssueID || src.ExecutionContext.IsEvolutionReplay() || !e.repo.IsPlatformAdmin(u.LoginName) && (!p.HasWritableMember(u.ID) || p.OwnerID != u.ID && src.ExecutionContext.ResponsibleUserID != u.ID) {
 		return domain.Run{}, productRef{}, errTechnical
 	}
@@ -146,5 +149,20 @@ func (e *Engine) technicalInputs(w domain.WorkflowDefinition, ec *domain.Telemet
 		}
 	}
 	ec.DevelopmentRunID, ec.TestPackagesArtifactID = dev.ID, build.ID
-	return append(inputs, build), nil
+	inputs = append(inputs, build)
+	if ec.DeliveryMode == workspaceDeliveryMode {
+		release, err := workspaceBuildInputs(dev, build)
+		if err != nil {
+			return nil, err
+		}
+		inputs = append(inputs, release...)
+		if w.BuiltinOrigin.Source == "generic-dualrepo-delivery" {
+			qa, err := e.workspaceQAInputs(w, ec, build)
+			if err != nil {
+				return nil, err
+			}
+			inputs = append(inputs, qa...)
+		}
+	}
+	return inputs, nil
 }

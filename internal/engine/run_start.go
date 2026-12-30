@@ -75,6 +75,9 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 		return domain.Run{}, apperr.New(apperr.Conflict, err.Error())
 	}
 	wf = dualRepoRunDefaults(wf)
+	if err := e.BindDualRepoDeliveryMode(wf, repositories, &executionContext); err != nil {
+		return domain.Run{}, err
+	}
 	if wf.Status == "archived" {
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
 	}
@@ -147,6 +150,11 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 		if !allowed {
 			return domain.Run{}, fmt.Errorf("LOOP 不在共享任务的引用范围内")
 		}
+	}
+	var adaptErr error
+	wf, adaptErr = adaptWorkspaceDelivery(wf, executionContext)
+	if adaptErr != nil {
+		return domain.Run{}, adaptErr
 	}
 	if len(handoff) > 0 {
 		return e.startWorkflowDefinitionSeeded(ctx, wf, input, repositories, executionContext, false, func(r *domain.Run) {
@@ -273,6 +281,9 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 		}
 	}
 	autoAssign := e.selectSOPExecutionTarget(&executionContext, !workspace)
+	if err := e.requireWorkspaceDeliveryRunner(executionContext.DeliveryMode, executionContext.ExecutionRunnerID); err != nil {
+		return domain.Run{}, err
+	}
 	if len(wf.ProjectCredentialIDs) > 0 {
 		if _, err := e.ResolveRunProjectCredentialEnv(context.Background(), domain.Run{WorkflowSnapshot: wf, ExecutionContext: executionContext}); err != nil {
 			return domain.Run{}, err

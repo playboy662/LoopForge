@@ -221,6 +221,19 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 		return out, apperr.New(apperr.Conflict, err.Error())
 	}
 	wf = dualRepoRunDefaults(wf)
+	if err := e.BindDualRepoDeliveryMode(wf, repositories, &ec); err != nil {
+		return out, err
+	}
+	if ec.DeliveryMode == workspaceDeliveryMode {
+		if _, err := e.ApprovedProductInputs(wf, &ec); err != nil {
+			return out, err
+		}
+		var err error
+		wf, err = adaptWorkspaceDelivery(wf, ec)
+		if err != nil {
+			return out, err
+		}
+	}
 	if wf.Status == "archived" {
 		return out, errors.New(lang.Text("该 LOOP 已归档，请先恢复或选择其他流程", "This LOOP is archived. Restore it or select another LOOP."))
 	}
@@ -361,6 +374,9 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 		return out, err
 	}
 	if err := e.requireRunnerRepositoryCapabilities(ec.ExecutionRunnerID, repositories); err != nil {
+		return out, err
+	}
+	if err := e.requireWorkspaceDeliveryRunner(ec.DeliveryMode, ec.ExecutionRunnerID); err != nil {
 		return out, err
 	}
 	if err := e.requireRunnerExecutors(wf, ec); err != nil {

@@ -37,6 +37,21 @@ func IsDualRepo(w domain.WorkflowDefinition) bool {
 	return w.BuiltinOrigin != nil && w.BuiltinOrigin.Bundle == DualRepoBundle
 }
 
+// ReleasedDualRepoWorkflow returns the byte-verified release definition. Runtime
+// adapters compare individual scripts with this source, not an editable row.
+func ReleasedDualRepoWorkflow(id string) (domain.WorkflowDefinition, error) {
+	p, err := releasedDualRepoPackage()
+	if err != nil {
+		return domain.WorkflowDefinition{}, err
+	}
+	for _, t := range p.Templates {
+		if t.Workflow.ID == id {
+			return t.Workflow, nil
+		}
+	}
+	return domain.WorkflowDefinition{}, errors.New("未识别的七图来源")
+}
+
 func loadDualRepoPackage(files fs.FS) (dualRepoPackage, error) {
 	var result dualRepoPackage
 	raw, err := fs.ReadFile(files, "manifest.json")

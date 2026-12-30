@@ -87,6 +87,9 @@ func (e *Engine) autoAssignCandidates(ec domain.TelemetryContext, includeOffline
 }
 
 func autoAssignRunnerCapabilities(runner domain.Runner, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext) error {
+	if err := workspaceRunnerCapabilityError(ec.DeliveryMode, runner); err != nil {
+		return err
+	}
 	if runner.ID == "" {
 		return nil
 	}

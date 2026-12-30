@@ -247,7 +247,7 @@ function firstDeliveryPrepItems(project){
   else items.push({tone:'todo',title:loopTitle,html:lfT('项目还没有默认 LOOP。新建需求时选一套，或先在「流程模板」复制一套内置 LOOP。','This project has no default LOOP. Choose one when creating a requirement, or copy a built-in LOOP from Templates first.')});
   items.push(repoCount
     ?{tone:'ok',title:lfT('代码仓库','Repository'),html:lfT(`已绑定 ${repoCount} 个代码仓库。改代码、提 MR 的 LOOP 还需要你在「个人配置」里配好 Git 凭证。`,`${repoCount} ${repoCount===1?'repository is':'repositories are'} bound. LOOPs that change code or open MRs also need your Git credential in Personal settings.`)}
-    :{tone:'optional',title:lfT('代码仓库','Repository'),html:lfT('还没有绑定代码仓库。只产出文档的 LOOP 可以跳过；要改代码或提 MR，先在「项目配置」添加仓库。','No repository is bound. LOOPs that only produce documents can skip this; to change code or open MRs, add a repository in Project settings first.')});
+    :{tone:'optional',title:lfT('代码仓库','Repository'),html:lfT('还没有绑定代码仓库。七阶段交付可在独立工作区开发并归档源码与已测制品；需要 Git 提交或 MR 时，请先在「项目配置」添加仓库。','No repository is bound. Seven-stage delivery can develop in an isolated workspace and archive source and tested packages. Add a repository in Project settings when Git commits or MRs are required.')});
   items.push({tone:'info',title:lfT('模型与执行机器','Model and runner'),html:lfT('Agent 步骤需要所选 CLI 的模型凭证，在「个人配置」里填写；已有订阅账号时，选用已登录该 CLI 的执行机器。','Agent steps need a model credential for the chosen CLI, set in Personal settings. If you have a subscription, use a runner where that CLI is signed in.')});
   return items;
 }

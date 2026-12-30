@@ -324,6 +324,9 @@ func (e *Engine) gitDeliveryNodeRepositories(run domain.Run, nodeID string) ([]d
 	if _, err := e.guardDualRepoRepositories(run, nodeID, ""); err != nil {
 		return nil, err
 	}
+	if isWorkspaceDelivery(run) {
+		return nil, nil
+	}
 	a, err := originalInput(run, "technical-evidence")
 	if err != nil {
 		return nil, err

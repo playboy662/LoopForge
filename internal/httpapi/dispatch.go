@@ -197,7 +197,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	if len(repositoryIDs) == 0 && !planOnly {
 		if id := strings.TrimSpace(project.DefaultRepositoryID); id != "" {
 			repositoryIDs = []string{id}
-		} else {
+		} else if !repo.IsDualRepo(wf) {
 			lang := locale.Language(req.Language)
 			return issueDispatchPlan{workflowID: workflowID}, apperr.New(apperr.Conflict, lang.Text(
 				"派发 LOOP 前，请先为需求绑定代码仓库，或为项目设置默认仓库。",
@@ -256,6 +256,9 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	if req.ProductRunID != "" || req.TechnicalRunID != "" || req.CasesRunID != "" {
 		execution.WorkspaceRunID = ""
+	}
+	if err := d.engine.BindDualRepoDeliveryMode(wf, repositories, &execution); err != nil {
+		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 	}
 	if _, err := d.engine.ApprovedProductInputs(wf, &execution); err != nil {
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}

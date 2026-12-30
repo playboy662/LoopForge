@@ -1920,6 +1920,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			sink(domain.TelemetryEvent{Category: "artifact", Name: "artifact.optional.skipped", Phase: "finish", Level: "warn", Message: warning})
 		})
 	}
+	if err == nil {
+		err = validateWorkspaceReleaseArtifacts(current, effectiveNode, artifacts)
+	}
 	if err != nil {
 		e.markNodeKnowledgeReads(runID, node.ID, executionGeneration, executionAttempt, output, nil)
 		failNode(fmt.Errorf("artifact contract: %w", err), nodeRejects(node) && !isArtifactHandoffFailure(err))

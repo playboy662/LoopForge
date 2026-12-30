@@ -32,6 +32,9 @@ func (e *Engine) guardDualRepoRepositories(run domain.Run, nodeID, command strin
 	if !dualRepoRepositoryGuardStep(w, nodeID) {
 		return command, nil
 	}
+	if run.ExecutionContext.DeliveryMode == workspaceDeliveryMode {
+		return e.guardWorkspaceDelivery(run, nodeID, command)
+	}
 	fail := func(reason string) (string, error) {
 		return "", fmt.Errorf("交付仓库检查失败：%s；未执行提交或合并", reason)
 	}
