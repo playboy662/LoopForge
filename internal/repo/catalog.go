@@ -642,7 +642,7 @@ func (r *CatalogRepo) SetWorkflowDisabled(id string, disabled bool) (domain.Work
 		catalog := *r
 		catalog.deps = &deps{DB: tx}
 		if !disabled {
-			if err := catalog.ValidateDualRepoReady(saved); err != nil {
+			if err := catalog.ValidateConfiguredWorkflowReady(saved); err != nil {
 				return err
 			}
 		}
@@ -1150,18 +1150,19 @@ func (r *CatalogRepo) putWorkflowDefinition(v domain.WorkflowDefinition, publish
 		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
 		v.CopyOrigin = old.CopyOrigin
 		old = normalizeWorkflowDefinition(old)
-		if IsDualRepo(old) {
+		if old.BuiltinOrigin != nil {
 			if v.ProjectID != old.ProjectID || v.Generic != old.Generic || v.Shared {
-				return errors.New("双仓副本不能更改项目归属或共享")
+				return errors.New("内置副本不能更改项目归属或共享")
 			}
 			v.BuiltinOrigin = old.BuiltinOrigin
-			if !old.Disabled {
-				if err := r.ValidateDualRepoReady(v); err != nil {
-					return err
-				}
-			}
 		}
 	}
+	if ok && !old.Disabled {
+		if err := r.ValidateConfiguredWorkflowReady(v); err != nil {
+			return err
+		}
+	}
+
 	v = normalizeWorkflowDefinition(v)
 	if !systemBaseline {
 		if err := checkNewBindings(r.DB, v, old); err != nil {

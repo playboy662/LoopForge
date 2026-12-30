@@ -43,7 +43,7 @@ func TestDualRepoConfigurationUsesOrdinaryDefaultsWithoutLegacyExecutors(t *test
 				for i := range w.Nodes {
 					w.Nodes[i].ExecutionRunnerID = ""
 					if w.Nodes[i].Type == "approval" {
-						w.Nodes[i].Approvers = nil
+						w.Nodes[i].Approvers = &domain.NodeApprovers{Roles: []string{domain.ApproverRoleResponsible}}
 					}
 				}
 				if err := s.PutWorkflow(w); err != nil {
@@ -64,15 +64,15 @@ func TestDualRepoConfigurationUsesOrdinaryDefaultsWithoutLegacyExecutors(t *test
 					t.Fatalf("enable %s: %v", id, err)
 				}
 				w, _ := s.Workflow(id)
-				if err := s.ValidateDualRepoStart(w); err != nil {
+				if err := s.ValidateConfiguredWorkflowReady(w); err != nil {
 					t.Fatalf("admit %s: %v", id, err)
 				}
 				if err := s.PutWorkflow(w); err != nil {
 					t.Fatalf("save enabled %s: %v", id, err)
 				}
 				for _, n := range w.Nodes {
-					if n.Type == "approval" && n.Approvers != nil {
-						t.Fatal("configuration was silently bound to an identity")
+					if n.Type == "approval" && n.Approvers.Empty() {
+						t.Fatal("explicit configured reviewer was lost")
 					}
 				}
 			}
@@ -99,15 +99,15 @@ func TestDualRepoIndependentConfigurationIgnoresUnreferencedStages(t *testing.T)
 		t.Fatal(err)
 	}
 	product, _ := s.Workflow(root.ID + "-product")
-	if err := s.ValidateDualRepoReady(product); err != nil {
+	if err := s.ValidateConfiguredWorkflowReady(product); err != nil {
 		t.Fatal("unreferenced missing stage blocks independent 01:", err)
 	}
-	if err := s.ValidateDualRepoReady(root); err == nil {
+	if err := s.ValidateConfiguredWorkflowReady(root); err == nil {
 		t.Fatal("00 must retain its actual six correctly sourced children")
 	}
 	product.Status = "draft"
 	product.Disabled = false
-	if err := s.ValidateDualRepoStart(product); err != nil {
+	if err := s.ValidateConfiguredWorkflowReady(product); err != nil {
 		t.Fatal("ordinary draft lifecycle was rejected:", err)
 	}
 }

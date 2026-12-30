@@ -285,7 +285,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		// Project conversations already received deliveryGuidance in delegationContext.
 		if strings.TrimSpace(req.ProjectID) == "" {
 			req.contextText += "\n" + deliveryGuidance
-		} else if deliveryWorkflow(limit) && req.RunID == "" && old.IssueID == "" && len(req.referencedIssueIDs) == 0 {
+		} else if h.deliveryWorkflow(limit) && req.RunID == "" && old.IssueID == "" && len(req.referencedIssueIDs) == 0 {
 			req.contextText += "\n" + deliveryCreateExample
 		}
 	}

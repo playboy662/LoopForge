@@ -91,12 +91,9 @@ function tapdMarketItem(){
 function tapdMCPInstalled(){return projectMCPInstalled(tapdMarketItem(),/tapd/i)}
 function genericRequirementRows(w){
   return (w?.requirements||[]).map(req=>{
-    if(w?.builtinOrigin?.bundle==='8ba523eb86a11542a65976077e0e7dac850d15ea753af5ae5614b199e92af35c'&&req.key==='actual-repositories'&&req.label==='本需求前后端仓库'&&req.hint==='按当前checkout核验产品根、独立工作分支和基线。'){
-      req={...req,label:lfT('按步骤绑定代码仓库','Repositories required by each step'),hint:lfT('方案与审批不要求固定仓库数量；代码提交、打包和合并须绑定本次已审改动仓及独立分支。合并前逐仓核对提交和写权限。','Planning and approvals have no fixed repository count. Commits, packaging and merges require the reviewed change repositories and work branches. Each merge checks the tested commit and write permission.')};
-    }
     const meta=GENERIC_REQUIREMENT_CHECKS[req.key]||{};
-    let ok=false;
-    try{ok=typeof meta.check==='function'?!!meta.check():false}catch(e){ok=false}
+    let ok=null;
+    try{if(typeof meta.check==='function')ok=!!meta.check()}catch(e){ok=false}
     return {key:req.key,label:req.label||meta.label||req.key,hint:req.hint||'',effect:ok?'':genericRequirementEffect(req.key),nodeId:req.nodeId||'',ok,fix:meta.fix||'',fixLabel:meta.fixLabel||'去处理'};
   });
 }
@@ -104,7 +101,7 @@ function workflowNodeName(w,id){return (w?.nodes||[]).find(n=>n.id===id)?.name||
 function genericRequirementChips(w){
   const rows=genericRequirementRows(w);
   if(!rows.length)return '';
-  return `<div class="sop-requirements">${rows.map(r=>sopBadge(r.label,r.ok?'success':'warn',r.ok?'check':'alert',r.hint)).join('')}</div>`;
+  return `<div class="sop-requirements">${rows.map(r=>sopBadge(r.label,r.ok===null?'neutral':r.ok?'success':'warn',r.ok===null?'circle':r.ok?'check':'alert',r.hint)).join('')}</div>`;
 }
 function sopResourceRequirements(w){
   const project=(state.data?.projects||[]).find(p=>p.id===(w?.projectId||state.projectFilter))||(state.data?.projects||[]).find(p=>p.id===state.projectFilter);
@@ -445,9 +442,7 @@ function workflowDeleteReason(w){
 }
 // Full delivery and its standalone stages use the saved issue's dispatch preflight.
 function requiresDeliveryIssue(w){
-  const delivery=/^generic-full-delivery(?:-(?:product|architecture|development|testing|delivery))?$/;
-  if(w?.generic)return delivery.test(w.id);
-  return (w?.tags||[]).some(tag=>tag.startsWith('generic-source:')&&delivery.test(tag.slice('generic-source:'.length)));
+  return !!w?.requiresIssue;
 }
 function sopCardMenuItems(w){
   if(!w)return [];

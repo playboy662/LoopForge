@@ -59,14 +59,14 @@ func TestSevenGraphsExecutorDefaultsAndResponsibleReviews(t *testing.T) {
 				}
 				for i := range wf.Nodes {
 					if wf.Nodes[i].Type == "approval" {
-						wf.Nodes[i].Approvers = nil
+						wf.Nodes[i].Approvers = &domain.NodeApprovers{Roles: []string{domain.ApproverRoleResponsible}}
 					}
 				}
 				if err := f.s.PutWorkflow(wf); err != nil {
 					t.Fatal(err)
 				}
 				catalog[wf.ID], _ = f.s.Workflow(wf.ID)
-				for _, node := range dualRepoRunDefaults(wf).Nodes {
+				for _, node := range wf.Nodes {
 					if node.Type == "approval" {
 						reviewCount++
 						if !reflect.DeepEqual(node.Approvers, &domain.NodeApprovers{Roles: []string{domain.ApproverRoleResponsible}}) {
@@ -210,25 +210,6 @@ func TestSevenGraphsOrdinaryAdmissionStillRejectsRealErrors(t *testing.T) {
 	}
 }
 
-func TestSevenGraphsRunDefaultsPreserveExplicitOrdinaryAndHistoricalRules(t *testing.T) {
-	w := domain.WorkflowDefinition{BuiltinOrigin: &domain.BuiltinOrigin{Bundle: repo.DualRepoBundle, Group: "group"}, Nodes: []domain.WorkflowNode{
-		{ID: "default", Type: "approval"},
-		{ID: "explicit", Type: "approval", Approvers: &domain.NodeApprovers{UserIDs: []int64{42}}},
-	}}
-	got := dualRepoRunDefaults(w)
-	if w.Nodes[0].Approvers != nil || got.Nodes[0].Approvers == nil || !reflect.DeepEqual(got.Nodes[1], w.Nodes[1]) {
-		t.Fatal("historical input or explicit rule changed")
-	}
-	for _, ordinary := range []domain.WorkflowDefinition{{ID: "generic-frontend"}, {ID: "old-five-stage"}, {ID: "ordinary-project", Nodes: w.Nodes}} {
-		if !reflect.DeepEqual(dualRepoRunDefaults(ordinary), ordinary) {
-			t.Fatal("ordinary workflow changed:", ordinary.ID)
-		}
-	}
-	if !reflect.DeepEqual(got.Nodes[0].Approvers.Roles, []string{domain.ApproverRoleResponsible}) {
-		t.Fatal("empty configuration did not become responsible-only in the new snapshot")
-	}
-}
-
 func TestSevenGraphsRefreshPreservesReviewScopeAndFrozenWork(t *testing.T) {
 	for _, kind := range []string{"renamed", "same-version", "routed-script", "explicit-reviewer", "ordinary", "historical-unrefreshed"} {
 		t.Run(kind, func(t *testing.T) {
@@ -253,7 +234,7 @@ func TestSevenGraphsRefreshPreservesReviewScopeAndFrozenWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			w, _ = s.Workflow(w.ID)
-			r := domain.Run{ID: "refresh-review-run", WorkflowID: w.ID, WorkflowSnapshot: dualRepoRunDefaults(w), Status: "waiting",
+			r := domain.Run{ID: "refresh-review-run", WorkflowID: w.ID, WorkflowSnapshot: w, Status: "waiting",
 				ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: 1},
 				Nodes: map[string]*domain.NodeRun{
 					"done":   {NodeID: "done", Status: "succeeded", Attempt: 3, Output: "approved originals", ReviewBatch: &domain.ReviewBatch{Kind: "product", Digest: "frozen", Accepted: true}},

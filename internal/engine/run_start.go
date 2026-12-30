@@ -71,10 +71,9 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if !ok {
 		return domain.Run{}, fmt.Errorf("workflow not found")
 	}
-	if err := e.repo.ValidateDualRepoStart(wf); err != nil {
+	if err := e.repo.ValidateConfiguredWorkflowReady(wf); err != nil {
 		return domain.Run{}, apperr.New(apperr.Conflict, err.Error())
 	}
-	wf = dualRepoRunDefaults(wf)
 	if err := e.BindWorkflowRepositoryMode(wf, repositories, &executionContext); err != nil {
 		return domain.Run{}, err
 	}

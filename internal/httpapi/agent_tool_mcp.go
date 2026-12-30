@@ -464,7 +464,7 @@ func (h *agentToolGateway) dispatch(ctx context.Context, session *AgentToolSessi
 			if !session.sopDesigner() && (tool.UpstreamName == "issues_dispatch" || tool.UpstreamName == "runs_start" || tool.UpstreamName == "issues_save") {
 				input := assistantToolInput(assistantMCPCall{Server: "agentflow", Tool: tool.UpstreamName, Arguments: args})
 				body, _ := input.Body.(map[string]any)
-				if deliveryWorkflow(h.assistant().deliveryTarget(tool.UpstreamName, input.Path["id"], body)) {
+				if h.assistant().deliveryWorkflow(h.assistant().deliveryTarget(tool.UpstreamName, input.Path["id"], body)) {
 					return "", fmt.Errorf("请使用 submit_assistant_reply 提交交付范围确认卡，不能直接保存或执行")
 				}
 			}

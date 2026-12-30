@@ -335,14 +335,14 @@ func TestDualRepoBindingAndGateSafety(t *testing.T) {
 	root := dualCopy(t, s, "platform", "safe")
 	bindDualRepoTestResources(t, s, root)
 	root, _ = s.Workflow(root.ID)
-	if err := s.ValidateDualRepoReady(root); err != nil {
+	if err := s.ValidateConfiguredWorkflowReady(root); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("default responsible approver", func(t *testing.T) {
+	t.Run("missing explicit approver", func(t *testing.T) {
 		w, _ := s.Workflow("safe-product")
 		w.Nodes[len(w.Nodes)-1].Approvers = nil
-		if err := s.ValidateDualRepoReady(w); err != nil {
-			t.Fatal("new runs resolve an empty approval to their responsible user:", err)
+		if err := s.ValidateConfiguredWorkflowReady(w); err == nil {
+			t.Fatal("required explicit approval binding was skipped")
 		}
 	})
 	t.Run("foreign approver", func(t *testing.T) {
@@ -352,16 +352,16 @@ func TestDualRepoBindingAndGateSafety(t *testing.T) {
 				w.Nodes[i].Approvers = &domain.NodeApprovers{UserIDs: []int64{99999}}
 			}
 		}
-		if err := s.ValidateDualRepoReady(w); err == nil {
+		if err := s.ValidateConfiguredWorkflowReady(w); err == nil {
 			t.Fatal("foreign approval accepted")
 		}
 	})
-	t.Run("gate bypass", func(t *testing.T) {
+	t.Run("routing is workflow configuration", func(t *testing.T) {
 		w, _ := s.Workflow("safe-product")
 		w.Edges = append(w.Edges, domain.WorkflowEdge{ID: "bypass", Source: "product-check", Target: "bypass"})
 		w.Nodes = append(w.Nodes, domain.WorkflowNode{ID: "bypass", Type: "script"})
-		if err := s.ValidateDualRepoReady(w); err == nil {
-			t.Fatal("approval bypass accepted")
+		if err := s.ValidateConfiguredWorkflowReady(w); err != nil {
+			t.Fatal("binding readiness rewrote routing policy", err)
 		}
 	})
 	t.Run("wrong project QA", func(t *testing.T) {
@@ -373,7 +373,7 @@ func TestDualRepoBindingAndGateSafety(t *testing.T) {
 				w.Nodes[i].SOPWorkflowID = other.ID + "-testing"
 			}
 		}
-		if err := s.ValidateDualRepoReady(w); err == nil {
+		if err := s.ValidateConfiguredWorkflowReady(w); err == nil {
 			t.Fatal("foreign QA accepted")
 		}
 	})
@@ -452,7 +452,7 @@ func TestDualRepoReadyChecksResourcesWithoutCountingProjectRepositories(t *testi
 		}
 		for _, w := range s.Workflows() {
 			if IsDualRepo(w) && w.ProjectID == root.ProjectID {
-				if err := s.ValidateDualRepoReady(w); err != nil {
+				if err := s.ValidateConfiguredWorkflowReady(w); err != nil {
 					t.Fatalf("%d repositories, stage %s: %v", count, w.ID, err)
 				}
 			}
@@ -505,7 +505,7 @@ func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
 		t.Fatal("01 independent publish:", err)
 	}
 	product, _ = s.Workflow(product.ID)
-	if err := s.ValidateDualRepoStart(product); err != nil {
+	if err := s.ValidateConfiguredWorkflowReady(product); err != nil {
 		t.Fatal("01 independent admission:", err)
 	}
 	if err := s.ValidatePrivateWorkflowDefinition(root, root.ProjectID); err == nil {
@@ -534,7 +534,7 @@ func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
 		t.Fatal("saving a default must not dispatch 00 or any work")
 	}
 	product.Nodes[len(product.Nodes)-1].Approvers = nil
-	if err := s.ValidateDualRepoStart(product); err != nil {
-		t.Fatal("01 default responsible approval rejected:", err)
+	if err := s.ValidateConfiguredWorkflowReady(product); err == nil {
+		t.Fatal("01 required approver was not bound")
 	}
 }

@@ -98,21 +98,14 @@ const GLOBAL_SAVE_TOOLS = new Set([
   "sync_config_save",
 ]);
 // The server selects a real workflow. Never infer a second choice from the title.
-const deliveryRanges = new Map([
-  ["generic-full-delivery", ["产品、技术、开发、测试、验收交付", "Product through acceptance and delivery"]],
-  ["generic-full-delivery-product", ["仅产品方案与原型", "Product plan and prototype only"]],
-  ["generic-full-delivery-architecture", ["仅技术方案与用例", "Technical design and cases only"]],
-  ["generic-full-delivery-development", ["仅开发与构建", "Development and build only"]],
-  ["generic-full-delivery-testing", ["仅测试与缺陷记录", "Testing and defect reporting only"]],
-  ["generic-full-delivery-delivery", ["仅验收与交付", "Acceptance and delivery only"]],
-]);
-
-export function isDeliveryWorkflow(id) {
-  return deliveryRanges.has(id);
+export function isDeliveryWorkflow(workflow) {
+  return Boolean(workflow?.requiresIssue);
 }
 
 export async function preflightDelivery(issueId, body, headers) {
-  if (!isDeliveryWorkflow(body?.workflowId)) return;
+  if (!body?.workflowId) return;
+  const workflow = await api(`/api/workflows/${encodeURIComponent(body.workflowId)}`, { headers });
+  if (!isDeliveryWorkflow(workflow)) return;
   if (!issueId) throw Error(uiText("请先保存需求。", "Save the requirement first."));
   const check = await api(`/api/issues/${encodeURIComponent(issueId)}/dispatch-preflight`, {
     method: "POST", headers, body: JSON.stringify(body),
@@ -150,7 +143,7 @@ export function operationSummary(
         ? "使用平台默认 LOOP"
         : "";
   const range = !withoutSOP && ["issues_save", "issues_dispatch"].includes(draft.tool)
-    ? deliveryRanges.get(body.workflowId)
+    ? references.find(r => r.type === "sop" && r.id === body.workflowId)?.executionSummary
     : null;
   const targetType = targetReferenceType(draft.tool);
   // A run of this conversation is already loaded with its LOOP snapshot.
@@ -191,7 +184,7 @@ export function operationSummary(
         .join("、"),
     ],
     ["LOOP", sop],
-    [uiText("范围", "Scope"), range ? uiText(...range) : ""],
+    [uiText("范围", "Scope"), range || ""],
     ["节点", nodeName],
     ["说明", body.description || body.reason],
     ["澄清结论", draft.tool === "issues_dispatch" ? body.clarification : ""],

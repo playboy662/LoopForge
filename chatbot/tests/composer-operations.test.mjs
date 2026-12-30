@@ -187,10 +187,9 @@ test("every write tool's card shows the chat's project only for project resource
   }
 });
 test("delivery confirmations describe only the workflow chosen by the server", () => {
-  for (const [suffix, range] of [["", "产品、技术"], ["-product", "仅产品"], ["-architecture", "仅技术"],
-    ["-development", "仅开发"], ["-testing", "仅测试"], ["-delivery", "仅验收"]]) {
-    const workflowId = "generic-full-delivery" + suffix;
-    const references = [{ type: "sop", id: workflowId, name: "实际名称" }];
+  for (const [suffix, range] of [["a", "内容审核"], ["b", "原型试用"], ["c", "数据检查"]]) {
+    const workflowId = "custom-" + suffix;
+    const references = [{ type: "sop", id: workflowId, name: "实际名称", executionSummary: range }];
     for (const tool of ["issues_save", "issues_dispatch"]) {
       const body = { title: "完整交付", workflowId, clarification: "明确范围" };
       const draft = { tool, body };

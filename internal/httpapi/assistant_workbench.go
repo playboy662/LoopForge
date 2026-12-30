@@ -102,6 +102,7 @@ func (h *assistantHandlers) workbenchReference(ref domain.AssistantReference, pr
 		}
 		v = v.LocalizedTemplate(lang)
 		ref.Name = v.Name
+		ref.RequiresIssue, ref.ExecutionSummary = v.RequiresIssue, v.ExecutionSummary
 		roleKB := map[string]bool{}
 		for _, n := range v.Nodes {
 			if n.Type == "agent" && n.AgentID != "" {
@@ -840,7 +841,13 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 		if q != "" && !(kind == "sop" && listWorkflows) && !strings.Contains(strings.ToLower(name+" "+id+" "+projectNames[objectProject]), q) {
 			return
 		}
-		out = append(out, domain.AssistantReference{Type: kind, ID: id, Name: name, ProjectID: objectProject, ProjectName: projectNames[objectProject]})
+		ref := domain.AssistantReference{Type: kind, ID: id, Name: name, ProjectID: objectProject, ProjectName: projectNames[objectProject]}
+		if kind == "sop" {
+			if wf, ok := h.repo.Workflow(id); ok {
+				ref.RequiresIssue, ref.ExecutionSummary = wf.RequiresIssue, wf.ExecutionSummary
+			}
+		}
+		out = append(out, ref)
 	}
 	// A typed lookup (the confirmation card names one LOOP, repository or
 	// target at a time) reads only that kind's table.

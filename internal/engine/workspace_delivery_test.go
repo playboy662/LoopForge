@@ -108,7 +108,7 @@ func TestWorkspaceRefreshKeepsAdmittedAdapterAndApprovals(t *testing.T) {
 		w, _ := f.s.Workflow(id)
 		for i := range w.Nodes {
 			if w.Nodes[i].Type == "approval" {
-				w.Nodes[i].Approvers = nil
+				w.Nodes[i].Approvers = &domain.NodeApprovers{Roles: []string{domain.ApproverRoleResponsible}}
 			}
 		}
 		if err := f.s.PutWorkflow(w); err != nil {

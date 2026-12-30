@@ -38,7 +38,7 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 		}
 	}
 	// Use actual private resources; leave machines and repositories to the
-	// ordinary project settings. Empty review fields are resolved on new runs.
+	// ordinary project settings. Review roles are explicitly configured.
 	wantRoles := map[string]domain.AgentDefinition{}
 	for _, role := range s.Agents() {
 		if role.ProjectID != root.ProjectID {
@@ -88,7 +88,7 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 		for i := range w.Nodes {
 			w.Nodes[i].ExecutionRunnerID = ""
 			if w.Nodes[i].Type == "approval" {
-				w.Nodes[i].Approvers = nil
+				w.Nodes[i].Approvers = &domain.NodeApprovers{Roles: []string{domain.ApproverRoleResponsible}}
 				if mode == "existing-explicit" {
 					w.Nodes[i].Approvers = &domain.NodeApprovers{Roles: []string{domain.ApproverRoleOwner}}
 				}
@@ -111,8 +111,8 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 		}
 		requestJSONAuthed[domain.WorkflowDefinition](t, h, owner, http.MethodPut, "/api/workflows", stored, 200)
 		for _, n := range stored.Nodes {
-			if n.Type == "approval" && mode != "existing-explicit" && n.Approvers != nil {
-				t.Fatal("configuration gained an approval identity")
+			if n.Type == "approval" && n.Approvers.Empty() {
+				t.Fatal("explicit approval configuration was lost")
 			}
 		}
 	}
@@ -131,7 +131,7 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 	return h, s, root.ID
 }
 
-func TestSevenGraphsHTTPNewRunDefaultsAreResponsibleOnly(t *testing.T) {
+func TestSevenGraphsHTTPConfiguredReviewsAreResponsibleOnly(t *testing.T) {
 	_, s, root := testSevenGraphsEnableThroughHTTPFollowingProject(t, "inherited-no-legacy")
 	owner, _ := s.UserByLoginName("demo-owner")
 	for _, login := range []string{"seven-member", "seven-viewer"} {
@@ -189,8 +189,8 @@ func TestSevenGraphsHTTPNewRunDefaultsAreResponsibleOnly(t *testing.T) {
 				t.Fatal("new snapshot is not responsible-only")
 			}
 			stored, _ := s.Workflow(id)
-			if stored.ApprovalNodeApprovers(gate) != nil {
-				t.Fatal("new run rewrote catalog approval configuration")
+			if stored.ApprovalNodeApprovers(gate).Empty() {
+				t.Fatal("explicit catalog approval configuration was lost")
 			}
 			// Simulate only the waiting state to exercise deny paths. No
 			// model, business script, approved document or human decision runs.

@@ -546,6 +546,12 @@
               <label for="workflowRepositoryPolicy" class="flow-field-label">仓库策略</label>
               <select id="workflowRepositoryPolicy" class="select"><option value="">平台默认</option><option value="required">必须绑定仓库</option><option value="optional">仓库可选</option><option value="none">无仓执行</option></select>
               <label class="flow-field-label">只读仓库 <input id="workflowRepositoryReadOnly" type="checkbox" role="switch"></label>
+              <label class="flow-field-label">依赖限本项目私有流程 <input id="workflowPrivateDependencies" type="checkbox" role="switch"></label>
+            </div>
+            <div class="flow-field-wrap">
+              <label class="flow-field-label">通过已保存的需求派发 <input id="workflowRequiresIssue" type="checkbox" role="switch"></label>
+              <label for="workflowExecutionSummary" class="flow-field-label">执行范围说明</label>
+              <input id="workflowExecutionSummary" class="input" placeholder="在确认卡中显示的范围说明">
             </div>
             <div id="workflowProjectCredentials" class="flow-field-wrap" hidden>
               <div class="flow-field-label">项目凭据</div>

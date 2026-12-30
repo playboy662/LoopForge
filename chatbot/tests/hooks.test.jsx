@@ -1790,15 +1790,15 @@ describe("conversation hooks", () => {
   });
 
   test.each(["ready", "blocked", "mismatch"])("checks the exact confirmed delivery stage before dispatch: %s", async (mode) => {
-    const body = { workflowId: "generic-full-delivery-testing", clarification: "仅测试" };
+    const body = { workflowId: "custom-inspection", clarification: "仅测试" };
     const draft = { tool: "issues_dispatch", path: { id: "i-4" }, body };
     const session = { id: "s1", projectId: "p1", messages: [
       { role: "assistant", content: JSON.stringify({ message: "确认", drafts: [draft] }) },
     ] };
     const result = await openDraft(session);
     apiMock.mockClear();
-    apiMock.mockResolvedValueOnce(structuredClone(session)).mockResolvedValueOnce({
-      workflowId: mode === "mismatch" ? "generic-full-delivery" : body.workflowId,
+    apiMock.mockResolvedValueOnce(structuredClone(session)).mockResolvedValueOnce({requiresIssue:true}).mockResolvedValueOnce({
+      workflowId: mode === "mismatch" ? "custom-other" : body.workflowId,
       blocker: mode === "blocked" ? "缺少仓库" : "",
     });
     await act(async () => {

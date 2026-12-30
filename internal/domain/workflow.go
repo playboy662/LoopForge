@@ -83,6 +83,9 @@ type WorkflowNode struct {
 	TaskPrompt string `json:"taskPrompt,omitempty"`
 	// Approvers restricts who may decide an approval node.
 	Approvers *NodeApprovers `json:"approvers,omitempty"`
+	// RequireApprovers keeps a configured gate disabled until its project
+	// explicitly designates users or roles. Omission keeps ordinary approvals.
+	RequireApprovers bool `json:"requireApprovers,omitempty"`
 	// NodePrompt adds execution-specific instructions after the bound role
 	// prompt. Approval nodes keep using TaskPrompt for their human question.
 	NodePrompt   string             `json:"nodePrompt,omitempty"`
@@ -340,9 +343,10 @@ type WorkflowDefinition struct {
 	RequiresIssue    bool   `json:"requiresIssue,omitempty"`
 	ExecutionSummary string `json:"executionSummary,omitempty"`
 	// Empty preserves the platform's existing repository behavior.
-	RepositoryPolicy   string `json:"repositoryPolicy,omitempty"` // required, optional, none
-	RepositoryReadOnly bool   `json:"repositoryReadOnly,omitempty"`
-	SandboxProfileID   string `json:"sandboxProfileId"`
+	RepositoryPolicy                  string `json:"repositoryPolicy,omitempty"` // required, optional, none
+	RepositoryReadOnly                bool   `json:"repositoryReadOnly,omitempty"`
+	RequirePrivateProjectDependencies bool   `json:"requirePrivateProjectDependencies,omitempty"`
+	SandboxProfileID                  string `json:"sandboxProfileId"`
 	// AutoSelectSandbox resolves a sandbox for each new run in its target project.
 	AutoSelectSandbox bool `json:"autoSelectSandbox,omitempty"`
 	// BrowserVerification opts LOOP agents into preparing the built-in browser.

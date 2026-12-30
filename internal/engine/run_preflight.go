@@ -217,10 +217,9 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	}
 	// Match admission before applying issue-level runner priority: a valid
 	// issue selection must not hide revoked or conflicting explicit bindings.
-	if err := e.repo.ValidateDualRepoStart(wf); err != nil {
+	if err := e.repo.ValidateConfiguredWorkflowReady(wf); err != nil {
 		return out, apperr.New(apperr.Conflict, err.Error())
 	}
-	wf = dualRepoRunDefaults(wf)
 	if err := e.BindWorkflowRepositoryMode(wf, repositories, &ec); err != nil {
 		return out, err
 	}

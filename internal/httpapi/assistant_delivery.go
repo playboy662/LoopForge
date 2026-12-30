@@ -7,12 +7,11 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 )
 
 const deliveryGuidance = `结合本轮用户原话、已确认的上下文、手选 LOOP 和需求绑定判断目的，不根据文中出现的名词派发。陈述、疑问、否定、梳理需求只对话；不明确、缺少真实材料或与既有选项冲突就先问。
 用户只要求保存时，只提 issues_save 待确认草稿，body.autoDispatch 设为 false。普通新建用 body.sopMode=none，省略 workflowId。编辑旧单保留原绑定。
-明确要交付时核对 workflows_list 和项目权限，按目的选本项目已启用私有副本的唯一实际 workflowId。内置或共享原件只能查看、先明确复制，不能直接派发；不得根据模板 ID 拼接猜测副本 ID。按真实流程定义区分 00 完整交付与单阶段，单阶段到此结束，不能改走 00。
+明确要执行流程时核对 workflows_list 和项目权限，按目的选本项目已启用私有副本的唯一实际 workflowId。内置或共享原件只能查看、先明确复制，不能直接派发；不得根据模板 ID 拼接猜测副本 ID。按流程定义和 executionSummary 核对执行范围，不得换成其他流程或扩大范围。
 为交付新建需求时，先提 issues_save 待确认草稿。即使项目有默认流程，也必须在 body.workflowId 填写当前项目已核对可用、与用户确认范围一致的真实流程 ID，不能用 sopMode=none。body.title 和 body.description 使用用户已确认的标题和说明，缺少就先问，不能编造。新需求 ID 由平台生成，不适用新建 ID 前缀规则，不传 body.id 或 path.id。body.autoDispatch 必须为 false。
 一次只提一张卡，保存确认不授权派发。用户确认保存后，核对真实需求和绑定，再按用户要求另提 issues_dispatch 待确认卡，填写 path.id 和 body.workflowId。已有需求不重复新建。不得自行确认、启动或绕过评审。
 `
@@ -28,17 +27,11 @@ func unclearDeliveryIntent(text string) bool {
 	return deliveryUnclear.MatchString(strings.Join(strings.Fields(text), ""))
 }
 
-var (
-	deliveryTopic   = regexp.MustCompile(`梳理.{0,8}需求|整理.{0,8}需求|产品方案|原型|技术方案|架构方案|完整交付|实现.{0,12}功能|(?:单独|只|仅).{0,6}(开发|测试|验收|保存|建单)|帮我(开发|测试|验收)|(?:不|别|暂缓).{0,4}(建单|派发|执行)|generic-full-delivery`)
-	deliveryUnclear = regexp.MustCompile(`[?？吗么]|不要|不用|不能|先不|不想|无需|别|禁止|暂缓|暂不|不需要|不做|不走|不跑|不派|不建|如果|是否|解释|介绍|看看|看下|查看|讨论|如何|为什么|怎么|评估|评价|了解|考虑|总结|对比|分析|比较|建议|例如|比如|假设|还是|或者|已经|提到|说过|[“”「」"]`)
-	deliveryRequest = regexp.MustCompile(`^(?:请|麻烦|帮我|给我|帮忙|我要|我需要|直接|只|仅|单独|先|就|现在|做|出|生成|实现|开发|测试|验收|执行|开始|跑|按|根据|基于)`)
-	deliveryAction  = regexp.MustCompile(`(?:出|做|产出|生成|编写|写|设计|制作|提供|执行|启动|运行|开始|给我|需要|我要|只要|只做|仅做).{0,20}(?:产品方案|原型|技术方案|架构方案|完整交付)|(?:只|仅|单独|帮我|请|执行|启动|开始)(?:做|跑|进行)?(?:开发|测试|验收)|实现.{0,12}功能`)
-	deliveryBare    = regexp.MustCompile(`^(?:请|麻烦|帮我|给我|帮忙|我要|我需要|直接|只|仅|单独|先|就|现在|做|出|生成|执行|开始|跑)*(?:实现这个功能|产品方案(?:和原型)?|原型|技术方案|架构方案|完整交付|开发|测试|验收)[。！!]*$`)
-	saveOnly        = regexp.MustCompile(`^(?:请|麻烦|帮我|先|就|仅|只|需要|做|要)*(?:保存|建单|创建需求)(?:需求|这条需求|一下|即可|就好)?(?:[,，。 ]*(?:不要|不|先不|无需|暂不|别)(?:派发|执行|运行|启动|走流程|跑流程))*[。！!]*$`)
-)
+var deliveryUnclear = regexp.MustCompile(`[?？吗么]|不要|不用|不能|先不|不想|无需|别|禁止|暂缓|暂不|不需要|不做|不走|不跑|不派|不建|如果|是否|解释|介绍|看看|看下|查看|讨论|如何|为什么|怎么|评估|评价|了解|考虑|总结|对比|分析|比较|建议|例如|比如|假设|还是|或者|已经|提到|说过`)
+var saveOnly = regexp.MustCompile(`^(?:请|麻烦|帮我|先|就|仅|只|需要|做|要)*(?:保存|建单|创建需求)(?:需求|这条需求|一下|即可|就好)?(?:[,，。 ]*(?:不要|不|先不|无需|暂不|别)(?:派发|执行|运行|启动|走流程|跑流程))*[。！!]*$`)
 
-// A language bound on the model's proposed write, never a trigger. A match
-// alone neither creates a draft nor starts a run.
+// Only an explicit, canonical reference selects a workflow. Natural-language
+// nouns never map to a built-in ID or silently widen the selected scope.
 func deliveryRequestLimit(messages []assistantMessage) string {
 	if len(messages) == 0 {
 		return ""
@@ -47,45 +40,31 @@ func deliveryRequestLimit(messages []assistantMessage) string {
 	if last.Role != "user" || last.Trigger != "" {
 		return ""
 	}
-	text := strings.Join(strings.Fields(last.Content), "")
-	if saveOnly.MatchString(text) {
+	if saveOnly.MatchString(strings.Join(strings.Fields(last.Content), "")) {
 		return "save"
 	}
-	if !deliveryTopic.MatchString(text) {
-		return ""
-	}
-	if unclearDeliveryIntent(last.Content) || !deliveryRequest.MatchString(text) || !deliveryAction.MatchString(text) || strings.Contains(text, "梳理") || strings.Contains(text, "整理") {
-		return "ask"
-	}
 	choice := ""
-	for _, rule := range []struct {
-		words []string
-		id    string
-	}{
-		{[]string{"产品方案", "原型"}, repo.DeliveryProductID},
-		{[]string{"技术方案", "架构方案"}, repo.DeliveryArchitectureID},
-		{[]string{"只开发", "单独开发", "仅开发", "帮我开发", "只做开发", "仅做开发", "单独做开发"}, repo.DeliveryDevelopmentID},
-		{[]string{"测试"}, repo.DeliveryTestingTemplateID},
-		{[]string{"验收"}, repo.DeliveryAcceptanceID},
-		{[]string{"实现", "完整交付"}, repo.GenericFullDeliveryWorkflowID},
-	} {
-		for _, word := range rule.words {
-			if strings.Contains(text, word) {
-				if choice != "" && choice != rule.id {
-					return "ask"
-				}
-				choice = rule.id
-			}
+	for _, ref := range last.References {
+		if ref.Type != "sop" || !ref.RequiresIssue {
+			continue
 		}
+		if ref.Missing || choice != "" && choice != ref.ID {
+			return "ask"
+		}
+		choice = ref.ID
 	}
-	if choice == "" {
+	if choice != "" && unclearDeliveryIntent(last.Content) {
 		return "ask"
 	}
 	return choice
 }
 
-func deliveryWorkflow(id string) bool {
-	return id == repo.GenericFullDeliveryWorkflowID || repo.IsDeliveryStage(id)
+func (h *assistantHandlers) deliveryWorkflow(id string) bool {
+	if h == nil || h.deps == nil || h.repo == nil {
+		return false
+	}
+	wf, ok := h.repo.Workflow(id)
+	return ok && wf.RequiresIssue
 }
 
 // Inspect a proposed operation even when its workflow is implicit. This
@@ -106,7 +85,7 @@ func (h *assistantHandlers) deliveryTarget(tool, id string, body map[string]any)
 		raw, _ := json.Marshal(merged)
 		if json.Unmarshal(raw, &issue) == nil {
 			for _, binding := range issue.SOPBindings {
-				if deliveryWorkflow(binding.WorkflowID) {
+				if h.deliveryWorkflow(binding.WorkflowID) {
 					return binding.WorkflowID
 				}
 			}
@@ -151,7 +130,7 @@ func (h *assistantHandlers) vetDeliveryDraft(session *AgentToolSession, reply *a
 	selected := assistantPathValue(body, "workflowId")
 	if limit == "" {
 		selected = h.deliveryTarget(d.Tool, assistantPathValue(d.Path, "id"), body)
-		if !deliveryWorkflow(selected) {
+		if !h.deliveryWorkflow(selected) {
 			return false, nil
 		}
 		// An explicit follow-up may continue a saved binding, never upgrade
@@ -202,8 +181,8 @@ func (h *assistantHandlers) vetDeliveryDraft(session *AgentToolSession, reply *a
 	if !ok {
 		return true, errors.New("请先确认当前项目")
 	}
-	wf, ok := h.repo.GenericWorkflowByID(limit)
-	if !ok || wf.Disabled || wf.Status != "published" {
+	wf, ok := h.repo.Workflow(limit)
+	if !ok || wf.Generic || wf.Shared || wf.ProjectID != project.ID || wf.Disabled || wf.Status != "published" {
 		return true, errors.New("所需流程不可用，请先确认，不能替换为其他流程")
 	}
 	issueID := assistantPathValue(d.Path, "id")
@@ -236,9 +215,7 @@ func (h *assistantHandlers) vetDeliveryDraft(session *AgentToolSession, reply *a
 		if selected == "" {
 			return true, errors.New("请用 workflows_list 核对已确认的交付范围，在 issues_save 的 body.workflowId 填写对应流程 ID，无法确定时先询问用户")
 		}
-		if len(session.turnMessages) == 1 && len(session.turnMessages[0].Attachments) == 0 && deliveryBare.MatchString(strings.Join(strings.Fields(session.turnMessages[0].Content), "")) {
-			return true, errors.New("请先提供具体需求或关联已有需求，不能只凭阶段名称创建需求")
-		}
+
 		switch {
 		case json.Unmarshal(d.Body, &issue) != nil:
 			return true, errors.New("issues_save 的 body 格式不符，请用 workbench_tool_schema 核对字段类型后重提")
@@ -252,7 +229,7 @@ func (h *assistantHandlers) vetDeliveryDraft(session *AgentToolSession, reply *a
 			return true, errors.New("请将 issues_save 的 body.autoDispatch 设为 false，保存后另行确认派发")
 		}
 		defaults := project.EffectiveSOPBindings()
-		conflicts := func(id string) bool { return id != "" && id != repo.GenericFullDeliveryWorkflowID && id != limit }
+		conflicts := func(id string) bool { return id != "" && id != limit }
 		if manual == "" && (conflicts(project.WorkflowID) || len(defaults) > 1 || len(defaults) == 1 && conflicts(defaults[0].WorkflowID)) {
 			return true, errors.New("项目已有其他默认流程，请先确认使用哪个流程")
 		}

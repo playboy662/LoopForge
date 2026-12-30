@@ -1213,7 +1213,6 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	// Refresh adopts a new run snapshot, just like start/preflight. Resolve
 	// empty seven-stage reviewers before either graph replacement or the
 	// restricted routed-script comparison, without rewriting catalog/history.
-	latest = dualRepoRunDefaults(latest)
 	if r.ExecutionContext.DeliveryMode == workspaceDeliveryMode {
 		adapted, err := adaptWorkspaceDelivery(latest, r.ExecutionContext)
 		if err != nil {

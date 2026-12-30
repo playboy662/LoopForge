@@ -1401,6 +1401,9 @@ function bind(){
   $('#workflowTags').oninput=e=>{if(!state.workflow)return;state.workflow.tags=e.target.value.split(',').map(x=>x.trim()).filter(Boolean);dirty()};
   $('#workflowRepositoryPolicy').onchange=e=>{if(flowReadOnly())return;state.workflow.repositoryPolicy=e.target.value;dirty();renderProperties()};
   $('#workflowRepositoryReadOnly').onchange=e=>{if(flowReadOnly())return;state.workflow.repositoryReadOnly=e.target.checked;dirty()};
+  $('#workflowPrivateDependencies').onchange=e=>{if(flowReadOnly())return;state.workflow.requirePrivateProjectDependencies=e.target.checked;dirty()};
+  $('#workflowRequiresIssue').onchange=e=>{if(flowReadOnly())return;state.workflow.requiresIssue=e.target.checked;dirty()};
+  $('#workflowExecutionSummary').oninput=e=>{if(flowReadOnly())return;state.workflow.executionSummary=e.target.value;dirty()};
   $('#workflowMetricCategory').onchange=e=>{if(!state.workflow)return;state.workflow.metricCategory=e.target.value;dirty()};
   $('#workflowSOPLane').onchange=e=>{if(!state.workflow)return;state.workflow.sopLane=e.target.value;dirty()};
   $('#workflowDescription').oninput=e=>{if(!state.workflow)return;state.workflow.description=e.target.value;dirty()};

@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const DualRepoBundle = "46c47b28dcd2e0949455a2c3c88b5be834f52604bc29b9456ee7927730d32df0"
+const DualRepoBundle = "b3df0fa972e9f284bd2fc71268ffff01046a02490b34aa30416751ded85fac87"
 const DualRepoFull = "generic-dualrepo-full"
 
 // This is an explicit administrator installation, never a startup seed. The
@@ -425,10 +423,8 @@ func (r *CatalogRepo) CopyDualRepoTemplates(id, name, owner, projectID string) (
 			if t.Workflow.ID == DualRepoFull {
 				w.Name = name
 			}
-			// New definitions are draft throughout this transaction. Stage
-			// enabled dependencies to use the ordinary binding validator, then
-			// atomically commit ALL seven disabled; no caller can observe the
-			// staging state or run an incompletely configured copy.
+			// Dependencies are staged in one transaction for the ordinary binding
+			// validator. None is visible until every copy is disabled below.
 			w.Disabled = false
 			if err := catalog.putWorkflow(w, false); err != nil {
 				return err
@@ -468,113 +464,4 @@ func (r *CatalogRepo) CopyDualRepoTemplates(id, name, owner, projectID string) (
 		return nil
 	})
 	return result, err
-}
-
-// ValidateDualRepoReady preserves the reviewed source and human-review route.
-// Configuration, resources, executors and lifecycle use the ordinary workflow
-// rules; an independent stage does not depend on unreferenced group members.
-func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
-	if !IsDualRepo(w) {
-		return nil
-	}
-	if w.Generic || w.BuiltinOrigin.Group == "" {
-		return errors.New("请从00完整交付复制到本项目后配置，内置原件不能直接运行")
-	}
-	project, projectErr := r.projects.projectWithMembersInTx(r.DB, w.ProjectID)
-	if projectErr != nil || project.ArchivedAt != nil {
-		return errors.New("副本项目不存在或已归档")
-	}
-	p, err := releasedDualRepoPackage()
-	if err != nil {
-		return err
-	}
-	originals := map[string]domain.WorkflowDefinition{}
-	for _, t := range p.Templates {
-		originals[t.Workflow.ID] = t.Workflow
-	}
-	seen := map[string]bool{}
-	var visit func(domain.WorkflowDefinition) error
-	visit = func(v domain.WorkflowDefinition) error {
-		if !IsDualRepo(v) || v.Generic || v.Shared || v.ProjectID != w.ProjectID || v.BuiltinOrigin.Group != w.BuiltinOrigin.Group {
-			return errors.New("交付子流程须来自本项目同组私有副本")
-		}
-		if seen[v.ID] {
-			return nil
-		}
-		seen[v.ID] = true
-		original, ok := originals[v.BuiltinOrigin.Source]
-		if !ok {
-			return errors.New("交付副本来源不匹配")
-		}
-		for _, sourceNode := range original.Nodes {
-			if sourceNode.Type != "sop" {
-				continue
-			}
-			i := slices.IndexFunc(v.Nodes, func(n domain.WorkflowNode) bool { return n.ID == sourceNode.ID })
-			if i < 0 || v.Nodes[i].Type != "sop" {
-				return errors.New("00必须保留六条项目子流程")
-			}
-			child, found := r.Workflow(v.Nodes[i].SOPWorkflowID)
-			if !found || !IsDualRepo(child) || child.BuiltinOrigin.Source != sourceNode.SOPWorkflowID {
-				return errors.New("子流程阶段来源不匹配")
-			}
-		}
-		for _, n := range v.Nodes {
-			if n.Type == "sop" {
-				child, ok := r.Workflow(n.SOPWorkflowID)
-				if !ok {
-					return errors.New("子流程绑定须来自本项目同组副本")
-				}
-				if err := visit(child); err != nil {
-					return err
-				}
-			}
-		}
-		for _, gate := range original.Nodes {
-			if gate.Type != "approval" {
-				continue
-			}
-			index := slices.IndexFunc(v.Nodes, func(n domain.WorkflowNode) bool { return n.ID == gate.ID })
-			if index < 0 {
-				return errors.New("交付副本不能移除人工审批")
-			}
-			n := v.Nodes[index]
-			if n.Type != "approval" || !reflect.DeepEqual(n.ReviewDocuments, gate.ReviewDocuments) || n.ReviewSource != gate.ReviewSource || n.RejectTo != gate.RejectTo || !sameDualRepoRouting(v, original) {
-				return errors.New("请保留四处人工审批、原件及必经审核路径")
-			}
-			if err := domain.ValidateWorkflowApprovers(v); err != nil {
-				return err
-			}
-			if !n.Approvers.Empty() {
-				for _, uid := range n.Approvers.UserIDs {
-					if !project.HasWritableMember(uid) {
-						return errors.New("审批人必须是本项目可写成员")
-					}
-				}
-			}
-		}
-		return nil
-	}
-	return visit(w)
-}
-
-// Admission uses the same source checks as configuration. The engine applies
-// ordinary lifecycle, dependency, runner and credential checks to actual use.
-func (r *CatalogRepo) ValidateDualRepoStart(w domain.WorkflowDefinition) error {
-	return r.ValidateDualRepoReady(w)
-}
-
-// Preserve the reviewed routing, including its explicit upstream-rework exit.
-// Edge IDs and ordering are editor details, not routing semantics.
-func sameDualRepoRouting(a, b domain.WorkflowDefinition) bool {
-	canonical := func(w domain.WorkflowDefinition) []string {
-		out := make([]string, 0, len(w.Edges))
-		for _, e := range w.Edges {
-			e.ID = ""
-			out = append(out, string(mustJSON(e)))
-		}
-		sort.Strings(out)
-		return out
-	}
-	return reflect.DeepEqual(canonical(a), canonical(b))
 }
