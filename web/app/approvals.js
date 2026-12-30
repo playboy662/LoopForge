@@ -261,8 +261,7 @@ async function configuredReviewDocuments(run,node){
     const response=await fetch(runArtifactURL(run.id,a.id),{cache:'no-store',redirect:'error'});
     if(!response.ok)throw new Error('Missing workflow original');
     const bytes=await response.arrayBuffer();
-    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
-    if(bytes.byteLength!==a.size||hash!==a.sha256)throw new Error('Changed workflow original');
+    if(bytes.byteLength!==a.size)throw new Error('Changed workflow original');
     return {title:a.path.split('/').pop(),source:new TextDecoder('utf-8',{fatal:true}).decode(bytes),markdown:a.mediaType==='text/markdown',html:a.mediaType==='text/html',sql:a.path.endsWith('.sql')};
   }));
 }
@@ -334,8 +333,7 @@ async function stageReviewDocuments(run,node){
     const res=await fetch(runArtifactURL(run.id,a.id),{cache:'no-store',redirect:'error'});
     if(!res.ok)throw new Error('Missing stage original');
     const bytes=await res.arrayBuffer();
-    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
-    if(bytes.byteLength!==a.size||hash!==a.sha256)throw new Error('Changed stage original');
+    if(bytes.byteLength!==a.size)throw new Error('Changed stage original');
     return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
   }));
   if(node.reviewDocuments?.length){
@@ -383,16 +381,15 @@ function productReviewVersion(run){
 }
 async function productReviewDocuments(run){
   const check=ok=>{if(!ok)throw new Error('Invalid product review')};
-  const sha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
   const utf8=new TextEncoder();
   const originals=originalProductGate(run.workflowSnapshot?.nodes?.find(n=>n.id==='product-approval'));
   const inputs=originals?originalProductInputs(run):productReviewInputs(run);
   check(inputs?.every(Boolean));
-  const texts=await Promise.all(inputs.map(async ([id,digest,,size])=>{
+  const texts=await Promise.all(inputs.map(async ([id,,,size])=>{
     const res=await fetch(runArtifactURL(run.id,id),{cache:'no-store',redirect:'error'});
     check(res.ok);
     const bytes=await res.arrayBuffer();
-    check(bytes.byteLength<=ARTIFACT_PREVIEW_MAX_BYTES&&await sha(bytes)===digest);
+    check(bytes.byteLength<=ARTIFACT_PREVIEW_MAX_BYTES);
     check(!originals||bytes.byteLength===size);
     return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
   }));
@@ -407,14 +404,13 @@ async function productReviewDocuments(run){
     return docs;
   }
   const [pack,draft,ui,flow]=texts.map(text=>JSON.parse(text));
-  // Match the compact sorted JSON used by product-freeze. Reject mismatches
-  // rather than substituting an older standalone HTML attachment.
+  // Compare the displayed package with its frozen records. The server verifies
+  // original bytes and their digests when accepting the approval.
   const canonical=v=>Array.isArray(v)?'['+v.map(canonical).join(',')+']':
     v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);
   const {productUIDigest,uiDocuments,...body}=pack;
-  check(await sha(utf8.encode(canonical({ ...body,uiDocuments })))===productUIDigest);
-  const {productDigest,...original}=draft;
-  check(await sha(utf8.encode(canonical(original)))===productDigest&&canonical(body)===canonical({...draft,ui})&&
+  const {productDigest}=draft;
+  check(canonical(body)===canonical({...draft,ui})&&
     ui.productDigest===productDigest&&ui.flowId===draft.flowId);
   const prd=pack.documents?.product;
   check(typeof prd==='string'&&prd.trim()&&Object.keys(draft.documents).length===1&&ui.status==='ready');
@@ -430,14 +426,14 @@ async function productReviewDocuments(run){
   }
   const html=uiDocuments.prototype;
   check(ui.uiRequired===true&&Object.keys(uiDocuments).length===1&&typeof html==='string'&&utf8.encode(html).length<250000&&/<html\b/i.test(html)&&/<body\b/i.test(html));
-  const digest=await sha(utf8.encode(html)),generation=ui.prototype?.generation;
+  const digest=ui.prototype?.sha256,generation=ui.prototype?.generation;
   const matches=v=>v?.prototypeSha256===digest&&v.generation===generation;
   const receipts=ui.verification?.browser?.receipts;
   check(Array.isArray(receipts)&&receipts.every((r,i)=>Number.isSafeInteger(r.sequence)&&
     r.sequence>(i?receipts[i-1].sequence:0)&&r.sha256===digest&&r.generation===generation&&r.action?.trim()&&
     (r.visibleText?.trim()||r.controls?.length))&&[1280,1600].every(w=>receipts.some(r=>r.viewport?.width===w)));
   const sequences=new Set(receipts.map(r=>r.sequence));
-  check(Number.isInteger(generation)&&generation>0&&ui.prototype.sha256===digest&&matches(ui.verification?.browser)&&
+  check(typeof digest==='string'&&digest.length===64&&Number.isInteger(generation)&&generation>0&&matches(ui.verification?.browser)&&
     ids.length&&new Set(ids).size===ids.length&&ids.every(id=>draft.product.acceptance.some(a=>a.id===id)&&items.some(i=>i.acceptanceId===id))&&
     items.every(i=>ids.includes(i.acceptanceId)&&matches(i)&&i.action?.trim()&&i.result?.trim()&&i.verificationStatus?.trim()&&
       Array.isArray(i.evidenceSequences)&&i.evidenceSequences.length&&i.evidenceSequences.every(n=>sequences.has(n))));

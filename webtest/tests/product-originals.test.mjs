@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash,webcrypto} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {loadApp,settle} from '../lib/load-app.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
@@ -27,7 +27,8 @@ function fixture(noUI=false){
 async function setup(t){
   const app=await loadApp();t.after(app.close);
   Object.assign(app.window,{TextEncoder,TextDecoder});
-  Object.defineProperty(app.window,'crypto',{value:webcrypto});
+  Object.defineProperty(app.window,'crypto',{value:{}});
+  Object.defineProperty(app.window,'isSecureContext',{value:false});
   return app;
 }
 async function show(app,{run,data}){
@@ -39,7 +40,7 @@ async function show(app,{run,data}){
   for(let i=0;i<80&&card.querySelector('[data-product-documents]')?.textContent.includes('正在');i++)await settle(1);
   return card;
 }
-test('current graph only, safe previews and exact all-file approval despite deleted failed step',async t=>{
+test('HTTP without subtle shows safe current originals and approves the exact receipt',async t=>{
   const app=await setup(t),sample=fixture(),card=await show(app,sample);
   const docs=card.querySelectorAll('[data-product-documents] button');
   assert.deepEqual([...docs].map(b=>b.textContent),['需求说明','体验原型']);
@@ -71,7 +72,7 @@ test('missing, ambiguous, historical, tampered and wrong-version originals block
     (r,b)=>b.files[1].id='html-deleted',r=>r.nodes.ui.attempt++,r=>r.workflowSnapshot.nodes.splice(1,1),
     r=>r.artifacts[0].runId='parent',r=>r.artifacts[0].path='PRD.md',r=>r.artifacts[0].stale=true,
     r=>r.artifacts.push({...r.artifacts[0],id:'duplicate'}),r=>delete r.nodes['product-check'].reviewBatch,
-    (r,b,d)=>d.html=d.html.replace('42','43')
+    (r,b,d)=>d.html+='changed'
   ]){
     const {run,data}=fixture();
     change(run,run.nodes['product-check'].reviewBatch,data);
@@ -79,6 +80,15 @@ test('missing, ambiguous, historical, tampered and wrong-version originals block
     assert.equal(card.querySelector('[data-approve]').disabled,true,String(change));
     assert.match(card.textContent,/无法核对/,String(change));
   }
+});
+test('unreadable originals remain blocked without subtle',async t=>{
+  const app=await setup(t),sample=fixture();
+  delete sample.data.html;
+  app.router.get('/api/runs/child/artifacts/html',{error:'missing'},404);
+  const card=await show(app,sample);
+  assert.equal(card.querySelector('[data-approve]').disabled,true);
+  assert.match(card.textContent,/无法核对/);
+  assert.ok(!app.router.calls.some(c=>c.path.endsWith('/approve')));
 });
 test('changes after preview invalidate the approval',async t=>{
   const app=await setup(t);

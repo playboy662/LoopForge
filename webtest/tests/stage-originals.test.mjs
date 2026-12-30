@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash,webcrypto} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {loadApp,settle} from '../lib/load-app.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
@@ -41,7 +41,8 @@ function configuredFixture(noDB=false){
 async function setup(t){
   const app=await loadApp();t.after(app.close);
   Object.assign(app.window,{TextEncoder,TextDecoder});
-  Object.defineProperty(app.window,'crypto',{value:webcrypto});
+  Object.defineProperty(app.window,'crypto',{value:{}});
+  Object.defineProperty(app.window,'isSecureContext',{value:false});
   return app;
 }
 async function show(app,{run,data}){
@@ -82,7 +83,7 @@ test('restricted HTTP response renders ordered originals and approves the same r
   revokedCard.querySelector('[data-approve]').click();await settle();
   assert.ok(!revokedApp.router.calls.some(c=>c.path.endsWith('/approve')));
 });
-test('stage cards display only relevant originals and approve the entire manifest',async t=>{
+test('HTTP without subtle displays stage originals and approves the entire manifest',async t=>{
   for(const [technical,noDB,labels] of [[true,false,['表设计','SQL 原件','技术方案']],[true,true,['表设计','技术方案']],[false,false,['测试用例']]]){
     const app=await setup(t),sample=fixture(technical,noDB),card=await show(app,sample);
     assert.deepEqual([...card.querySelectorAll('[data-product-documents] button')].map(b=>b.textContent),labels);
@@ -96,6 +97,14 @@ test('stage cards display only relevant originals and approve the entire manifes
     assert.deepEqual(posts[0].body.review,{digest,files});
     assert.deepEqual(posts[0].body.expected,{status:'waiting_approval',attempt:2,reworkCount:0});
   }
+});
+test('unreadable stage original cannot enable approval on HTTP',async t=>{
+  const app=await setup(t),sample=fixture();
+  delete sample.data['database-ddl'];
+  app.router.get('/api/runs/stage/artifacts/database-ddl',{error:'missing'},404);
+  const card=await show(app,sample);
+  assert.equal(card.querySelector('[data-approve]').disabled,true);
+  assert.ok(!app.router.calls.some(c=>c.path.endsWith('/approve')));
 });
 test('stage cards reject partial, duplicate, outdated, or changed originals',async t=>{
   const app=await setup(t);

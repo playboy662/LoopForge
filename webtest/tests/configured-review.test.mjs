@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash,webcrypto} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {loadApp,settle} from '../lib/load-app.mjs';
 
 const body='<html><body>Custom customer map</body></html>';
@@ -16,9 +16,10 @@ function fixture(){
     artifacts:[{id:'map-id',runId:'custom-audit-run',nodeId:'draw-map',name:'map',path:'audit/view.html',mediaType:'text/html',size:Buffer.byteLength(body),sha256:sha,attempt:2}]};
 }
 
-test('arbitrary configured review shows verified originals and submits only its exact receipt',async t=>{
+test('HTTP without subtle shows configured originals and keeps its exact receipt',async t=>{
   const app=await loadApp();t.after(app.close);
-  Object.assign(app.window,{TextEncoder,TextDecoder});Object.defineProperty(app.window,'crypto',{value:webcrypto});
+  Object.assign(app.window,{TextEncoder,TextDecoder});Object.defineProperty(app.window,'crypto',{value:{}});
+  Object.defineProperty(app.window,'isSecureContext',{value:false});
   app.router.get('/api/runs/custom-audit-run/artifacts/map-id',body);
   app.evaluate(`state.authRequired=false;state.data.runs=[${JSON.stringify(fixture())}];state.activeRun=state.data.runs[0];state.approvalItems=state.data.runs;approvalListReady=true;renderApprovals=async()=>{};document.querySelector('#approvalList').innerHTML=approvalCardHTML(state.activeRun);bindWaitingActions(document.querySelector('#approvalList'));`);
   for(let i=0;i<40&&app.document.querySelector('[data-approve]')?.disabled;i++)await settle(1);
@@ -27,8 +28,23 @@ test('arbitrary configured review shows verified originals and submits only its 
   const button=app.document.querySelector('[data-approve]');assert.equal(button.disabled,false);
   const choice=JSON.parse(app.evaluate(`JSON.stringify(reviewSelection(document.querySelector('[data-approve]')))`));
   assert.deepEqual(choice.review,{digest:'batch-1',files:[{id:'map-id',sha256:sha}]});
+  app.document.querySelector('[data-product-documents] button').click();
+  assert.equal(app.document.querySelector('#artifactPreview iframe').getAttribute('sandbox'),'allow-scripts');
+  button.click();await settle();
+  assert.deepEqual(app.router.calls.find(c=>c.path.endsWith('/approve')).body.review,choice.review);
   app.evaluate(`state.activeRun.artifacts[0].sha256='changed'`);
   assert.throws(()=>app.evaluate(`reviewSelection(document.querySelector('[data-approve]'))`),/变化|changed/);
+});
+
+test('configured originals still require a successful read on HTTP',async t=>{
+  const app=await loadApp();t.after(app.close);
+  Object.assign(app.window,{TextEncoder,TextDecoder});Object.defineProperty(app.window,'crypto',{value:{}});
+  app.router.get('/api/runs/custom-audit-run/artifacts/map-id',{error:'forbidden'},403);
+  app.evaluate(`state.authRequired=false;state.data.runs=[${JSON.stringify(fixture())}];state.activeRun=state.data.runs[0];state.approvalItems=state.data.runs;document.querySelector('#approvalList').innerHTML=approvalCardHTML(state.activeRun);bindWaitingActions(document.querySelector('#approvalList'));`);
+  await settle(15);
+  assert.equal(app.document.querySelector('[data-approve]').disabled,true);
+  assert.equal(app.document.querySelector('[data-product-documents] button'),null);
+  assert.ok(!app.router.calls.some(c=>c.path.endsWith('/approve')));
 });
 
 test('review editor persists declared producer references without node-name assumptions',async t=>{
