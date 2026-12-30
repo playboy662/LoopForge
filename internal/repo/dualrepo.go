@@ -44,7 +44,7 @@ func ReleasedDualRepoWorkflow(id string) (domain.WorkflowDefinition, error) {
 			return t.Workflow, nil
 		}
 	}
-	return domain.WorkflowDefinition{}, errors.New("未识别的七图来源")
+	return domain.WorkflowDefinition{}, errors.New("未找到已校验的发布模板")
 }
 
 func loadDualRepoPackage(files fs.FS) (dualRepoPackage, error) {
@@ -193,12 +193,15 @@ func releasedDualRepoPackage() (dualRepoPackage, error) {
 // InstallDualRepoTemplates is additive and idempotent. Any pre-existing ID
 // outside this exact installation aborts the whole transaction. Admin edits
 // of an installed template are never overwritten by a repeated install.
-func (r *CatalogRepo) InstallDualRepoTemplates() error {
+func (r *CatalogRepo) InstallDualRepoTemplates() (int, error) {
 	p, err := releasedDualRepoPackage()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return r.installDualRepoTemplates(p)
+	if err := r.installDualRepoTemplates(p); err != nil {
+		return 0, err
+	}
+	return len(p.Templates), nil
 }
 
 func (r *CatalogRepo) installDualRepoTemplates(p dualRepoPackage) error {

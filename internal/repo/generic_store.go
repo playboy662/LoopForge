@@ -1,11 +1,9 @@
 package repo
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -417,15 +415,4 @@ func (r *CatalogRepo) GenericWorkflows() []domain.WorkflowDefinition {
 		out = append(out, template.Workflow)
 	}
 	return out
-}
-
-// Only the QA stage can register defects. It must be a real, private project
-// definition, never a generic definition impersonating the caller's project.
-func DeliveryTestingID(projectID string) string {
-	return fmt.Sprintf("delivery-qa-%.12x", sha256.Sum256([]byte(projectID)))
-}
-
-func IsProjectTestingStage(w domain.WorkflowDefinition) bool {
-	return w.ProjectID != "" && w.ID == DeliveryTestingID(w.ProjectID) &&
-		slices.Contains(w.Tags, "generic-source:"+DeliveryTestingTemplateID)
 }

@@ -384,7 +384,7 @@ func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int
 		if len(child.WorkflowSnapshot.Inputs) > 0 && (child.ArtifactIsStale(art) || reviewNode(child.WorkflowSnapshot, art.NodeID).ID == "") {
 			continue
 		}
-		
+
 		if ref := child.WorkflowSnapshot.GroupSOPHandoff; ref != nil && art.NodeID == groupSOPHandoffNode && (art.ID == ref.SummaryArtifactID || art.ID == ref.TranscriptArtifactID) {
 			continue // inherited context is not a child deliverable
 		}

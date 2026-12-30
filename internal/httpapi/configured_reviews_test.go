@@ -3,9 +3,13 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +30,10 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	checker, _ := f.s.UserByLoginName("custom-reviewer")
+	if err := f.s.PutUser(domain.User{LoginName: "unassigned-reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	unassigned, _ := f.s.UserByLoginName("unassigned-reviewer")
 	project, _ := f.s.Project("platform")
 	project.Members = append(project.Members, domain.ProjectMember{UserID: checker.ID, Role: domain.ProjectRoleMember})
 	if err := f.s.PutProject(project); err != nil {
@@ -85,6 +93,24 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 	if a.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(content))) {
 		t.Fatal("artifact bytes were changed")
 	}
+	// Feed the actual restricted HTTP response to the browser layer. The
+	// browser must approve only this receipt, without requesting the full run.
+	fixture, err := json.Marshal(map[string]any{"run": pending[0], "data": map[string]string{a.ID: content}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("Node.js is required for the restricted review UI regression")
+	}
+	cmd := exec.Command(node, "--test", "--test-name-pattern=restricted HTTP response", "tests/configured-review.test.mjs")
+	cmd.Dir = filepath.Join("..", "..", "webtest")
+	cmd.Env = append(os.Environ(), "LOOPFORGE_PENDING_REVIEW_FIXTURE="+string(fixture))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("restricted review cannot render or retain its receipt: %v\n%s", err, output)
+	} else {
+		t.Logf("restricted review browser regression:\n%s", output)
+	}
 	raw := httptest.NewRequest(http.MethodGet, "/api/runs/"+run.ID+"/artifacts/"+a.ID, nil)
 	token, err := auth.NewClientFromEnv().SignUser(&auth.User{ID: checker.ID, LoginName: checker.LoginName, AuthTime: time.Now().UTC()})
 	if err != nil {
@@ -95,6 +121,13 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 	f.h.ServeHTTP(reply, raw)
 	if reply.Code != 200 || reply.Body.String() != content {
 		t.Fatalf("download: %d %s", reply.Code, reply.Body)
+	}
+	// Approval-only access grants the declared originals, not run ownership.
+	requestJSONAuthed[map[string]any](t, f.h, unassigned, "GET", "/api/runs/"+run.ID+"/artifacts/"+a.ID, nil, 403)
+	requestJSONAuthed[map[string]any](t, f.h, checker, "GET", "/api/runs/"+run.ID, nil, 403)
+	requestJSONAuthed[map[string]any](t, f.h, checker, "DELETE", "/api/runs/"+run.ID, nil, 403)
+	for _, suffix := range []string{"/cancel", "/pause", "/resume", "/pass"} {
+		requestJSONAuthed[map[string]any](t, f.h, checker, "POST", "/api/runs/"+run.ID+suffix, nil, 403)
 	}
 	for _, other := range run.Artifacts {
 		if other.Name == "internal" {
@@ -109,6 +142,7 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 	if !got.Nodes["script-validation"].ReviewBatch.Accepted || got.Nodes["customer-accepts"].Status != "succeeded" {
 		t.Fatal("review did not persist")
 	}
+	requestJSONAuthed[map[string]any](t, f.h, checker, "GET", "/api/runs/"+run.ID+"/artifacts/"+a.ID, nil, 403)
 }
 
 func TestConfiguredReviewVisibleDocumentsHTTP(t *testing.T) {

@@ -18,7 +18,7 @@ func TestProductRetryPromptKeepsFreshOutputInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err = s.InstallDualRepoTemplates(); err != nil {
+	if _, err = s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	w, _ := s.Workflow("generic-dualrepo-product")

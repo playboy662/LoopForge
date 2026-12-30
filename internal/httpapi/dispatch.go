@@ -18,18 +18,16 @@ import (
 )
 
 type dispatchRequest struct {
-	InputRunIDs                                                                                                map[string]string
-	InputRevision                                                                                              string
-	WorkflowInputs                                                                                             []domain.WorkflowInputBinding
-	ReselectInputs                                                                                             bool
-	RetryTaskID                                                                                                string
-	TechnicalRunID, TechnicalReviewDigest                                                                      string
-	CasesRunID, CasesReviewDigest, DevelopmentRunID, TestPackagesArtifactID, ProductRunID, ProductReviewDigest string
-	Language                                                                                                   string
-	IssueID, WorkflowID, ScheduleJobID, TriggerOrigin                                                          string
-	WorkspaceRunID                                                                                             string
-	Rerun                                                                                                      bool
-	TriggerUserID                                                                                              int64
+	InputRunIDs                                       map[string]string
+	InputRevision                                     string
+	WorkflowInputs                                    []domain.WorkflowInputBinding
+	ReselectInputs                                    bool
+	RetryTaskID                                       string
+	Language                                          string
+	IssueID, WorkflowID, ScheduleJobID, TriggerOrigin string
+	WorkspaceRunID                                    string
+	Rerun                                             bool
+	TriggerUserID                                     int64
 	// ChatOrigin is the IM conversation the start was requested in; the
 	// run's progress goes back there.
 	ChatOrigin *domain.BotChatOrigin
@@ -243,21 +241,14 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 		repositories = append(repositories, rc)
 	}
-	// Standalone stages get a fresh checkout. Never consume stale files
-	// from an unrelated conversation workspace in place of a handoff.
-	if repo.IsDeliveryStage(workflowID) {
-		req.WorkspaceRunID = ""
-	}
 	execution := domain.TelemetryContext{
-		InputRunIDs:    req.InputRunIDs,
-		InputRevision:  req.InputRevision,
-		WorkflowInputs: req.WorkflowInputs,
-		TechnicalRunID: req.TechnicalRunID, TechnicalReviewDigest: req.TechnicalReviewDigest,
+		InputRunIDs:          req.InputRunIDs,
+		InputRevision:        req.InputRevision,
+		WorkflowInputs:       req.WorkflowInputs,
 		ConfirmedRequirement: strings.TrimSpace(req.Clarification),
-		CasesRunID:           req.CasesRunID, CasesReviewDigest: req.CasesReviewDigest, DevelopmentRunID: req.DevelopmentRunID, TestPackagesArtifactID: req.TestPackagesArtifactID, ProductRunID: req.ProductRunID, ProductReviewDigest: req.ProductReviewDigest,
-		ProductTarget: module,
-		Language:      req.Language,
-		ProjectID:     issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
+		ProductTarget:        module,
+		Language:             req.Language,
+		ProjectID:            issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
 		ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: req.WorkspaceRunID,
 		IssueRunnerID: strings.TrimSpace(issue.ExecutionRunnerID),
 	}
@@ -334,16 +325,9 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	if err != nil {
 		return domain.Task{}, err
 	}
-	// A delivery entry references a project-local QA stage. Check it before
-	// reserving a task or changing an issue, even when the UI skipped preview.
 	req.InputRevision, req.WorkflowInputs = plan.execution.InputRevision, plan.execution.WorkflowInputs
 	originalInput := dispatchInput(req, plan.workflowID)
 	req.WorkspaceRunID = plan.execution.WorkspaceRunID
-	if wf, ok := d.repo.Workflow(plan.workflowID); ok && (repo.IsFullDelivery(wf) || repo.IsDeliveryStage(wf.ID)) {
-		if _, err := d.engine.PreflightSOPDefinition(context.Background(), wf, plan.repositories, plan.execution); err != nil {
-			return domain.Task{}, HTTPError{http.StatusConflict, err.Error()}
-		}
-	}
 	if issue.AssigneeUserID == 0 {
 		issue, err = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
 			if current.AssigneeUserID == 0 {
@@ -365,9 +349,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	// sees the real per-repository directories. The engine re-assigns the
 	// same values.
 	domain.AssignRepositoryDirs(repositories)
-	if workflowID == repo.DeliveryTestingTemplateID || workflowID == repo.DeliveryAcceptanceID {
-		input += "\n\n仅核对交接中已构建的受测工作分支和提交。不得创建替代分支或重做开发。"
-	} else if len(repositories) > 0 && req.WorkspaceRunID == "" {
+	if len(repositories) > 0 && req.WorkspaceRunID == "" {
 		if len(repositories) == 1 {
 			input += "\n\nRepository context (frozen): the repository is checked out in a first-level subdirectory; LOOP deliverables stay at the workspace root"
 		} else {

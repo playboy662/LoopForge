@@ -113,7 +113,7 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(s.Close)
-			if err = s.InstallDualRepoTemplates(); err != nil {
+			if _, err = s.InstallDualRepoTemplates(); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = copyDualFixture(s, "merge-root", "隔离合并测试", "platform"); err != nil {

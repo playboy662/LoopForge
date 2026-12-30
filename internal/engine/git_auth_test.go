@@ -200,7 +200,7 @@ func TestGitDeliveryPreflight(t *testing.T) {
 	defer s.Close()
 	e := New(s, nil)
 	ctx := t.Context()
-	wf := domain.WorkflowDefinition{Requirements: []domain.WorkflowRequirement{{Key: repo.RequirementGongfengGitToken}}}
+	wf := domain.WorkflowDefinition{Nodes: []domain.WorkflowNode{{ID: "publish", GitWrite: &domain.WorkflowGitWrite{CredentialPolicy: "http-token"}}}}
 	ec := domain.TelemetryContext{ResponsibleUserID: 377}
 	rc := domain.RepositoryContext{CloneURL: "http://gitlab.test:8080/team/backend.git", Name: "backend"}
 	check := func(ctx context.Context, w domain.WorkflowDefinition) error {
@@ -208,6 +208,9 @@ func TestGitDeliveryPreflight(t *testing.T) {
 	}
 	if err := check(ctx, domain.WorkflowDefinition{}); err != nil {
 		t.Fatal(err)
+	}
+	if err := check(ctx, domain.WorkflowDefinition{ID: "generic-full-delivery-development", Generic: true, Requirements: []domain.WorkflowRequirement{{Key: repo.RequirementGongfengGitToken}}}); err != nil {
+		t.Fatal("a template name or requirement label imposed an unconfigured transport", err)
 	}
 	rc.ReadOnly = true
 	if err := check(ctx, wf); err != nil {

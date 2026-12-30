@@ -6,8 +6,6 @@ import (
 	"agentflow/internal/repo"
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -446,8 +444,6 @@ func (e *Engine) loadMCPFiles(bundle *domain.AgentAssetBundle, server domain.MCP
 		bundle.MCPFiles[server.ID] = contents
 	}
 }
-
-
 
 func (e *Engine) executionAssets(ctx context.Context, agent domain.AgentDefinition, run domain.Run, wf domain.WorkflowDefinition, node domain.WorkflowNode) (domain.AgentAssetBundle, error) {
 	return e.resolveNodeAssets(ctx, agent, run, wf.ID, node), nil

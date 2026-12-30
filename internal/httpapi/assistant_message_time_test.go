@@ -129,7 +129,7 @@ func TestAssistantTurnContextStatesBeijingTimeAndProjectSwitching(t *testing.T) 
 	assistantNow = func() time.Time { return time.Date(2026, 11, 1, 6, 16, 0, 0, time.UTC) }
 	t.Cleanup(func() { assistantNow = old })
 	inProject := assistantTurnContext(assistantRequest{ProjectID: "skillhub"})
-	for _, want := range []string{"当前北京时间：2026-11-01 14:16（星期日）", "不要写 UTC", "+08:00", "右上角的项目名称", "不要让用户去输入框上方", "新建项目默认留空 workflowId", "本项目私有副本", "不得直接绑定或执行原件"} {
+	for _, want := range []string{"当前北京时间：2026-11-01 14:16（星期日）", "不要写 UTC", "+08:00", "右上角的项目名称", "不要让用户去输入框上方", "以实际保存结果说明绑定", "本项目私有副本", "不得直接绑定或执行原件"} {
 		if !strings.Contains(inProject, want) {
 			t.Errorf("project context missing %q", want)
 		}
@@ -166,9 +166,9 @@ func TestWorkflowGuidanceIsPrivateInBothLanguagesAndEveryTurn(t *testing.T) {
 			req := assistantRequest{ProjectID: project, Messages: []assistantMessage{{Role: "user", Content: "create a project"}}}
 			req.language = locale.Language(lang)
 			turn := assistantIncrementalPrompt(req, assistantNativeCheckpoint{Ready: true})
-			wants := []string{"新建项目默认留空 workflowId", "本项目私有副本", "不得直接绑定或执行原件"}
+			wants := []string{"以实际保存结果说明绑定", "本项目私有副本", "不得直接绑定或执行原件"}
 			if lang == "en" {
-				wants = []string{"Leave workflowId empty for a new project", "private copy in that project", "never bind or execute the original directly"}
+				wants = []string{"report the actual saved binding", "private copy in that project", "never bind or execute the original directly"}
 			}
 			for _, want := range wants {
 				if !strings.Contains(turn, want) {
@@ -180,7 +180,7 @@ func TestWorkflowGuidanceIsPrivateInBothLanguagesAndEveryTurn(t *testing.T) {
 			}
 		}
 	}
-	for _, prompt := range []string{assistantSystemPromptText(), assistantEnglishSystemPrompt(""), deliveryGuidance} {
+	for _, prompt := range []string{assistantSystemPromptText(), assistantEnglishSystemPrompt("")} {
 		if strings.Contains(prompt, "generic-full-delivery") {
 			t.Fatal("system guidance still recommends an original")
 		}

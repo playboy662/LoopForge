@@ -277,6 +277,60 @@ func TestConfiguredInputsSelectUniqueQAMatchingExactBuild(t *testing.T) {
 	}
 }
 
+func TestConfiguredQAInputsPreserveOriginalPackageIdentity(t *testing.T) {
+	e, source, w, ec := configuredInputFixture(t)
+	origin := &domain.BuiltinOrigin{Bundle: "8ba523eb86a11542a65976077e0e7dac850d15ea753af5ae5614b199e92af35c", Source: "original-project-template"}
+	source.WorkflowSnapshot.BuiltinOrigin = origin
+	if err := e.repo.PutRun(source); err != nil {
+		t.Fatal(err)
+	}
+	build, err := e.resolveWorkflowInputs(t.Context(), w, ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qa := domain.WorkflowDefinition{ID: "project-verification", ProjectID: ec.ProjectID, BuiltinOrigin: origin, Nodes: []domain.WorkflowNode{{ID: "measure-release", Type: "script"}}}
+	verified := domain.Run{ID: "original-source-qa", Status: "succeeded", WorkflowID: qa.ID, ExecutionContext: ec, Nodes: map[string]*domain.NodeRun{"measure-release": {NodeID: "measure-release", Status: "succeeded", Attempt: 1}}}
+	verified.ExecutionContext.WorkflowInputs = build
+	selection := domain.WorkflowInput{Name: "verified", WorkflowID: qa.ID, MatchInputs: []string{"build"}}
+	for _, name := range []string{"build-reference", "measurements", "verdict", "package-reference"} {
+		path := "handoff/" + name + ".json"
+		qa.Nodes[0].ArtifactOutputs = append(qa.Nodes[0].ArtifactOutputs, domain.ArtifactContract{Name: name, Path: path, MediaType: "application/json", Required: true})
+		selection.Artifacts = append(selection.Artifacts, domain.WorkflowInputArtifact{WorkflowArtifactRef: domain.WorkflowArtifactRef{NodeID: qa.Nodes[0].ID, Name: name}, As: name})
+		verified.Artifacts = append(verified.Artifacts, newArtifact(verified.ID, qa.Nodes[0].ID, 1, name, path, "application/json", []byte(`{"source":"`+name+`"}`)))
+	}
+	verified.WorkflowSnapshot = qa
+	if err := e.repo.PutRun(verified); err != nil {
+		t.Fatal(err)
+	}
+	w.BuiltinOrigin = origin
+	w.Inputs = append(w.Inputs, selection)
+	bindings, err := e.resolveWorkflowInputs(t.Context(), w, ec)
+	if err != nil || len(bindings) != 2 || len(bindings[1].Files) != 4 || bindings[1].RunID != verified.ID {
+		t.Fatal("original provenance blocked configured handoff", bindings, err)
+	}
+	consumer := domain.Run{ID: "original-source-acceptance", WorkflowID: w.ID, WorkflowSnapshot: w, ExecutionContext: ec, Status: "succeeded", Nodes: map[string]*domain.NodeRun{}}
+	consumer.ExecutionContext.WorkflowInputs = bindings
+	seedWorkflowInputs(&consumer)
+	if err := e.repo.PutRun(consumer); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := e.repo.RunProgress(consumer.ID)
+	if stored.WorkflowID != w.ID || stored.WorkflowSnapshot.BuiltinOrigin == nil || *stored.WorkflowSnapshot.BuiltinOrigin != *origin {
+		t.Fatal("configuration rewrote project identity or provenance")
+	}
+	for _, file := range bindings[1].Files {
+		_, reader, err := e.repo.OpenArtifactContent(t.Context(), consumer.ID, file.TargetID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(reader)
+		_ = reader.Close()
+		if err != nil || string(data) != `{"source":"`+file.Name+`"}` {
+			t.Fatal("handoff bytes changed", err)
+		}
+	}
+}
+
 func TestConfiguredInputExplicitSelectionDoesNotBypassMatching(t *testing.T) {
 	e, source, w, ec := configuredInputFixture(t)
 	duplicate, _ := e.repo.RunState(source.ID)

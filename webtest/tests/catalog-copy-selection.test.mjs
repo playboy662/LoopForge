@@ -39,6 +39,16 @@ test('private assets cannot be selected for copying into their own project',asyn
   assert.equal(app.document.querySelectorAll('[data-catalog-copy-id]').length,0);
   assert.equal(app.document.querySelector('#assetListPane [data-catalog-copy-bar]').hidden,true);
 });
+test('workflow copy choices follow ownership and generic visibility without a fixed package root',async t=>{
+  const app=await setup(t);
+  const ids=app.evaluate(`catalogCopyAvailable('workflows',[
+    {id:'custom-root',generic:true,builtinOrigin:{bundle:'arbitrary'}},
+    {id:'custom-review',generic:true,builtinOrigin:{bundle:'arbitrary'}},
+    {id:'shared-source',projectId:'other',shared:true,builtinOrigin:{bundle:'arbitrary'}},
+    {id:'own-private',projectId:'project-1',shared:false},
+  ]).map(x=>x.id)`);
+  assert.deepEqual(Array.from(ids),['custom-root','custom-review','shared-source']);
+});
 test('switching types clears the old selection and failed deletion keeps current selection',async t=>{
   const app=await setup(t);
   app.evaluate(`state.assetType='skills';renderAssets()`);app.document.querySelector('#assetListPane [data-copy-all]').click();

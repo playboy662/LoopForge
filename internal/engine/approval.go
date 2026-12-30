@@ -1,12 +1,10 @@
 package engine
 
 import (
-	"fmt"
 	"strings"
 
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 )
 
 func validateRejectionReason(wf domain.WorkflowDefinition, req domain.RejectRequest) error {
@@ -33,5 +31,3 @@ func recordGateActor(r *domain.Run, wf domain.WorkflowDefinition, nodeID string,
 	}
 	r.Events[len(r.Events)-1].Decision = &domain.GateDecision{ActorID: actorID, Workflow: wf.Name, Node: name, Attempt: r.Nodes[nodeID].Attempt, Note: strings.TrimSpace(note)}
 }
-
-

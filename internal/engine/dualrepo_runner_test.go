@@ -47,7 +47,7 @@ func sevenGraphRunnerFixture(t *testing.T) (autoAssignFixture, string, string) {
 	f.ec.IssueID = issue.ID
 	f.machine("seven-shared", 1, false)
 	f.machine("seven-platform", 0, false)
-	if err := f.s.InstallDualRepoTemplates(); err != nil {
+	if _, err := f.s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	root, err := copyDualFixture(f.s, "seven-follow-project", "七图跟随项目", f.ec.ProjectID)

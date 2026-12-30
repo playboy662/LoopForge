@@ -7,7 +7,7 @@ function catalogCopyState(kind,scope){
   return catalogCopySelections.get(key);
 }
 function catalogCopyAvailable(kind,items,project=state.projectFilter){
-  return items.filter(item=>!(item.projectId===project&&!item.shared&&!catalogGeneric(item))&&!(kind==='workflows'&&item.builtinOrigin?.bundle&&(!catalogGeneric(item)||item.id!=='generic-dualrepo-full')));
+  return items.filter(item=>!(item.projectId===project&&!item.shared&&!catalogGeneric(item)));
 }
 function syncCatalogCopySelection(selected,allowed){
   let changed=false;

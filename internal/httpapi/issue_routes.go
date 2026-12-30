@@ -347,22 +347,14 @@ func (h issuesHandlers) issueSOPs(c *gin.Context, issue domain.Issue) {
 
 func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	var request struct {
-		InputRunIDs            map[string]string `json:"inputRunIds,omitempty"`
-		InputRevision          string            `json:"inputRevision,omitempty"`
-		ReselectInputs         bool              `json:"reselectInputs,omitempty"`
-		RetryTaskID            string            `json:"retryTaskId,omitempty"`
-		TechnicalRunID         string            `json:"technicalRunId,omitempty"`
-		TechnicalReviewDigest  string            `json:"technicalReviewDigest,omitempty"`
-		Rerun                  bool              `json:"rerun"`
-		CasesRunID             string            `json:"casesRunId,omitempty"`
-		CasesReviewDigest      string            `json:"casesReviewDigest,omitempty"`
-		DevelopmentRunID       string            `json:"developmentRunId,omitempty"`
-		TestPackagesArtifactID string            `json:"testPackagesArtifactId,omitempty"`
-		ProductRunID           string            `json:"productRunId"`
-		ProductReviewDigest    string            `json:"productReviewDigest"`
-		WorkflowID             string            `json:"workflowId"`
-		Reopen                 bool              `json:"reopen"`
-		Clarification          string            `json:"clarification"`
+		InputRunIDs    map[string]string `json:"inputRunIds,omitempty"`
+		InputRevision  string            `json:"inputRevision,omitempty"`
+		ReselectInputs bool              `json:"reselectInputs,omitempty"`
+		RetryTaskID    string            `json:"retryTaskId,omitempty"`
+		Rerun          bool              `json:"rerun"`
+		WorkflowID     string            `json:"workflowId"`
+		Reopen         bool              `json:"reopen"`
+		Clarification  string            `json:"clarification"`
 	}
 	if !decodeOptional(c, &request) {
 		return
@@ -380,11 +372,9 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 		InputRevision:  request.InputRevision,
 		ReselectInputs: request.ReselectInputs,
 		RetryTaskID:    request.RetryTaskID,
-		TechnicalRunID: request.TechnicalRunID, TechnicalReviewDigest: request.TechnicalReviewDigest,
-		Language: string(locale.Request(c.Request)),
-		IssueID:  issue.ID, WorkflowID: request.WorkflowID, Rerun: request.Rerun, TriggerUserID: triggerUserID,
-		Clarification: request.Clarification,
-		CasesRunID:    request.CasesRunID, CasesReviewDigest: request.CasesReviewDigest, DevelopmentRunID: request.DevelopmentRunID, TestPackagesArtifactID: request.TestPackagesArtifactID, ProductRunID: request.ProductRunID, ProductReviewDigest: request.ProductReviewDigest,
+		Language:       string(locale.Request(c.Request)),
+		IssueID:        issue.ID, WorkflowID: request.WorkflowID, Rerun: request.Rerun, TriggerUserID: triggerUserID,
+		Clarification:  request.Clarification,
 		WorkspaceRunID: dispatchConversationWorkspace(h.deps, c.Request, triggerUserID, issue.ProjectID),
 	}
 	var restoreErr error
@@ -394,7 +384,7 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	}
 	// Recheck the actual caller's access to preserved source references too.
 	// Selecting another responsible user never grants the caller their access.
-	sourceIDs := []string{req.ProductRunID, req.TechnicalRunID, req.CasesRunID, req.DevelopmentRunID}
+	var sourceIDs []string
 	for _, id := range req.InputRunIDs {
 		sourceIDs = append(sourceIDs, id)
 	}

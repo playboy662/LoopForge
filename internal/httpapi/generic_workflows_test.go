@@ -765,8 +765,8 @@ func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
 			t.Fatalf("legacy start accepted %s", id)
 		}
 	}
-	if _, exists := s.Workflow(repo.DeliveryTestingID(p.ID)); exists || len(s.Runs()) != 0 {
-		t.Fatal("rejected use created QA or a run")
+	if len(s.Runs()) != 0 {
+		t.Fatal("rejected use created a run")
 	}
 }
 
@@ -797,19 +797,20 @@ func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
 	}
 	list := requestEmptyJSON[[]domain.WorkflowDefinition](t, h, http.MethodGet, "/api/workflows", 200)
 	count := 0
+	listed := map[string]bool{}
 	for _, wf := range list {
-		if repo.IsProjectTestingStage(wf) {
-			t.Fatal("leaked private stage")
-		}
 		if wf.Generic {
 			count++
-			if wf.ID != main && !repo.IsDeliveryStage(wf.ID) {
-				t.Fatalf("leaked %s", wf.ID)
-			}
+			listed[wf.ID] = true
 		}
 	}
-	if count != 6 {
-		t.Fatal("missing or duplicated 00–05")
+	if count != len(s.GenericTemplates()) {
+		t.Fatal("templates were hidden or duplicated")
+	}
+	for _, template := range s.GenericTemplates() {
+		if !listed[template.Workflow.ID] {
+			t.Fatalf("template %s was hidden", template.Workflow.ID)
+		}
 	}
 	for _, source := range []string{"local", "gongfeng"} {
 		bug := domain.Issue{ID: "bug-" + source, Source: source, Kind: "issue", ProjectID: "alpha", Title: "Bug"}

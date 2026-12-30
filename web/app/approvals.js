@@ -38,20 +38,9 @@ function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),sm
     return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" ${attrs}>重试本节点</button><button class="button danger-outline${size}" data-decline-retry="${escapeHTML(runId)}" ${attrs}>不重试</button>`;
   }
   const target=reworkTarget(node,nodes,run?.workflowSnapshot);
-  const short=!!node?.reviewSource||['delivery','testing'].includes(deliveryReviewStage(run));
-  const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${short?'退回'+(nodeId==='accept'&&target.id==='receive'?'验收准备':escapeHTML(target.name)):lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
-  const product=node?.id==='review'&&node.type==='approval'&&deliveryReviewStage(run)==='product';
+  const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
-  const retry=`<button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>`;
-  if(deliveryReviewStage(run)==='testing'&&nodeId==='test')return retry.replace(retryLabel,'补充信息并重新测试')+rework+`<details><summary>其他处理方式</summary><button class="button ghost" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">放行当前步骤，继续核验测试结果</button></details>`;
-  if(deliveryReviewStage(run)==='delivery'&&nodeId==='accept')return `<button class="button primary" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">验收通过，进入合并流程</button>`+rework;
-  if(node?.reviewSource){
-    const technical=originalStageGate(node)&&node.reviewSource==='technical'&&target?.id!=='technical'&&(nodes||[]).some(n=>n.id==='technical');
-    const revise=technical?`<button type="button" class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="technical" data-target-name="技术方案">退回技术方案</button>`:'';
-    return `<button type="button" class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认清单并通过</button>`+revise+rework;
-  }
-  if(product)return rework+`<details><summary>重新执行审核步骤</summary>${retry}</details>`;
-  return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button>${retry}${rework}`;
+  return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button><button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
 }
 // approvalWaitReason 说明人工门禁为什么停下：哪些上一步已完成待检查、确认后继续哪一步、
 // 不通过打回到哪一步，以及节点配置的「确认要求」。中文与 internal/domain/approval_reason.go、
@@ -82,161 +71,33 @@ function approvalWaitReason(run,nodeId){
   if(instructions)en+=` Approval requirements: ${instructions}`;
   return lfT(zh,en);
 }
-// Only delivery templates and their project copies share these artifact contracts.
-function deliveryReviewStage(run){
-  const wf=run?.workflowSnapshot;
-  const ids=[wf?.id||run?.workflowId,...(wf?.tags||[]).filter(t=>t.startsWith('generic-source:')).map(t=>t.slice(15))];
-  for(const id of ids){
-    const stage=/^generic-full-delivery-(product|architecture|development|testing|delivery)$/.exec(id)?.[1];
-    if(stage)return stage;
-  }
-  return '';
-}
-function deliveryReviewTitle(stage,a){
-  const titles={
-    product:{'prototype.html':'查看交互原型','prd.md':'查看需求说明'},
-    architecture:{'architecture.md':'实现方案','schema.md':'数据设计','cases.md':'测试用例'},
-    development:{'implementation.md':'开发完成情况','build.md':'构建结果'},
-    testing:{'tests.md':'测试报告','defects.md':'发现的问题'},
-    delivery:{'prd.md':'功能清单','cases.md':'验收用例','acceptance.md':'验收报告','tests.md':'测试报告'},
-  };
-  const name=String(a.path||a.name||'').split('/').pop();
-  return Object.hasOwn(titles[stage]||{},name)?titles[stage][name]:'';
-}
-function deliveryReviewSummary(run,id){
-  const step=run.nodes?.[id];
-  if(!['succeeded','waiting_approval'].includes(step?.status))return '';
-  return String(step.gateResult?.summary||'').trim();
-}
-// 产品、技术和用例审核必须整批交接。用同轮原件核对清单，不能从预览按钮推断保留项。
-function fullReviewManifest(run,node){
-  const source=run.nodes[node.reviewSource],batch=source?.reviewBatch;
-  if(source?.status!=='succeeded'||!['product','technical','cases'].includes(batch?.kind)||batch.accepted||
-     !batch.digest||!Array.isArray(batch.files))return '';
-  const originals=(run.artifacts||[]).filter(a=>a.nodeId===node.reviewSource&&a.attempt===source.attempt&&!a.stale);
-  const refs=new Map(batch.files.map(f=>[f?.id,f?.sha256]));
-  if(refs.size!==batch.files.length||originals.length!==refs.size)return '';
-  if(batch.kind==='product'){
-    if(!originals.some(a=>a.path?.startsWith('delivery/confirmed/prototypes/'))||
-       !originals.some(a=>a.path?.startsWith('delivery/confirmed/requirements/')))return '';
-  }else if(batch.kind==='cases'){
-    if(!originals.length||originals.some(a=>a.runId!==run.id||!/^delivery\/confirmed\/cases\/(?!\.)(?!.*\/[.\/])[^\\:\r\n]+\.md$/.test(a.path)))return '';
-  }else{
-    // 只有明确声明无数据库变更时才允许没有 SQL，技术说明仍须完整交接。
-    if(originals.some(a=>a.runId!==run.id||!/^delivery\/confirmed\/(technical\/.+\.md|sql\/.+\.sql)$/.test(a.path)))return '';
-    if(originals.some(a=>a.path.startsWith('delivery/confirmed/sql/'))===(batch.noDatabaseChange===true))return '';
-  }
-  for(const a of originals){
-    if(!a.id||!a.sha256||refs.get(a.id)!==a.sha256)return '';
-    refs.delete(a.id);
-  }
-  return JSON.stringify([run.id,node.id,approvalExpectation(run,node.id),source.attempt,batch.kind,!!batch.noDatabaseChange,batch.digest,batch.files]);
-}
-function reviewBatchHTML(run,node,actions){
-  const source=run.nodes[node.reviewSource],batch=source?.reviewBatch;
-  const full=['product','technical','cases'].includes(batch?.kind),manifest=full?fullReviewManifest(run,node):'';
-  const files=full&&!manifest?null:batch?.files?.map(ref=>(run.artifacts||[]).find(a=>a.id===ref.id&&a.nodeId===node.reviewSource&&a.attempt===source.attempt&&a.sha256===ref.sha256&&!a.stale));
-  if(failedReviewPreviews.has(run)||source?.status!=='succeeded'||!files||batch.accepted||files.some(a=>!a)||(!files.length&&!batch.noDatabaseChange)){
-    return '<p role="alert">无法核对本轮原件，请检查查看权限和文件版本。</p>'+actions.replace(/<button[^>]*data-approve=[^>]*>.*?<\/button>/g,'');
-  }
-  const roles={product:['design','prototype'],technical:['database','architecture'],cases:['cases']};
-  const notes=[...new Set((roles[batch.kind]||[]).map(id=>deliveryReviewSummary(run,id)).filter(Boolean))];
-  const template=document.createElement('template');
-  const markdown=notes.join('\n\n').replace(/!?\[([^\]\n]+)\]\(([^)\n]+)\)/g,(_,label,path)=>{
-    const file=files.find(a=>a.path===path);
-    return file?label+'（'+file.path.slice('delivery/confirmed/'.length)+'）':label;
-  });
-  template.innerHTML=renderMarkdown(markdown,{copyCode:false});
-  template.content.querySelectorAll('a,button,img,iframe,script,input').forEach(el=>el.replaceWith(el.textContent));
-  const rows=files.sort((a,b)=>Number(isHTMLArtifact(b))-Number(isHTMLArtifact(a))).map(a=>{
-    const [role,...parts]=a.path.split('/').slice(2);
-    const label={prototypes:'体验原型',requirements:'需求说明',sql:'SQL 原件',technical:'技术说明',cases:'测试用例'}[role];
-    const path=escapeHTML((label||role)+' · '+parts.join('/'));
-    return `<div class="review-file">${full?'':`<label><input type="checkbox" checked data-keep="${escapeHTML(a.id)}" data-sha="${escapeHTML(a.sha256)}"> 保留</label>`}<button type="button" class="button ${isHTMLArtifact(a)?'primary':'ghost'} small" data-review-run="${escapeHTML(run.id)}" data-review-artifact="${escapeHTML(a.id)}">${path}</button></div>`;
-  }).join('');
-  const question=run.nodes[node.id]?.gateResult?.actionRequired;
-  const scope=batch.kind==='product'?(run.executionContext?.parentRunId?'审核通过后交回完整交付流程。':'本次仅确认产品设计，审核通过后不会自动开始开发。'):'';
-  const manifestData=full?` data-full-manifest="${escapeHTML(manifest)}"`:'';
-  return `<section class="delivery-review"${manifestData} data-batch="${escapeHTML(batch.digest)}" data-expected="${escapeHTML(JSON.stringify(approvalExpectation(run,node.id)))}">
-    ${batch.kind==='technical'&&batch.noDatabaseChange?'<p>无数据库变更。</p>':''}
-    ${batch.kind==='cases'?'<p>请核对业务场景和预期结果。用例尚未执行。</p>':''}
-    ${rows}<div class="markdown-body">${template.innerHTML}</div>
-    ${question?'<p>'+escapeHTML(question)+'</p>':''}
-    ${scope?`<p>${scope}</p>`:full?'':'<p>仅保留勾选的原件，未选文件将删除。</p>'}
-    ${actions}<details><summary>审核要求与记录</summary>${approvalQuestionHTML(run.nodes[node.id],run,node,node.id)}${humanGateSectionsHTML(run.nodes[node.id])}</details></section>`;
-}
+
 function reviewSelection(button){
-  const product=button?.closest('[data-product-package]');
-  if(product){
-    const run=cachedRun(button.dataset.approve);
-    const node=run?.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
-    const version=configuredOriginalGate(run,node)?configuredReviewVersion(run,node):originalStageGate(node)?stageReviewVersion(run,node):productReviewVersion(run);
-    if(!button.isConnected||button.disabled||!run||!product.dataset.version||product.dataset.version!==version){
-      throw new Error(lfT('送审原件已变化，请刷新后重新核对。','Review files changed. Refresh and check again.'));
-    }
+  const panel=button?.closest('[data-workflow-review]');
+  if(!panel)return {};
+  const run=cachedRun(button.dataset.approve);
+  const node=run?.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
+  if(!button.isConnected||button.disabled||!run||!panel.dataset.version||panel.dataset.version!==configuredReviewVersion(run,node)){
+    throw new Error(lfT('送审原件已变化，请刷新后重新核对。','Review files changed. Refresh and check again.'));
   }
-  const panel=button?.closest('[data-batch]');
-  if(button?.closest('.ap-card')&&(!button.isConnected||!approvalListReady||
-     (panel&&!approvalCardAllowed(button.dataset.approve,button.dataset.node)))){
+  if(nodeDecisionBlock(run,node.id)||(button.closest('.ap-card')&&(!approvalListReady||!approvalCardAllowed(run.id,node.id)))){
     throw new Error(lfT('审核清单或权限已变化，请刷新后重新核对。','The review or your permissions changed. Refresh and check again.'));
   }
-  if(product){
-    const run=cachedRun(button.dataset.approve),node=run.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
-    if(configuredOriginalGate(run,node)||originalProductGate(node)||originalStageGate(node)){
-      if(nodeDecisionBlock(run,node.id)||
-         (button.closest('.ap-card')&&!approvalCardAllowed(run.id,node.id)))throw new Error(lfT('审核清单或权限已变化，请刷新后重新核对。','The review or your permissions changed. Refresh and check again.'));
-      const batch=run.nodes[node.reviewSource].reviewBatch;
-      return {expected:approvalExpectation(run,node.id),review:{digest:batch.digest,files:batch.files.map(({id,sha256})=>({id,sha256}))}};
-    }
-  }
-  if(!panel)return {};
-  if(panel.hasAttribute('data-full-manifest')){
-    const run=cachedRun(button.dataset.approve),node=run?.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
-    const manifest=node&&fullReviewManifest(run,node);
-    if(!manifest||panel.dataset.fullManifest!==manifest)throw new Error('审核清单已变化，请刷新后重新核对。');
-    const batch=run.nodes[node.reviewSource].reviewBatch;
-    if(batch.kind==='cases'&&nodeDecisionBlock(run,node.id))throw new Error(lfT('当前无权审核这批用例。','You cannot approve these test cases.'));
-    return {expected:approvalExpectation(run,node.id),review:{digest:batch.digest,files:batch.files.map(({id,sha256})=>({id,sha256}))}};
-  }
-  return {expected:JSON.parse(panel.dataset.expected),review:{digest:panel.dataset.batch,files:Array.from(panel.querySelectorAll('[data-keep]:checked'),el=>({id:el.dataset.keep,sha256:el.dataset.sha}))}};
+  const batch=run.nodes[node.reviewSource].reviewBatch;
+  return {expected:approvalExpectation(run,node.id),review:{digest:batch.digest,files:batch.files.map(({id,sha256})=>({id,sha256}))}};
 }
-// The legacy product gate freezes the package, not the set of ancestor files.
-// Native reviewSource batches keep their own manifest and approval protocol.
-function packagedProductGate(run,node){
-  const wf=run?.workflowSnapshot;
-  return node?.id==='product-approval'&&node.type==='approval'&&!node.reviewSource&&
-    wf?.edges?.some(e=>e.target===node.id&&e.source==='product-check')&&
-    wf.nodes?.some(n=>n.id==='product-check'&&n.artifactOutputs?.some(a=>a.name==='product-package'));
-}
-function productReviewInputs(run){
-  return [['product-check','product-package'],['product-draft','product-package'],['ui','ui-evidence'],['start','flow']].map(([id,name])=>{
-    const step=run.nodes?.[id];
-    const files=(run.artifacts||[]).filter(a=>a.nodeId===id&&a.name===name&&!a.stale&&a.attempt===step?.attempt);
-    const a=files[0];
-    if(step?.status!=='succeeded'||!step.attempt||files.length!==1||a.runId!==run.id||!a.id||!a.sha256||a.size>ARTIFACT_PREVIEW_MAX_BYTES)return null;
-    return [a.id,a.sha256,a.attempt];
-  });
-}
-// The check owns the manifest, but each original belongs to its own producer.
-// Deleted workflow steps and earlier attempts remain in run history.
-function originalProductGate(node){
-  return node?.type==='approval'&&node.id==='product-approval'&&node.reviewSource==='product-check';
-}
-function originalStageGate(node){
-  return node?.type==='approval'&&((node.id==='technical-approval'&&node.reviewSource==='technical')||
-    (node.id==='test-plan-approval'&&node.reviewSource==='testplan'));
-}
+
 function reviewDocumentType(path='',media=''){
   return path.endsWith('.md')&&media==='text/markdown'||(path.endsWith('.sql')||path.endsWith('.txt'))&&media==='text/plain'||path.endsWith('.html')&&media==='text/html'||path.endsWith('.json')&&media==='application/json';
 }
 function configuredOriginalGate(run,node){
-  return node?.type==='approval'&&run?.nodes?.[node.reviewSource]?.reviewBatch?.kind==='workflow-originals';
+  return node?.type==='approval'&&!!node.reviewSource;
 }
 function configuredReviewFiles(run,node,accepted=false){
   if(!configuredOriginalGate(run,node))return null;
-  const source=run.nodes[node.reviewSource],batch=source.reviewBatch;
+  const source=run.nodes[node.reviewSource],batch=source?.reviewBatch;
   const specs=declaredReviewDocuments(run,node);
-  if(!specs||source.status!=='succeeded'||!source.attempt||!!batch.accepted!==accepted||!batch.digest||!Array.isArray(batch.files)||new Set(batch.files.map(f=>f.id)).size!==batch.files.length)return null;
+  if(!specs||batch?.kind!=='workflow-originals'||source?.status!=='succeeded'||!source.attempt||!!batch.accepted!==accepted||!batch.digest||!Array.isArray(batch.files)||new Set(batch.files.map(f=>f.id)).size!==batch.files.length)return null;
   const result=[];
   for(const [producer,name,path,type,required] of specs){
     const state=run.nodes[producer];
@@ -282,180 +143,26 @@ function declaredReviewDocuments(run,node){
     if(matches.length!==1||typeof a.path!=='string'||a.path.length>450||/^\//.test(a.path)||/[\\:\x00\r\n*?\[]/.test(a.path)||a.path.split('/').some(p=>!p||p==='.'||p==='..')||
        !reviewDocumentType(a.path,a.mediaType)||paths.has(a.path)||outputs.some(o=>o.name!==ref.name&&o.path===a.path))return null;
     paths.add(a.path);
-    if(run.nodes?.[node.reviewSource]?.reviewBatch?.noDatabaseChange===true&&node.id==='technical-approval'&&ref.nodeId==='database'&&ref.name==='database-ddl')continue;
     selected.push([ref.nodeId,ref.name,a.path,a.mediaType,!!a.required]);
   }
   return selected.length?selected:null;
 }
-function originalStageFiles(run,node,accepted=false){
-  const source=run.nodes?.[node?.reviewSource],batch=source?.reviewBatch;
-  const technical=node?.id==='technical-approval';
-  if(!originalStageGate(node)||source?.status!=='succeeded'||!source.attempt||
-     batch?.kind!==(technical?'technical-originals':'case-originals-v2')||!!batch.accepted!==accepted||
-     !batch.digest||!Array.isArray(batch.files))return null;
-  const specs=technical?[
-    ['database','database-design','dba/表设计.md','text/markdown'],
-    ...(batch.noDatabaseChange===true?[]:[['database','database-ddl','dba/建表.sql','text/plain']]),
-    ['database','database-evidence','dba/evidence.json','application/json'],
-    ['technical','technical-evidence','tech/evidence.json','application/json'],
-  ]:[['testplan','test-plan','testplan/测试用例.md','text/markdown'],['testplan','test-plan-evidence','testplan/evidence.json','application/json']];
-  if(node.reviewDocuments?.length){
-    const selected=declaredReviewDocuments(run,node);
-    if(!selected)return null;
-    for(const [producer,name,path,type] of selected){
-      const existing=specs.find(s=>s[0]===producer&&s[1]===name);
-      if(existing){if('.loopforge-delivery/draft/'+existing[2]!==path||existing[3]!==type)return null}
-      else specs.push([producer,name,path,type,path]);
-    }
-  }
-  if(batch.files.length!==specs.length||new Set(batch.files.map(f=>f.id)).size!==specs.length)return null;
-  if(technical&&batch.noDatabaseChange===true&&(run.artifacts||[]).some(a=>a.nodeId==='database'&&a.name==='database-ddl'&&a.attempt===run.nodes.database?.attempt&&!a.stale))return null;
-  const files=[];
-  for(const [i,[producer,name,path,type,declaredPath]] of specs.entries()){
-    const state=run.nodes[producer],ref=batch.files[i];
-    if(!run.workflowSnapshot?.nodes?.some(n=>n.id===producer)||state?.status!=='succeeded'||!Number.isSafeInteger(state.attempt)||state.attempt<1)return null;
-    const candidates=(run.artifacts||[]).filter(a=>a.nodeId===producer&&a.name===name&&a.attempt===state.attempt&&!a.stale);
-    const a=candidates[0];
-    if(candidates.length!==1||!a.id||!a.sha256||a.id!==ref?.id||a.sha256!==ref.sha256||a.runId!==run.id||a.path!==(declaredPath||'.loopforge-delivery/draft/'+path)||a.mediaType!==type||a.repositoryDir||!Number.isSafeInteger(a.size)||a.size<1||a.size>ARTIFACT_PREVIEW_MAX_BYTES||(run.artifacts||[]).filter(f=>f.id===a.id).length!==1)return null;
-    files.push(a);
-  }
-  return files;
-}
-function stageReviewVersion(run,node){
-  if(!run||!node||!runAcceptsApproval(run)||run.nodes?.[node.id]?.status!=='waiting_approval')return '';
-  const files=originalStageFiles(run,node),batch=run.nodes?.[node.reviewSource]?.reviewBatch;
-  return files?JSON.stringify([approvalIdentity(),run.id,node.id,approvalExpectation(run,node.id),batch.kind,batch.digest,!!batch.noDatabaseChange,node.reviewDocuments,files.map(a=>[a.id,a.sha256,a.attempt,a.size,a.nodeId,a.name,a.path,a.mediaType])]):'';
-}
-async function stageReviewDocuments(run,node){
-  const files=originalStageFiles(run,node);
-  if(!files)throw new Error('Invalid stage originals');
-  const texts=await Promise.all(files.map(async a=>{
-    const res=await fetch(runArtifactURL(run.id,a.id),{cache:'no-store',redirect:'error'});
-    if(!res.ok)throw new Error('Missing stage original');
-    const bytes=await res.arrayBuffer();
-    if(bytes.byteLength!==a.size)throw new Error('Changed stage original');
-    return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  }));
-  if(node.reviewDocuments?.length){
-    const selected=declaredReviewDocuments(run,node);
-    if(!selected)throw new Error('Invalid display originals');
-    return selected.map(([producer,name,path,type])=>{
-      const index=files.findIndex(a=>a.nodeId===producer&&a.name===name&&a.path===path&&a.mediaType===type);
-      if(index<0||!texts[index].trim())throw new Error('Missing display original');
-      return {title:path.split('/').pop(),source:texts[index],markdown:type==='text/markdown',sql:path.endsWith('.sql')};
-    });
-  }
-  const labels={'database-design':'表设计','database-ddl':'SQL 原件','technical-evidence':'技术方案','test-plan':'测试用例'};
-  return files.flatMap((a,i)=>labels[a.name]?[{title:labels[a.name],source:a.mediaType==='application/json'?JSON.stringify(JSON.parse(texts[i]),null,2):texts[i]}]:[]);
-}
-function originalProductInputs(run){
-  const source=run.nodes?.['product-check'],batch=source?.reviewBatch;
-  const current=id=>run.workflowSnapshot?.nodes?.some(n=>n.id===id)&&
-    run.nodes[id]?.status==='succeeded'&&Number.isSafeInteger(run.nodes[id].attempt)&&run.nodes[id].attempt>0;
-  if(!current('product-check')||batch?.kind!=='product-originals'||batch.accepted||
-     !batch.digest||!Array.isArray(batch.files)||batch.files.length!==(batch.noUI===true?1:2))return null;
-  const gate=run.nodes['product-approval'];
-  if(!runAcceptsApproval(run)||gate?.status!=='waiting_approval'||!Number.isSafeInteger(gate.attempt)||gate.attempt<=0)return null;
-  if(batch.noUI&&(run.artifacts||[]).some(a=>a.nodeId==='ui'&&a.name==='prototype'&&a.attempt===run.nodes.ui?.attempt&&!a.stale))return null;
-  const inputs=[];
-  for(const [i,ref] of batch.files.entries()){
-    const [id,name,path,type]=i===0?['product-stage','product','product/PRD.md','text/markdown']:['ui','prototype','prototype/index.html','text/html'];
-    if(!current(id)||!ref?.id||!ref.sha256)return null;
-    const files=(run.artifacts||[]).filter(a=>a.nodeId===id&&a.attempt===run.nodes[id].attempt&&!a.stale&&a.name===name);
-    const a=files[0];
-    if(files.length!==1||a.runId!==run.id||a.id!==ref.id||a.sha256!==ref.sha256||
-       a.path!=='.loopforge-delivery/draft/'+path||a.mediaType!==type||a.repositoryDir||
-       !Number.isSafeInteger(a.size)||a.size<=0||a.size>ARTIFACT_PREVIEW_MAX_BYTES||
-       run.artifacts.filter(f=>f.id===a.id).length!==1)return null;
-    inputs.push([a.id,a.sha256,a.attempt,a.size]);
-  }
-  return inputs;
-}
-function productReviewVersion(run){
-  if(!run)return '';
-  if(originalProductGate(run.workflowSnapshot?.nodes?.find(n=>n.id==='product-approval'))){
-    const files=originalProductInputs(run),source=run.nodes['product-check'];
-    return files?JSON.stringify([approvalIdentity(),run.id,approvalExpectation(run,'product-approval'),source.attempt,source.reviewBatch.digest,files]):'';
-  }
-  return JSON.stringify([approvalIdentity(),run.id,approvalExpectation(run,'product-approval'),productReviewInputs(run)]);
-}
-async function productReviewDocuments(run){
-  const check=ok=>{if(!ok)throw new Error('Invalid product review')};
-  const utf8=new TextEncoder();
-  const originals=originalProductGate(run.workflowSnapshot?.nodes?.find(n=>n.id==='product-approval'));
-  const inputs=originals?originalProductInputs(run):productReviewInputs(run);
-  check(inputs?.every(Boolean));
-  const texts=await Promise.all(inputs.map(async ([id,,,size])=>{
-    const res=await fetch(runArtifactURL(run.id,id),{cache:'no-store',redirect:'error'});
-    check(res.ok);
-    const bytes=await res.arrayBuffer();
-    check(bytes.byteLength<=ARTIFACT_PREVIEW_MAX_BYTES);
-    check(!originals||bytes.byteLength===size);
-    return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  }));
-  if(originals){
-    const [prd,html]=texts;
-    check(prd.trim());
-    const docs=[{title:lfT('需求说明','Requirements'),source:prd}];
-    if(html!==undefined){
-      check(/<html\b/i.test(html)&&/<body\b/i.test(html));
-      docs.push({title:lfT('体验原型','Interactive prototype'),source:html,html:true});
-    }
-    return docs;
-  }
-  const [pack,draft,ui,flow]=texts.map(text=>JSON.parse(text));
-  // Compare the displayed package with its frozen records. The server verifies
-  // original bytes and their digests when accepting the approval.
-  const canonical=v=>Array.isArray(v)?'['+v.map(canonical).join(',')+']':
-    v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);
-  const {productUIDigest,uiDocuments,...body}=pack;
-  const {productDigest}=draft;
-  check(canonical(body)===canonical({...draft,ui})&&
-    ui.productDigest===productDigest&&ui.flowId===draft.flowId);
-  const prd=pack.documents?.product;
-  check(typeof prd==='string'&&prd.trim()&&Object.keys(draft.documents).length===1&&ui.status==='ready');
-  const owner=run.executionContext?.workspaceRunId||run.id;
-  check(flow.flowId&&flow.flowId===draft.flowId&&flow.workspaceRunId===owner&&
-    ui.identity?.sourceRunId===run.id&&ui.identity.workspaceRunId===owner&&ui.identity.issueKey===flow.issueKey);
-  const docs=[{title:lfT('需求说明','Requirements'),source:prd}];
-  const ids=ui.acceptanceIds,items=ui.interactionEvidence;
-  check(Array.isArray(ids)&&Array.isArray(items)&&flow.issueKey);
-  if(ui.uiRequired===false){
-    check(ui.reason?.trim()&&uiDocuments&&!Array.isArray(uiDocuments)&&typeof uiDocuments==='object'&&Object.keys(uiDocuments).length===0&&!ids.length&&!items.length);
-    return docs;
-  }
-  const html=uiDocuments.prototype;
-  check(ui.uiRequired===true&&Object.keys(uiDocuments).length===1&&typeof html==='string'&&utf8.encode(html).length<250000&&/<html\b/i.test(html)&&/<body\b/i.test(html));
-  const digest=ui.prototype?.sha256,generation=ui.prototype?.generation;
-  const matches=v=>v?.prototypeSha256===digest&&v.generation===generation;
-  const receipts=ui.verification?.browser?.receipts;
-  check(Array.isArray(receipts)&&receipts.every((r,i)=>Number.isSafeInteger(r.sequence)&&
-    r.sequence>(i?receipts[i-1].sequence:0)&&r.sha256===digest&&r.generation===generation&&r.action?.trim()&&
-    (r.visibleText?.trim()||r.controls?.length))&&[1280,1600].every(w=>receipts.some(r=>r.viewport?.width===w)));
-  const sequences=new Set(receipts.map(r=>r.sequence));
-  check(typeof digest==='string'&&digest.length===64&&Number.isInteger(generation)&&generation>0&&matches(ui.verification?.browser)&&
-    ids.length&&new Set(ids).size===ids.length&&ids.every(id=>draft.product.acceptance.some(a=>a.id===id)&&items.some(i=>i.acceptanceId===id))&&
-    items.every(i=>ids.includes(i.acceptanceId)&&matches(i)&&i.action?.trim()&&i.result?.trim()&&i.verificationStatus?.trim()&&
-      Array.isArray(i.evidenceSequences)&&i.evidenceSequences.length&&i.evidenceSequences.every(n=>sequences.has(n))));
-  docs.push({title:lfT('体验原型','Interactive prototype'),source:html,html:true});
-  return docs;
-}
-function bindProductPackage(panel){
+
+function bindConfiguredReview(panel){
   if(panel.dataset.bound)return;
   panel.dataset.bound='1';
-  const run=cachedRun(panel.dataset.productPackage),list=panel.querySelector('[data-product-documents]');
+  const run=cachedRun(panel.dataset.workflowReview),list=panel.querySelector('[data-review-documents]');
   const accept=panel.querySelector('[data-approve]');
-  const nodeId=panel.dataset.originalGate||'product-approval';
+  const nodeId=panel.dataset.originalGate;
   const definition=value=>value?.workflowSnapshot?.nodes?.find(n=>n.id===nodeId);
-  const configured=configuredOriginalGate(run,definition(run)),stage=originalStageGate(definition(run));
-  const version=value=>configured?configuredReviewVersion(value,definition(value)):stage?stageReviewVersion(value,definition(value)):productReviewVersion(value);
-  const current=()=>panel.isConnected&&panel.dataset.version&&panel.dataset.version===version(cachedRun(panel.dataset.productPackage));
+  const version=value=>configuredReviewVersion(value,definition(value));
+  const current=()=>panel.isConnected&&panel.dataset.version&&panel.dataset.version===version(cachedRun(panel.dataset.workflowReview));
   const fail=()=>{
     if(accept)accept.disabled=true;
     list.textContent=lfT('无法核对本轮送审原件，请刷新或退回补齐。','Cannot verify the current originals. Refresh or request revisions.');
   };
   if(!run||!current())return fail();
-  (configured?configuredReviewDocuments(run,definition(run)):stage?stageReviewDocuments(run,definition(run)):productReviewDocuments(run)).then(docs=>{
+  configuredReviewDocuments(run,definition(run)).then(docs=>{
     if(!current())return fail();
     list.replaceChildren();
     for(const doc of docs){
@@ -491,7 +198,6 @@ function bindProductPackage(panel){
       };
       list.append(button);
     }
-    if(!configured&&!stage&&docs.length===1)list.append(lfT('本轮不涉及界面。','No UI is required for this review.'));
     if(accept){
       // The run detail normally posts directly. Use the same expected attempt
       // and stale-card check as the approval inbox for this package.
@@ -501,135 +207,11 @@ function bindProductPackage(panel){
   }).catch(fail);
 }
 
-function deliveryReviewHTML(run,node,nr,actions){
-  if(configuredOriginalGate(run,node)&&nr?.status==='waiting_approval'&&!run.pauseRequested&&!turnsExhausted(nr)){
-    return `<section data-product-package="${escapeHTML(run.id)}" data-original-gate="${escapeHTML(node.id)}" data-version="${escapeHTML(configuredReviewVersion(run,node))}">${approvalQuestionHTML(nr,run,node,node.id)}<div class="approval-artifacts" data-product-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>${actions.replace('data-approve=', 'disabled data-approve=')}${humanGateSectionsHTML(nr)}</section>`;
-  }
-  if(originalStageGate(node)&&nr?.status==='waiting_approval'&&!run.pauseRequested&&!turnsExhausted(nr)){
-    return `<section data-product-package="${escapeHTML(run.id)}" data-original-gate="${escapeHTML(node.id)}" data-version="${escapeHTML(stageReviewVersion(run,node))}">
-      <div class="approval-artifacts" data-product-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>
-      ${actions.replace('data-approve=', 'disabled data-approve=')}${humanGateSectionsHTML(nr)}</section>`;
-  }
-  if((originalProductGate(node)||packagedProductGate(run,node))&&nr?.status==='waiting_approval'&&!run.pauseRequested&&!turnsExhausted(nr)){
-    return `<section data-product-package="${escapeHTML(run.id)}" data-version="${escapeHTML(productReviewVersion(run))}">
-      ${approvalQuestionHTML(nr,run,node,node.id)}
-      <div class="approval-artifacts" data-product-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>
-      ${actions.replace('data-approve=', 'disabled data-approve=')}${humanGateSectionsHTML(nr)}</section>`;
-  }
-  if(node?.reviewSource&&!run.pauseRequested&&nr?.status==='waiting_approval')return reviewBatchHTML(run,node,actions);
-  const stage=deliveryReviewStage(run);
-  if(!stage||!node||run.pauseRequested||turnsExhausted(nr)||nr?.status!=='waiting_approval')return '';
-  if(stage==='testing'&&node.id==='test'){
-    const ask=nr.gateResult?.actionRequired||nr.gateResult?.reason;
-    const pending=run.executionContext?.parentRunId?'测试结果通过核验后，由完整交付流程继续。':'本次只执行测试，结束后不会自动进入 05 验收。';
-    return `<section class="delivery-review"><b>04 功能测试 · 测试未完成，等待处理</b>
-      ${ask?`<p>${escapeHTML(ask)}</p>`:'<p>尚无具体补测说明，请核对本轮执行记录。</p>'}
-      <p>${nodeDecisionBlock(run,node.id)?'请有权限的处理人核对测试阻塞。':'请核对阻塞原因，补充信息后重新测试。'}${pending}</p>
-      ${actions}<details><summary>原始说明与测试记录</summary>${approvalQuestionHTML(nr,run,node,node.id)}${approvalReviewLinksHTML(run,node)}${humanGateSectionsHTML(nr)}</details></section>`;
-  }
-  if(stage==='delivery'&&node.id==='accept'){
-    const labels={'delivery/development.json':'受测提交','delivery/results.json':'实测结果','delivery/routing.json':'测试结论'};
-    const evidence=run.approvalOnly?[]:(run.artifacts||[]).filter(a=>!a.stale&&(labels[a.path]||a.path?.startsWith('delivery/confirmed/')));
-    const links=evidence.map(a=>`<button class="button ghost small" data-review-run="${escapeHTML(run.id)}" data-review-artifact="${escapeHTML(a.id)}">${escapeHTML(labels[a.path]||a.path.slice(19))}</button>`).join('');
-    const ready=run.nodes.environment?.status==='succeeded';
-    return `<section class="delivery-review"><b>05 最终验收 · 等待授权人核对受测版本</b>
-      <p>${ready?'验收环境检查已完成。':'当前页面没有可核实的环境检查记录。'}${links?'请核对以下交接材料和实际功能。':'本页暂无可查看的受测文件，请先核实测试运行和实际环境。'}</p>
-      <div class="approval-artifacts">${links}</div>
-      ${!run.approvalOnly&&runPreviewDeclared(run)?`<button type="button" class="button ghost small" data-delivery-preview="${escapeHTML(run.id)}" hidden>打开验收系统</button>`:''}
-      ${actions}<details><summary>验收要求与记录</summary>${approvalQuestionHTML(nr,run,node,node.id)}${humanGateSectionsHTML(nr)}</details></section>`;
-  }
-  const product=stage==='product'&&node.id==='review'&&node.type==='approval';
-  const steps=run.workflowSnapshot?.nodes||[];
-  const upstream=new Set([node.id]);
-  const edges=run.workflowSnapshot?.edges||[];
-  for(const id of upstream)for(const edge of edges)if(edge.target===id)upstream.add(edge.source);
-  if(!edges.length)for(const step of steps.slice(0,steps.findIndex(n=>n.id===node.id)))upstream.add(step.id);
-  const current=[],records=[],history=[],other=[];
-  for(const step of steps){
-    if(!upstream.has(step.id))continue;
-    const state=run.nodes?.[step.id];
-    const files=(run.artifacts||[]).filter(a=>a.nodeId===step.id);
-    const groups=nodeArtifactGroups(files,state||{});
-    history.push(...groups.history,...groups.retrospectives);
-    for(const a of groups.current){
-      if(!state||!(step.id===node.id||state.status==='succeeded'))history.push(a);
-      else if(/(^|\/)decision\.md$/.test(a.path))records.push(a);
-      else if(deliveryReviewTitle(stage,a)&&(!product||['design','prototype'].includes(a.nodeId)))current.push(a);
-      else other.push(a);
-    }
-  }
-  const button=(a,label,primary=false)=>`<button type="button" class="button ${primary?'primary':'ghost'} small" data-review-run="${escapeHTML(run.id)}" data-review-artifact="${escapeHTML(a.id)}" ${product&&a===proto?'data-product-review':''} title="${escapeHTML(a.path||a.name)}">${escapeHTML(label)}</button>`;
-  const group=(title,items)=>items.length?`<details class="approval-evidence"><summary>${title} · ${items.length}</summary><div class="approval-artifacts">${items.map(a=>button(a,[steps.find(n=>n.id===a.nodeId)?.name||a.nodeId,a.attempt?'第 '+a.attempt+' 次':'轮次未知',a.path||a.name].join(' · '))).join('')}</div></details>`:'';
-  const proto=product&&current.find(a=>a.nodeId==='prototype'&&deliveryReviewTitle(stage,a)==='查看交互原型'&&isHTMLArtifact(a));
-  const prd=product&&current.find(a=>a.nodeId==='design'&&deliveryReviewTitle(stage,a)==='查看需求说明');
-  if(product)other.push(...current.filter(a=>a!==proto&&a!==prd));
-  const cases=stage==='architecture'&&node.id==='cases-review';
-  if(cases){
-    const support=current.filter(a=>a.nodeId!=='cases'||deliveryReviewTitle(stage,a)!=='测试用例');
-    other.push(...support);
-    for(const a of support)current.splice(current.indexOf(a),1);
-  }
-  const summaryIds=product?[proto&&'prototype',prd&&'design']:[node.id,...new Set(current.map(a=>a.nodeId))];
-  const summaries=[...new Set(summaryIds.filter(Boolean).map(id=>deliveryReviewSummary(run,id)).filter(Boolean))];
-  const lines=summaries.flatMap(s=>s.split(/\r?\n/)).filter(s=>s.trim());
-  const summary=lines.length?`<b>${product?'本次设计包含':cases?'计划检查的场景与预期':'本次成果'}</b><ul class="callout-findings">${lines.map(s=>`<li>${escapeHTML(s.replace(/^[-*•] +/,''))}</li>`).join('')}</ul>`:'<p>本轮没有提供业务摘要，请查看原件。</p>';
-  const request=String(nr.gateResult?.actionRequired||'').trim();
-  const tech=stage==='architecture'&&['architecture','database','schema-review'].includes(node.id);
-  const preview=['development','delivery'].includes(stage)&&!run.approvalOnly&&runPreviewDeclared(run)
-    ?`<button type="button" class="button ghost small" data-delivery-preview="${escapeHTML(run.id)}" hidden>${stage==='development'?'查看运行预览':'打开验收系统'}</button>`:'';
-  const diff=stage==='development'&&!run.approvalOnly&&run.nodes?.commit?.status==='succeeded'
-    ?`<span data-delivery-diff="${escapeHTML(run.id)}"></span>`:'';
-  const instructions=cases?'这里审核的是测试计划，尚无实测结论。请核对场景和预期，遗漏时退回补充。通过后归档本阶段方案和用例。':tech&&node.id==='architecture'?'请技术审核人核对实现方案和工程规范。通过后继续准备测试用例。':node.taskPrompt||'请核对本轮成果。';
-  const links=product?[proto,prd].filter(Boolean):current;
-  const missing=product?(!proto?'<p role="alert">没有可核对的本轮原型，请检查交付物或退回修改。</p>':'')+(!prd?'<p>本轮需求说明不可用。</p>':''):!links.length?'<p>本轮暂无可预览的成果。</p>':'';
-  const status=product?(proto?'交互原型已做好，可体验页面操作。原型不代表功能已上线。':'产品设计正在等待审核。')+(run.executionContext?.parentRunId?'通过后将交回上级流程。':'通过后归档本阶段成果，不会自动开始开发。'):'';
-  const references=group('技术资料与上下文',other)+group('此前的处理记录',records)+group('历史版本与复盘',history);
-  const original=approvalQuestionHTML(nr,run,node,node.id)+humanGateSectionsHTML(nr);
-  const files=links.map((a,i)=>button(a,cases?'查看测试用例':deliveryReviewTitle(stage,a),!tech&&i===0)).join('');
-  const controls=product&&proto&&!nodeDecisionBlock(run,node.id)?'':actions;
-  return `<div class="delivery-review">
-    ${stage==='delivery'&&node.id==='accept'?'<b>05 最终验收 · 等待授权人核对受测版本</b>':''}
-    ${status?`<p>${status}</p>`:''}${summary}
+function configuredReviewHTML(run,node,nr,actions){
+  if(!configuredOriginalGate(run,node)||nr?.status!=='waiting_approval'||run.pauseRequested||turnsExhausted(nr))return '';
+  return `<section data-workflow-review="${escapeHTML(run.id)}" data-original-gate="${escapeHTML(node.id)}" data-version="${escapeHTML(configuredReviewVersion(run,node))}">${approvalQuestionHTML(nr,run,node,node.id)}<div class="approval-artifacts" data-review-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>${actions.replace('data-approve=', 'disabled data-approve=')}${humanGateSectionsHTML(nr)}</section>`;
+}
 
-    ${product?'<p><b>请重点确认</b>　页面布局是否符合预期、操作是否顺手、业务规则是否正确。</p>':`<p>${escapeHTML(instructions)}</p>`}
-    ${request&&!tech?`<p><b>需要决定的问题</b> ${escapeHTML(request)}</p>`:''}
-    ${missing}<div class="approval-artifacts">${tech?'':files}${preview}</div>
-    <details class="approval-evidence"><summary>${tech?'其他审核资料':'查看审核要求与技术资料'}</summary>
-      ${tech?`<div class="approval-artifacts">${files}</div>`:''}${references}${original}${diff}
-      ${!controls&&product?actions:''}
-    </details>
-    ${tech&&controls?`<details><summary>核对要求并处理</summary>${request?`<p>${escapeHTML(request)}</p>`:''}${controls}</details>`:controls}
-  </div>`;
-}
-// The preview is read-only until the reviewer opens the separate decision controls.
-// Bind the expected attempt to what they actually saw, never a newer cached round.
-function bindProductDecision(host,run,artifact,opener){
-  if(!opener?.hasAttribute('data-product-review')||deliveryReviewStage(run)!=='product')return;
-  const node=run.workflowSnapshot.nodes.find(n=>n.id==='review'&&n.type==='approval');
-  const expected=approvalExpectation(run,'review');
-  if(!node||!runAcceptsApproval(run)||expected?.status!=='waiting_approval'||nodeDecisionBlock(run,'review'))return;
-  const target=reworkTarget(node,run.workflowSnapshot.nodes,run.workflowSnapshot);
-  const bar=document.createElement('details');
-  bar.className='product-decision';
-  bar.setAttribute('data-human-context-root','');
-  bar.innerHTML=`<summary>审核本版原型</summary>
-    <div class="approval-artifacts">${target?`<button type="button" class="button ghost small" data-product-return data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}">需要修改</button>`:''}
-    <button type="button" class="button primary small" data-product-pass>通过产品审核</button></div>`;
-  host.append(bar);
-  bar.onclick=async event=>{
-    const button=event.target.closest('button');
-    if(!button||button.disabled)return;
-    const latest=cachedRun(run.id);
-    if(!latest||!runAcceptsApproval(latest)||nodeDecisionBlock(latest,'review')||
-       JSON.stringify(approvalExpectation(latest,'review'))!==JSON.stringify(expected)||
-       !latest.artifacts?.some(a=>a.id===artifact.id&&!a.stale)){
-      toast('审核内容已变化，请刷新后查看本轮原型。','err');return;
-    }
-    $('#artifactModal').close();
-    if(button.hasAttribute('data-product-return'))await rejectRun(run.id,'review',button);
-    else await approveRun(run.id,'review',button);
-  };
-}
 function approvalArtifactLinksHTML(run,node) {
   if (!node?.id || !run?.artifacts?.length) return '';
   const snapshot = run.workflowSnapshot || {};
@@ -649,12 +231,7 @@ function approvalArtifactLinksHTML(run,node) {
     const index = steps.findIndex(step => step.id === node.id);
     if (index > 0) upstream.add(steps[index-1].id);
   }
-  // A request for UI input precedes packaging. Only show current design files.
-  const uiQuestion=node.id==='ui'&&snapshot.nodes?.some(n=>originalProductGate(n)||packagedProductGate(run,n));
   const links = run.artifacts.filter(artifact => {
-    if(uiQuestion&&!((artifact.nodeId==='ui'&&artifact.name==='prototype'&&isHTMLArtifact(artifact))||
-      (artifact.nodeId==='product-stage'&&artifact.name==='product'&&isMarkdownArtifact(artifact))))return false;
-    if(uiQuestion&&(!artifact.attempt||artifact.attempt!==run.nodes?.[artifact.nodeId]?.attempt||artifact.runId!==run.id))return false;
     if (!upstream.has(artifact.nodeId)||artifact.stale||isRunRetrospectiveArtifact(artifact)) return false;
     const step = run.nodes?.[artifact.nodeId];
     return (artifact.nodeId === node.id || step?.status === 'succeeded') &&
@@ -675,7 +252,7 @@ function approvalArtifactLinksHTML(run,node) {
     </details>`;
   }).join('');
   return `<div class="callout-section"><strong class="callout-label">待审交付物</strong><div class="approval-artifacts">
-    ${links.map(artifact => `<button type="button" class="button ghost small" data-review-run="${escapeHTML(run.id)}" data-review-artifact="${escapeHTML(artifact.id)}" title="${escapeHTML(artifact.path||artifact.name)}">${huiIcon(isHtml(artifact)?'globe':'doc')}<span data-i18n-data>${escapeHTML(artifactDownloadName(artifact))}</span>${isHtml(artifact)?'<span class="req-asset-kind-pill" data-kind="html">HTML 原型</span>':''}</button>`).join('')}
+    ${links.map(artifact => `<button type="button" class="button ghost small" data-review-run="${escapeHTML(run.id)}" data-review-artifact="${escapeHTML(artifact.id)}" title="${escapeHTML(artifact.path||artifact.name)}">${huiIcon(isHtml(artifact)?'globe':'doc')}<span data-i18n-data>${escapeHTML(artifactDeliveryName(artifact))}</span>${isHtml(artifact)?'<span class="req-asset-kind-pill" data-kind="html">HTML 原型</span>':''}</button>`).join('')}
   </div>${inlineProtos}</div>`;
 }
 function approvalReviewLinksHTML(run,node){
@@ -685,7 +262,7 @@ function approvalReviewLinksHTML(run,node){
   return artifacts||diff?`<div class="approval-review-links">${artifacts}${diff}</div>`:'';
 }
 function bindReviewArtifactActions(root,run) {
-  root.querySelectorAll('[data-product-package]').forEach(bindProductPackage);
+  root.querySelectorAll('[data-workflow-review]').forEach(bindConfiguredReview);
 
   root.querySelectorAll('[data-delivery-preview]').forEach(async button=>{
     if(button.onclick)return;
@@ -1012,10 +589,10 @@ function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,run=cachedRun(runId))
   if(run?.status==='queued')return '';
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(runId,node||{id:nodeId},nr,{run});
   const input=humanContextFieldHTML(nr?.gateResult?.actionRequired||nr?.gateResult?.findings?.length||node?.taskPrompt);
-  const field=isScriptWorkflowNode(node)?'':deliveryReviewStage(run)?`<details><summary>补充说明</summary>${input}</details>`:input;
+  const field=isScriptWorkflowNode(node)?'':input;
   const buttons=waitingActionButtons(runId,nodeId,nr,node,nodes,run);
-  const actions=!nodeDecisionBlock(run,nodeId)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${(deliveryReviewStage(run)==='testing'&&node?.id==='test'||deliveryReviewStage(run)==='delivery'&&node?.id==='accept')?'':approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,nodeId);
-  const delivery=deliveryReviewHTML(run,node,nr,actions);
+  const actions=!nodeDecisionBlock(run,nodeId)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,nodeId);
+  const delivery=configuredReviewHTML(run,node,nr,actions);
   if(delivery)return `<div class="human-decision" data-human-context-root>${delivery}</div>`;
   return `<div class="human-decision" data-human-context-root>${approvalQuestionHTML(nr,run,node,nodeId)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
 }
@@ -1260,14 +837,14 @@ function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
   nodes=nodes||state.activeRun?.workflowSnapshot?.nodes||[];
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(run.id,node,nr,{run});
   const input=humanContextFieldHTML(nr?.gateResult?.actionRequired||nr?.gateResult?.findings?.length||node?.taskPrompt);
-  const field=isScriptWorkflowNode(node)?'':deliveryReviewStage(run)?`<details><summary>补充说明</summary>${input}</details>`:input;
+  const field=isScriptWorkflowNode(node)?'':input;
   const nodeTitle=escapeHTML(node?.name||node?.id||'当前节点');
   const gate=nr?.gateResult;
   const buttons=waitingActionButtons(run?.id||'',node?.id||'',nr,node,nodes,run,false);
   const title=turnsExhausted(nr)?retryDecisionTitle(nr):(gate?.decision==='human'?'等待人工确认':'需要人工判断');
-  const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${(deliveryReviewStage(run)==='testing'&&node?.id==='test'||deliveryReviewStage(run)==='delivery'&&node?.id==='accept')?'':approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,node?.id);
+  const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,node?.id);
   const approvalKey=JSON.stringify([node?.id,nr?.attempt||0,nr?.reworkCount||0,gate?.decision||'']);
-  const delivery=deliveryReviewHTML(run,node,nr,actions);
+  const delivery=configuredReviewHTML(run,node,nr,actions);
   if(delivery)return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><b>${nodeTitle}</b>${delivery}</div>`;
   return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
 }
@@ -1366,27 +943,10 @@ function bindWaitingActions(root){
 }
 function approvalItems(){
   const runs=state.data.runs||[];
-  // 只有同一需求的同一阶段被后续成功轮替代，且最新任务确已交付，才移出待办。
-  function superseded(run){
-    const ctx=run.executionContext;
-    if(!ctx?.issueId||!ctx.projectId||ctx.parentRunId||run.approvalOnly||!run.workflowId)return false;
-    const issue=state.data.issues?.find(i=>i.id===ctx.issueId&&i.projectId===ctx.projectId);
-    if(issue?.status!=='done'||!deliveryLocked(issue)||!issue.latestTaskId)return false;
-    // 项目测试流程的列表摘要没有 generic-source 标签。
-    if(!deliveryReviewStage(run)&&!/^delivery-qa-[a-f0-9]{24}$/.test(run.workflowId))return false;
-    const task=state.data.tasks?.find(t=>t.id===issue.latestTaskId&&t.issueId===issue.id);
-    if(task?.status!=='completed'||!task.runId)return false;
-    const sameIssue=r=>r.executionContext?.issueId===issue.id&&r.executionContext.projectId===issue.projectId&&!r.executionContext.parentRunId;
-    const final=runs.find(r=>r.id===task.runId&&sameIssue(r));
-    if(final?.status!=='succeeded'||deliveryReviewStage(final)!=='delivery'||
-       final.nodes?.deliver?.status!=='succeeded'||final.nodes?.handoff?.status!=='succeeded')return false;
-    return runs.some(r=>sameIssue(r)&&r.workflowId===run.workflowId&&r.status==='succeeded'&&
-      r.nodes?.handoff?.status==='succeeded'&&
-      Date.parse(run.updatedAt)<Date.parse(r.createdAt)&&Date.parse(r.createdAt)<=Date.parse(final.createdAt));
-  }
+
   const assigned=(state.assignedApprovals||[]).filter(item=>!runs.some(run=>run.id===item.id));
   const waiting=scopedRuns(runs.concat(assigned).filter(r=>{
-    if(!(r.status==='waiting'||(r.status==='running'&&runAcceptsApproval(r)&&waitingNodeId(r)))||superseded(r))return false;
+    if(!(r.status==='waiting'||(r.status==='running'&&runAcceptsApproval(r)&&waitingNodeId(r))))return false;
     // Workspaces and retired groups never request LOOP approval.
     if(r.kind==='workspace'||r.workflowSnapshot?.collaborationMode==='group')return false;
     // 基线对齐不再等人确认：不进「待我确认」，由引擎自动合入。
@@ -1475,7 +1035,7 @@ function approvalSelectable(r){
   if(r?.approvalUnavailable)return false;
   if(!r||r.status!=='waiting'||!runAcceptsApproval(r))return false;
   const nodeId=waitingNodeId(r),nr=r.nodes?.[nodeId];
-  if(configuredOriginalGate(r,approvalNodeDef(r))||originalStageGate(approvalNodeDef(r))||originalProductGate(approvalNodeDef(r))||packagedProductGate(r,approvalNodeDef(r))||deliveryReviewStage(r)==='testing'||r.workflowSnapshot?.tags?.includes('delivery-review-v1')||nodeDecisionBlock(r,nodeId)||deliveryReviewStage(r)==='product')return false;
+  if(configuredOriginalGate(r,approvalNodeDef(r))||nodeDecisionBlock(r,nodeId))return false;
   return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!runRecoveryKind(nr);
 }
 function approvalSelectedRuns(items){
@@ -1593,11 +1153,7 @@ function approvalCardHTML(r){
   const overdue=approvalOverdue(r,nodeId);
   const noteKey=`${approvalKey(r.id,nodeId)}:${r.nodes?.[nodeId]?.attempt??0}:${r.pauseRequested?'paused':'waiting'}`;
   const stepName=workflowStepDisplayName(r.workflowSnapshot,node);
-  const testing=deliveryReviewStage(r)==='testing'&&nodeId==='test'&&!r.pauseRequested&&!runRecoveryKind(r.nodes?.[nodeId]);
-  if(nodeId==='review'&&node?.type==='approval'&&deliveryReviewStage(r)==='product'&&!r.pauseRequested&&!runRecoveryKind(r.nodes?.[nodeId])){
-    return `<div class="ap-card" data-ap-note-key="${escapeHTML(noteKey)}"><div class="ap-card-head"><div class="ap-main"><div class="ap-head"><b data-i18n-data>${escapeHTML(title)} · 等待产品确认</b></div></div>${more}</div><div class="ap-body">${decision}<details><summary>运行信息</summary>${keyHTML} · ${waitingForText(r,nodeId)} ${sideButton}${!r.approvalOnly?refreshRunSOPButtonHTML(r):''}</details></div></div>`;
-  }
-  return `<div class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}" data-ap-note-key="${escapeHTML(noteKey)}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b ${titleAttribute}>${escapeHTML(title)}${testing?' · 功能测试':''}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${approvalStepMetaHTML(r.pauseRequested,stepName)}${sep}<span${overdue?' class="approval-overdue"':''} data-i18n-data>${waitingForText(r,nodeId)}</span></div></div><div class="ap-side">${sideButton}${!testing&&!r.approvalOnly&&!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
+  return `<div class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}" data-ap-note-key="${escapeHTML(noteKey)}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b ${titleAttribute}>${escapeHTML(title)}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${approvalStepMetaHTML(r.pauseRequested,stepName)}${sep}<span${overdue?' class="approval-overdue"':''} data-i18n-data>${waitingForText(r,nodeId)}</span></div></div><div class="ap-side">${sideButton}${!r.approvalOnly&&!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
 }
 function closeApprovalMoreMenus(except){
   document.querySelectorAll('#approvalsView .ap-more.is-open').forEach(more=>{
@@ -1641,33 +1197,9 @@ function approvalHistoryEvidence(entry,run){
   if(!content.length&&same&&definition?.type==='approval')content.push(definition.taskPrompt);
   const files=(run.artifacts||[]).filter(a=>a.id&&a.runId===entry.runId&&before(a.createdAt));
   const originals=files.filter(a=>a.nodeId===nodeId&&a.attempt===attempt&&a.path!=='decision.md');
-  const sourceId=definition?.reviewSource,source=run.nodes?.[sourceId],batch=source?.reviewBatch;
   if(same&&configuredOriginalGate(run,definition)){
     const accepted=configuredReviewFiles(run,definition,true);
     if(accepted?.every(a=>before(a.createdAt)))originals.push(...accepted);
-  }
-  if(same&&originalStageGate(definition)){
-    const accepted=originalStageFiles(run,definition,true);
-    if(accepted?.every(a=>before(a.createdAt)))originals.push(...accepted.filter(a=>!['database-evidence','test-plan-evidence'].includes(a.name)));
-  }
-  // Source and gate attempts advance independently. Only the accepted manifest binds them.
-  if(same&&sourceId&&source?.status==='succeeded'&&source.attempt>0&&batch?.accepted&&batch.digest&&batch.files?.length){
-    const refs=new Map(batch.files.map(f=>[f.id,f.sha256]));
-    const matched=files.filter(a=>a.nodeId===sourceId&&a.attempt===source.attempt&&!a.stale&&a.sha256&&refs.get(a.id)===a.sha256);
-    if(refs.size===batch.files.length&&matched.length===refs.size&&new Set(matched.map(a=>a.id)).size===refs.size)originals.push(...matched);
-  }
-  // Unbatched deliveries expose only upstream evidence already completed when the gate opened.
-  const stage=deliveryReviewStage(run);
-  if(same&&stage&&definition&&!sourceId&&before(step.startedAt)){
-    const upstream=new Set([nodeId]);
-    for(const id of upstream)for(const edge of run.workflowSnapshot.edges||[])if(edge.target===id)upstream.add(edge.source);
-    for(const a of files){
-      const owner=run.nodes[a.nodeId];
-      if(a.nodeId===nodeId||!upstream.has(a.nodeId)||a.stale||owner?.status!=='succeeded'||!a.attempt||owner.attempt!==a.attempt)continue;
-      if(!before(owner.finishedAt)||Date.parse(owner.finishedAt)>Date.parse(step.startedAt)||Date.parse(a.createdAt)>Date.parse(step.startedAt))continue;
-      const evidence=stage==='delivery'&&nodeId==='accept'&&(/^delivery\/(development|results|routing)\.json$/.test(a.path)||a.path?.startsWith('delivery/confirmed/'));
-      if(evidence||deliveryReviewTitle(stage,a))originals.push(a);
-    }
   }
   return {content:[...new Set(content.filter(Boolean))].join('\n'),originals};
 }
@@ -1700,8 +1232,7 @@ function bindHistoryDetail(row,entry){
         const open=document.createElement('button');
         open.type='button';
         open.className='button ghost small';
-        const path=(a.path||a.name||a.id).replace(/^delivery\/confirmed\//,'');
-        open.textContent=path.replace(/^prototypes\//,lfT('体验原型 · ','Prototype · ')).replace(/^requirements\//,lfT('需求说明 · ','Requirements · '));
+        open.textContent=artifactDeliveryName(a);
         open.onclick=()=>previewArtifact({id:run.id,artifacts:originals},a.id,open);
         list.append(open);
       }
@@ -1757,11 +1288,10 @@ function approvalCardAllowed(runId,nodeId,reject=false){
   return !!run&&(reject||!failedReviewPreviews.has(run))&&run===cachedRun(runId)&&waitingNodeId(run)===nodeId&&
     !nodeDecisionBlock(run,nodeId)&&approvalItems().includes(run);
 }
-// 只核当前门禁的声明和直接上游清理步骤。普通审批可以与其他清单共存。
+// Only the current gate's declaration can require an original receipt.
 function missingApprovalSource(wf,gate,summary,previous){
   if(!gate)return false;
-  if([summary,previous].some(r=>r?.workflowSnapshot?.nodes?.some(n=>n.id===gate&&n.reviewSource)))return true;
-  return !!wf.edges?.some(e=>e.target===gate&&wf.nodes.some(n=>n.id===e.source&&n.reviewCleanup));
+  return [summary,previous].some(r=>r?.workflowSnapshot?.nodes?.some(n=>n.id===gate&&n.reviewSource));
 }
 function approvalVersion(run,detail=false){
   const id=waitingNodeId(run);

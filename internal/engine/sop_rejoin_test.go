@@ -246,12 +246,12 @@ func TestSOPLegacyParentLinkIsUniqueAndUnmanaged(t *testing.T) {
 		t.Fatal("ambiguous legacy child link accepted")
 	}
 	delete(parent.Nodes, "other")
-	parent.WorkflowSnapshot.Tags = []string{"delivery-review-v1"}
+	parent.WorkflowSnapshot.Inputs = []domain.WorkflowInput{{Name: "explicit-source", WorkflowID: "upstream"}}
 	if linkedSOP(parent, node, child) {
-		t.Fatal("managed delivery accepted a missing reciprocal node")
+		t.Fatal("configured handoff accepted a missing reciprocal node")
 	}
 	child.ExecutionContext.ParentNodeID = node.ID
 	if !linkedSOP(parent, node, child) {
-		t.Fatal("complete managed link rejected")
+		t.Fatal("complete configured link rejected")
 	}
 }

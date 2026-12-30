@@ -8,7 +8,6 @@ import (
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -799,45 +798,4 @@ func TestRunRecordDesignatedApprovalOnly(t *testing.T) {
 	if got := requestJSONAuthed[[]domain.Run](t, f.api, f.designated, "GET", "/api/approvals/pending", nil, 200); len(got) != 0 {
 		t.Fatal("ended approval remained visible")
 	}
-}
-
-func TestRunRecordAssignedMaterials(t *testing.T) {
-	f := newApproverFixture(t)
-	r := f.waitingRun(t, "parallel")
-	r.Status = "running"
-	r.ExecutionContext.ResponsibleUserID = f.owner.ID
-	r.WorkflowSnapshot.Nodes[1].ReviewSource = "build"
-	r.WorkflowSnapshot.Nodes = append(r.WorkflowSnapshot.Nodes, domain.WorkflowNode{ID: "cleanup", Type: "script", ReviewCleanup: "build"})
-	r.Nodes["cleanup"] = &domain.NodeRun{NodeID: "cleanup", Status: "succeeded", Attempt: 1}
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("review")))
-	r.Nodes["build"].Output = "private"
-	r.Nodes["build"].ReviewBatch = &domain.ReviewBatch{Kind: "cases", Digest: "receipt", Files: []domain.ReviewFile{{ID: "approved", SHA256: digest}}}
-	r.Artifacts = []domain.Artifact{
-		{ID: "approved", RunID: r.ID, NodeID: "build", Attempt: 1, Path: "delivery/confirmed/cases/test.md", Name: fmt.Sprintf("review-%x", sha256.Sum256([]byte("cases/test.md"))), Content: "review", SHA256: digest},
-		{ID: "other", RunID: r.ID, NodeID: "gate", Attempt: 1, Name: "other", Content: "private"},
-	}
-	if err := f.store.PutRun(r); err != nil {
-		t.Fatal(err)
-	}
-	rows := requestJSONAuthed[[]domain.Run](t, f.api, f.designated, "GET", "/api/approvals/pending", nil, 200)
-	if len(rows) != 1 || len(rows[0].Artifacts) != 1 || rows[0].Artifacts[0].Content != "" || rows[0].Nodes["build"] == nil || rows[0].Nodes["build"].Output != "" || rows[0].Nodes["build"].ReviewBatch == nil {
-		t.Fatalf("invalid projection: %+v", rows)
-	}
-	check := func(u domain.User, method, suffix string, want int) {
-		w := httptest.NewRecorder()
-		f.api.ServeHTTP(w, authedRequest(t, httptest.NewRequest(method, "/api/runs/parallel"+suffix, nil), u))
-		if w.Code != want || want == 200 && w.Body.String() != "review" {
-			t.Fatalf("%s %s: %d %s", method, suffix, w.Code, w.Body.String())
-		}
-	}
-	check(f.designated, "GET", "/artifacts/approved", 200)
-	check(f.designated, "GET", "/artifacts/other", 403)
-	check(f.bystander, "GET", "/artifacts/approved", 403)
-	check(f.designated, "DELETE", "", 403)
-	for _, suffix := range []string{"/cancel", "/pause", "/resume", "/pass"} {
-		check(f.designated, "POST", suffix, 403)
-	}
-	batch := rows[0].Nodes["build"].ReviewBatch
-	requestJSONAuthed[map[string]any](t, f.api, f.designated, "POST", "/api/runs/parallel/approve", domain.HumanDecision{NodeID: "gate", Expected: &domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: batch.Files}}, 200)
-	check(f.designated, "GET", "/artifacts/approved", 403)
 }

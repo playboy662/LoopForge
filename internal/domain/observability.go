@@ -30,20 +30,9 @@ type TelemetryContext struct {
 	InputRunIDs    map[string]string      `json:"inputRunIds,omitempty"`
 	InputRevision  string                 `json:"inputRevision,omitempty"`
 	WorkflowInputs []WorkflowInputBinding `json:"workflowInputs,omitempty"`
-	// DeliveryMode is frozen by seven-stage admission, never selected by an
-	// executor. Empty remains the historical Git contract.
+	// DeliveryMode is frozen from the workflow repository policy and
+	// available repositories, never selected by an executor.
 	DeliveryMode string `json:"deliveryMode,omitempty"`
-	// WorkspaceQARunID pins the successful QA selected by workspace admission.
-	// Public start requests do not accept this server-owned field.
-	WorkspaceQARunID       string `json:"workspaceQaRunId,omitempty"`
-	TechnicalRunID         string `json:"technicalRunId,omitempty"`
-	TechnicalReviewDigest  string `json:"technicalReviewDigest,omitempty"`
-	CasesRunID             string `json:"casesRunId,omitempty"`
-	CasesReviewDigest      string `json:"casesReviewDigest,omitempty"`
-	DevelopmentRunID       string `json:"developmentRunId,omitempty"`
-	TestPackagesArtifactID string `json:"testPackagesArtifactId,omitempty"`
-	ProductRunID           string `json:"productRunId,omitempty"`
-	ProductReviewDigest    string `json:"productReviewDigest,omitempty"`
 	// Passed only between issue dispatch and admission. The accepted text
 	// is frozen in run input and handoff files, never in telemetry.
 	ConfirmedRequirement string          `json:"-"`

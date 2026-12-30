@@ -45,6 +45,9 @@ func configuredGitWriteFixture(t *testing.T) (*Engine, domain.Run, domain.Workfl
 		{ID: "check-scope", Type: "script"},
 		{ID: "owner-signoff", Type: "approval", ReviewSource: "check-scope", ReviewDocuments: []domain.WorkflowArtifactRef{ref}, RequireApprovers: true, Approvers: &domain.NodeApprovers{Roles: []string{domain.ApproverRoleResponsible}}}, node,
 	}, Edges: []domain.WorkflowEdge{{Source: ref.NodeID, Target: "check-scope"}, {Source: "check-scope", Target: "owner-signoff"}, {Source: "owner-signoff", Target: node.ID}}}
+	// Provenance records the original package; Git protection must keep using
+	// the published scope even when that package is no longer the release.
+	w.BuiltinOrigin = &domain.BuiltinOrigin{Bundle: "8ba523eb86a11542a65976077e0e7dac850d15ea753af5ae5614b199e92af35c", Source: "original-git-template"}
 	r := domain.Run{ID: "custom-publish", WorkflowID: w.ID, WorkflowSnapshot: w, Status: "running", ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: 1}, Repositories: []domain.RepositoryContext{rc}, Nodes: map[string]*domain.NodeRun{}}
 	for _, n := range w.Nodes {
 		r.Nodes[n.ID] = &domain.NodeRun{NodeID: n.ID, Status: "succeeded", Attempt: 1}

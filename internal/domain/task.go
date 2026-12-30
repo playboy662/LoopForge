@@ -34,17 +34,9 @@ type TaskStartFailure struct {
 // IssueDispatchInput preserves start parameters for an explicitly authorized
 // retry of an unstarted task. Source run permissions are checked again.
 type IssueDispatchInput struct {
-	InputRunIDs            map[string]string      `json:"inputRunIds,omitempty"`
-	InputRevision          string                 `json:"inputRevision,omitempty"`
-	WorkflowInputs         []WorkflowInputBinding `json:"workflowInputs,omitempty"`
-	WorkflowID             string                 `json:"workflowId"`
-	Clarification          string                 `json:"clarification,omitempty"`
-	ProductRunID           string                 `json:"productRunId,omitempty"`
-	ProductReviewDigest    string                 `json:"productReviewDigest,omitempty"`
-	TechnicalRunID         string                 `json:"technicalRunId,omitempty"`
-	TechnicalReviewDigest  string                 `json:"technicalReviewDigest,omitempty"`
-	CasesRunID             string                 `json:"casesRunId,omitempty"`
-	CasesReviewDigest      string                 `json:"casesReviewDigest,omitempty"`
-	DevelopmentRunID       string                 `json:"developmentRunId,omitempty"`
-	TestPackagesArtifactID string                 `json:"testPackagesArtifactId,omitempty"`
+	InputRunIDs    map[string]string      `json:"inputRunIds,omitempty"`
+	InputRevision  string                 `json:"inputRevision,omitempty"`
+	WorkflowInputs []WorkflowInputBinding `json:"workflowInputs,omitempty"`
+	WorkflowID     string                 `json:"workflowId"`
+	Clarification  string                 `json:"clarification,omitempty"`
 }

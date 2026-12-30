@@ -95,7 +95,7 @@ func dualStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err = s.InstallDualRepoTemplates(); err != nil {
+	if _, err = s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -334,7 +334,7 @@ func TestDualRepoInstallAndCopyRollback(t *testing.T) {
 		if err := s.DB.Exec("CREATE TRIGGER reject_dual BEFORE INSERT ON generic_templates WHEN NEW.id = 'generic-dualrepo-full' BEGIN SELECT RAISE(ABORT, 'injected install failure'); END").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := s.InstallDualRepoTemplates(); err == nil {
+		if _, err := s.InstallDualRepoTemplates(); err == nil {
 			t.Fatal("injected failure expected")
 		}
 		for _, g := range s.GenericTemplates() {
@@ -527,13 +527,13 @@ func TestDualRepoInstallPreservesLegacyTemplates(t *testing.T) {
 	for _, v := range s.GenericTemplates() {
 		before[v.Workflow.ID] = string(mustJSON(v))
 	}
-	if err := s.InstallDualRepoTemplates(); err != nil {
+	if _, err := s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.GenericTemplates()) != 11 {
 		t.Fatal("four originals plus seven additions must coexist")
 	}
-	if err := s.InstallDualRepoTemplates(); err != nil {
+	if _, err := s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range before {

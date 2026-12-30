@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -144,12 +143,11 @@ func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) strin
 	if isWorkspaceDelivery(run) || run.ExecutionContext.DeliveryMode == gitDeliveryMode && len(run.RepositoryContexts()) > 0 {
 		command = "export AGENTFLOW_DELIVERY_MODE=" + shellSingleQuote(run.ExecutionContext.DeliveryMode) + "\nexport AGENTFLOW_WORKSPACE_OWNER=" + shellSingleQuote(workspaceRunID(run)) + "\n" + command
 	}
-	
-	
+
 	command = "export AGENTFLOW_RUN_ID=" + shellSingleQuote(run.ID) + "\nexport AGENTFLOW_NODE_ID=" + shellSingleQuote(nodeID) + "\n" + command
 	if node := run.Nodes[nodeID]; node != nil {
 		feedback := node.Feedback
-		
+
 		command = "export AGENTFLOW_NODE_FEEDBACK=" + shellSingleQuote(feedback) + "\n" + command
 	}
 	context := run.ExecutionContext

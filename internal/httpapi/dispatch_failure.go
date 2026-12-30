@@ -21,11 +21,7 @@ func dispatchInput(req dispatchRequest, workflowID string) *domain.IssueDispatch
 	}
 	return &domain.IssueDispatchInput{WorkflowID: workflowID, Clarification: req.Clarification,
 		InputRunIDs:   req.InputRunIDs,
-		InputRevision: req.InputRevision, WorkflowInputs: req.WorkflowInputs,
-		ProductRunID: req.ProductRunID, ProductReviewDigest: req.ProductReviewDigest,
-		TechnicalRunID: req.TechnicalRunID, TechnicalReviewDigest: req.TechnicalReviewDigest,
-		CasesRunID: req.CasesRunID, CasesReviewDigest: req.CasesReviewDigest,
-		DevelopmentRunID: req.DevelopmentRunID, TestPackagesArtifactID: req.TestPackagesArtifactID}
+		InputRevision: req.InputRevision, WorkflowInputs: req.WorkflowInputs}
 }
 
 func restoreDispatchInput(d *deps, req dispatchRequest) (dispatchRequest, error) {
@@ -46,10 +42,6 @@ func restoreDispatchInput(d *deps, req dispatchRequest) (dispatchRequest, error)
 		req.InputRunIDs, req.InputRevision, req.WorkflowInputs = p.InputRunIDs, p.InputRevision, p.WorkflowInputs
 	}
 	req.WorkflowID, req.Clarification = p.WorkflowID, p.Clarification
-	req.ProductRunID, req.ProductReviewDigest = p.ProductRunID, p.ProductReviewDigest
-	req.TechnicalRunID, req.TechnicalReviewDigest = p.TechnicalRunID, p.TechnicalReviewDigest
-	req.CasesRunID, req.CasesReviewDigest = p.CasesRunID, p.CasesReviewDigest
-	req.DevelopmentRunID, req.TestPackagesArtifactID = p.DevelopmentRunID, p.TestPackagesArtifactID
 	req.Rerun = true
 	// A detail-page recovery must not accidentally borrow the page's current
 	// chat workspace. The original supported start had no workspace or IM origin.

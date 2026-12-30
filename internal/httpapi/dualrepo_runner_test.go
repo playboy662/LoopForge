@@ -24,7 +24,7 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
 	h, s := newGenericTemplateServer(t)
 	owner, _ := s.UserByLoginName("demo-owner")
-	if err := s.InstallDualRepoTemplates(); err != nil {
+	if _, err := s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	root := requestJSONAuthed[domain.WorkflowDefinition](t, h, owner, http.MethodPost,

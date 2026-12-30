@@ -50,7 +50,7 @@ func TestWorkbenchLOOPPickerAvailabilityAndOrigin(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := h.repo.InstallDualRepoTemplates(); err != nil {
+	if _, err := h.repo.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	type option struct {

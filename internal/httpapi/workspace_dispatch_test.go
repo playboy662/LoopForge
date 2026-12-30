@@ -15,7 +15,7 @@ import (
 func TestWorkspaceIssueDispatchUsesRealModeAndPreservesExistingCopies(t *testing.T) {
 	f := cvBNewHTTPFixture(t)
 	f.e.ConfigureExecution("", "", 0, false)
-	if err := f.s.InstallDualRepoTemplates(); err != nil {
+	if _, err := f.s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
 	copied, err := f.s.CopyCatalog(repo.CatalogCopyRequest{ProjectID: "platform", RequestID: "workspace-test-copy", Items: []repo.CatalogCopyItem{{Kind: "workflows", ID: repo.DualRepoFull, TargetID: "existing-yongan-copy", Name: "已有正式七图"}}}, func(string, bool) bool { return true })

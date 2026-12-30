@@ -6,8 +6,6 @@ import React, {
   useRef,
   useState,
 } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { api } from "./api";
 import HarnessIcon from "./HarnessIcon";
 import {
@@ -179,48 +177,24 @@ export default function RunAlerts({
 }
 
 function BatchReview({run,node,onPreview}){
-  const source=run.nodes[node.reviewSource];
-  const batch=source?.reviewBatch;
-  const files=batch?.files?.map(ref=>run.artifacts?.find(a=>a.id===ref.id&&!a.stale&&a.nodeId===node.reviewSource&&a.attempt===source.attempt&&a.sha256===ref.sha256));
-  if(!files||files.some(a=>!a)||batch.accepted||source.status!=="succeeded"||run.approvalOnly)return <p>请在审核页核对本轮文件和权限。</p>;
-  const roles={product:["design","prototype"],technical:["database","architecture"],cases:["cases"]};
-  const notes=[...new Set((roles[batch.kind]||[]).map(id=>run.nodes[id]?.gateResult?.summary).filter(Boolean))];
-  return <>
-    {batch.noDatabaseChange&&<p>无数据库变更。</p>}
-    <div className="run-alert-actions">{files.sort((a,b)=>Number(b.path.endsWith(".html"))-Number(a.path.endsWith(".html"))).map(a=>
-      <button type="button" key={a.id} className="run-alert-btn" onClick={()=>onPreview(runArtifact(run,a))}>{a.path.endsWith(".html")?"体验原型 · ":""}{a.path.slice("delivery/confirmed/".length)}</button>)}</div>
-    <Markdown remarkPlugins={[remarkGfm]} skipHtml components={{a:({children})=><span>{children}</span>,img:()=>null,input:()=>null}}>{notes.join("\n\n")}</Markdown>
-    {run.nodes[node.id]?.gateResult?.actionRequired&&<p>{run.nodes[node.id].gateResult.actionRequired}</p>}
-  </>;
-}
-function ProductReview({ run, onPreview }) {
-  function latest(id, file) {
-    const step = run.nodes[id];
-    if (step?.status !== "succeeded" || !step.attempt) return null;
-    return (run.artifacts || []).filter(a =>
-      a.nodeId === id && !a.stale && a.attempt === step.attempt &&
-      (a.path === file || a.path === "delivery/" + file)
-    ).sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  const source=run.nodes[node.reviewSource],batch=source?.reviewBatch;
+  const files=[];
+  let valid=batch?.kind==='workflow-originals'&&!batch.accepted&&source?.status==='succeeded'&&!run.approvalOnly;
+  for(const ref of node.reviewDocuments||[]){
+    const producer=run.workflowSnapshot.nodes.find(n=>n.id===ref.nodeId);
+    const output=producer?.artifactOutputs?.find(a=>a.name===ref.name);
+    const state=run.nodes[ref.nodeId];
+    const matches=run.artifacts?.filter(a=>a.nodeId===ref.nodeId&&a.name===ref.name&&a.attempt===state?.attempt)||[];
+    if(!matches.length&&!output?.required)continue;
+    const file=matches[0],frozen=batch?.files?.[files.length];
+    if(!output||state?.status!=='succeeded'||matches.length!==1||file.stale||file.runId!==run.id||file.path!==output.path||file.mediaType!==output.mediaType||file.id!==frozen?.id||file.sha256!==frozen.sha256)valid=false;
+    if(file)files.push(file);
   }
-  const prototype = latest("prototype", "prototype.html");
-  const prd = latest("design", "prd.md");
-  const summaries = [...new Set([prd, prototype].map(a =>
-    a && run.nodes[a.nodeId].gateResult?.summary?.trim()).filter(Boolean))];
-  return <>
-    <p>{prototype ? "交互原型已做好，尚不代表功能上线。" : "本轮原型不可用，请核对交付物。"}</p>
-    {summaries.length ? <><strong>本次设计包含</strong><ul>
-      {summaries.flatMap(s => s.split(/\r?\n/)).filter(Boolean).map((line,i) =>
-        <li key={i} data-i18n-skip="">{line.replace(/^[-*•] +/, "")}</li>)}
-    </ul></> : <p>本轮没有提供业务摘要。</p>}
-    <p>请重点确认页面布局、操作是否顺手，以及业务规则是否正确。</p>
-    {run.nodes.review.gateResult?.actionRequired && <p>{run.nodes.review.gateResult.actionRequired}</p>}
-    <div className="run-alert-actions">
-      {prototype && <button type="button" className="run-alert-btn primary" onClick={() => onPreview(runArtifact(run, prototype))}>查看交互原型</button>}
-      {prd ? <button type="button" className="run-alert-btn" onClick={() => onPreview(runArtifact(run, prd))}>查看需求说明</button> : <span>本轮需求说明不可用。</span>}
-    </div>
-    <p>{run.executionContext?.parentRunId ? "通过后交回上级流程。" : "通过后归档本阶段成果，不会自动开始开发。"}</p>
-  </>;
+  if(!valid||!files.length||files.length!==batch.files.length)return <p>请在审核页核对本轮文件和权限。</p>;
+  return <div className="run-alert-actions">{files.map(a=>
+    <button type="button" key={a.id} className="run-alert-btn" onClick={()=>onPreview(runArtifact(run,a))}>{a.path||a.name}</button>)}</div>;
 }
+
 
 function RunAlert({
   item,
@@ -241,9 +215,6 @@ function RunAlert({
   const { run } = item;
   const wf = run.workflowSnapshot;
   const batchNode=onPreview&&item.gate==="approval"&&wf?.nodes?.find(n=>n.id===item.nodeId&&n.reviewSource);
-  const product = onPreview && item.gate === "approval" && item.nodeId === "review" &&
-    ((wf?.id || run.workflowId) === "generic-full-delivery-product" ||
-      wf?.tags?.includes("generic-source:generic-full-delivery-product"));
   const failed = item.kind === "failed";
   const newRun = item.recovery?.kind === "repository_snapshot_mismatch";
   const admin = user?.isPlatformAdmin === true;
@@ -327,7 +298,7 @@ function RunAlert({
         </IconButton>
       </header>
       <div className="run-alert-body">
-        {batchNode?<BatchReview run={run} node={batchNode} onPreview={onPreview}/>:product ? <ProductReview run={run} onPreview={onPreview} /> : <RunAlertReason text={reason} />}
+        {batchNode?<BatchReview run={run} node={batchNode} onPreview={onPreview}/>: <RunAlertReason text={reason} />}
         {admin && item.recovery ? <p className="muted">{item.recovery.next}</p> : null}
         {admin && item.technicalDetail ? <details><summary>技术诊断</summary><pre data-i18n-skip="">{item.technicalDetail}</pre></details> : null}
         {showFix ? (
@@ -410,11 +381,11 @@ function RunAlert({
           {!failed || newRun ? (
             <button
               type="button"
-              className={`run-alert-btn${readOnly || product ? "" : " primary"}`}
+              className={`run-alert-btn${readOnly ? "" : " primary"}`}
               onClick={() => openLoopRun(run.id)}
             >
               <HarnessIcon name="arrow-right" size={14} aria-hidden="true" />
-              {newRun ? "查看恢复方式" : product ? "查看产品审核" : "去确认"}
+              {newRun ? "查看恢复方式" : "去确认"}
             </button>
           ) : null}
           <button

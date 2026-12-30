@@ -198,8 +198,8 @@ test('approval list sends context and removes the approved run after refreshing'
   assert.match(card.textContent, /交付 LOOP/);
     assert.match(card.textContent, /待确认事项/);
   assert.equal(card.querySelector('.approval-question li').textContent, '确认结果');
-  assert.equal(card.querySelector('[data-review-artifact="prd"] span').textContent, 'PRD.md');
-  assert.equal(card.querySelector('[data-review-artifact="ui"] span').textContent, 'index.html');
+  assert.equal(card.querySelector('[data-review-artifact="prd"] span').textContent, 'product');
+  assert.equal(card.querySelector('[data-review-artifact="ui"] span').textContent, 'prototype');
 
   const draft = card.querySelector('[data-human-context]');
   draft.value = '验收通过，保留截图';

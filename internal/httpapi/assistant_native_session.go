@@ -183,7 +183,7 @@ func assistantIncrementalPrompt(req assistantRequest, checkpoint assistantNative
 // selected, offered a project-settings delete that did not exist, and could
 // not say what to do about a repository it cannot create.
 func assistantProjectScopeNote(projectID string) string {
-	common := "新建项目默认留空 workflowId，允许先保存项目再配置流程。已有项目先核对实际已发布且启用的本项目私有副本；没有可用副本时提示先从内置或共享原件复制，不得直接绑定或执行原件。保留已有绑定，不自动替换；以保存结果说明实际状态。"
+	common := "新建项目未指定 workflowId 时由平台按默认规则解析，以实际保存结果说明绑定，不预报空值或固定模板 ID。已有项目先核对实际已发布且启用的本项目私有副本；没有可用副本时提示先从内置或共享原件复制，不得直接绑定或执行原件。保留已有绑定，不自动替换；以保存结果说明实际状态。"
 	if strings.TrimSpace(projectID) == "" {
 		return "\n本对话没有绑定项目（个人对话）；写入项目内资源前先和用户确认目标项目。需要项目时，请用户点对话右上角的项目名称选择项目（个人对话会直接绑定，不用重开）。" + common
 	}

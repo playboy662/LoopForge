@@ -12,9 +12,10 @@ func (h *catalogHandlers) installDualRepo(c *gin.Context) {
 	if !h.requirePlatformAdmin(c) {
 		return
 	}
-	if err := h.repo.InstallDualRepoTemplates(); err != nil {
+	installed, err := h.repo.InstallDualRepoTemplates()
+	if err != nil {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"installed": 7})
+	c.JSON(200, gin.H{"installed": installed})
 }

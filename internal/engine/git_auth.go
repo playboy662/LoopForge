@@ -242,29 +242,12 @@ func applyWorkspaceGitAuth(ctx context.Context, workspace string) error {
 	return nil
 }
 
-// Require a token only for workflows declaring authenticated delivery.
+// Require a token only when a workflow explicitly configures that policy.
 // Unrelated credentials must not turn the target green.
 func (e *Engine) requiresGitDelivery(wf domain.WorkflowDefinition) bool {
-	if wf.Generic && (wf.ID == repo.DeliveryDevelopmentID || wf.ID == repo.DeliveryAcceptanceID) {
-		return true
-	}
-	for _, req := range wf.Requirements {
-		if req.Key == repo.RequirementGongfengGitToken {
-			return true
-		}
-	}
 	for _, node := range wf.Nodes {
-		if node.AgentID == "" {
-			continue
-		}
-		agent, ok := workflowAgent(e.repo, wf, node.AgentID)
-		if !ok {
-			continue
-		}
-		for _, gate := range agent.Verification {
-			if gate.Required && strings.EqualFold(gate.Mode, domain.VerificationModeMR) {
-				return true
-			}
+		if node.GitWrite != nil && node.GitWrite.CredentialPolicy == "http-token" {
+			return true
 		}
 	}
 	return false

@@ -69,14 +69,12 @@ type WorkflowNode struct {
 	// repository policy admits a run without any repository binding.
 	WorkspaceExecution *WorkspaceExecution `json:"workspaceExecution,omitempty"`
 	// ReviewDocuments selects ordered producer originals for display. Omission
-	// retains the legacy card; paths are resolved only from declared outputs.
+	// uses the ordinary card; paths are resolved only from declared outputs.
 	ReviewDocuments []WorkflowArtifactRef `json:"reviewDocuments,omitempty"`
 	// ReviewEvidence participates in the approval digest and input binding,
 	// while remaining hidden from a reviewer who only has approval access.
 	ReviewEvidence     []WorkflowArtifactRef `json:"reviewEvidence,omitempty"`
-	ReviewKind         string                `json:"reviewKind,omitempty"`
 	ReviewSource       string                `json:"reviewSource,omitempty"`
-	ReviewCleanup      string                `json:"reviewCleanup,omitempty"`
 	CodexReadOnlyTools CodexToolLimits       `json:"codexReadOnlyTools,omitzero"`
 
 	KnowledgeRefs []KnowledgeRef `json:"knowledgeRefs,omitempty"`

@@ -1,10 +1,6 @@
 package repo
 
-import (
-	"slices"
-
-	"agentflow/internal/domain"
-)
+import "agentflow/internal/domain"
 
 const (
 	GenericFullDeliveryWorkflowID = "generic-full-delivery"
@@ -14,26 +10,6 @@ const (
 	DeliveryTestingTemplateID     = GenericFullDeliveryWorkflowID + "-testing"
 	DeliveryAcceptanceID          = GenericFullDeliveryWorkflowID + "-delivery"
 )
-
-func IsFullDelivery(w domain.WorkflowDefinition) bool {
-	return w.Generic && w.ID == GenericFullDeliveryWorkflowID || slices.Contains(w.Tags, "generic-source:"+GenericFullDeliveryWorkflowID)
-}
-
-func IsDeliveryStage(id string) bool {
-	switch id {
-	case DeliveryProductID, DeliveryArchitectureID, DeliveryDevelopmentID, DeliveryTestingTemplateID, DeliveryAcceptanceID:
-		return true
-	}
-	return false
-}
-
-func isLegacyDelivery(id string) bool {
-	switch id {
-	case GenericBackendDeliveryWorkflowID, GenericProductDeliveryWorkflowID, GenericFrontendDeliveryWorkflowID, issueFixWorkflowID:
-		return true
-	}
-	return false
-}
 
 // GenericBackendDeliveryWorkflowID is the stable identifier of the platform
 // backend delivery LOOP stored in generic_templates.

@@ -1001,18 +1001,13 @@ func (r *CatalogRepo) Workflows() []domain.WorkflowDefinition {
 	out := make([]domain.WorkflowDefinition, 0, len(stored)+len(generic))
 	for _, workflow := range stored {
 		workflow = normalizeWorkflowDefinition(workflow)
-		if reserved[workflow.ID] || IsProjectTestingStage(workflow) {
+		if reserved[workflow.ID] {
 			continue
 		}
 		out = append(out, workflow)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
-	// Reserve every installed id, including private stages and retired
-	// templates. Old defaults and snapshots still resolve through Workflow.
 	for _, template := range generic {
-		if reserved[GenericFullDeliveryWorkflowID] && isLegacyDelivery(template.ID) {
-			continue
-		}
 		out = append(out, template)
 	}
 	return out

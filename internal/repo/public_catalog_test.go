@@ -2,9 +2,7 @@ package repo
 
 import (
 	"agentflow/internal/domain"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,7 +273,7 @@ func TestPublicFullDeliveryTopology(t *testing.T) {
 	for id, row := range templates {
 		w := row.Workflow
 		if id != w.ID || w.Status != "published" || !w.AutoSelectSandbox || w.SandboxProfileID != "" || w.ProjectID != "" || w.Shared || !w.Generic ||
-			id != main.ID && (!IsDeliveryStage(id) || !children[id]) {
+			id != main.ID && !children[id] {
 			t.Fatalf("invalid dependency %s", id)
 		}
 		for _, validate := range []func(domain.WorkflowDefinition) error{domain.ValidateWorkflowDAG, domain.ValidateWorkflowApprovers, domain.ValidateWorkflowRejectTargets, domain.ValidateWorkflowRunnerBindings} {
@@ -384,84 +382,4 @@ func TestFullDeliveryStageGates(t *testing.T) {
 	script("-delivery", "receive", true)
 	script("-delivery", "environment", false)
 	script("-delivery", "handoff", false)
-}
-
-func TestDeliveryReviewCollectionAndCleanup(t *testing.T) {
-	templates := publicCatalogTemplates(t)
-	for _, tc := range []struct {
-		phase, kind string
-		files       map[string]string
-	}{
-		{"product", "product", map[string]string{"requirements/仓库.md": "编号唯一", "prototypes/仓库/index.html": "<button>新增</button>", "prototypes/站点/index.html": "<button>查询</button>"}},
-		{"architecture", "technical", map[string]string{"sql/warehouse.sql": "CREATE UNIQUE INDEX uk_warehouse ON warehouse(code);"}},
-		{"architecture", "technical", map[string]string{"no-database-change": "true"}},
-		{"architecture", "cases", map[string]string{"cases/仓库.md": "取消删除后，原记录仍存在。"}},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			dir := t.TempDir()
-			t.Setenv("AGENTFLOW_RUN_ID", "warehouse")
-			root := filepath.Join(dir, "delivery/.lf-review/warehouse")
-			folder := filepath.Join(root, tc.kind)
-			for name, body := range tc.files {
-				p := filepath.Join(folder, name)
-				if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(p, []byte(body), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			wf := templates[GenericFullDeliveryWorkflowID+"-"+tc.phase].Workflow
-			var pack, clean domain.WorkflowNode
-			for _, n := range wf.Nodes {
-				if n.ReviewKind == tc.kind {
-					pack = n
-				}
-				if n.ID == tc.kind+"-cleanup" {
-					clean = n
-				}
-			}
-			run := func(script string, pass bool) {
-				t.Helper()
-				cmd := exec.Command("python3", "-I", "-c", script)
-				cmd.Dir = dir
-				if out, err := cmd.CombinedOutput(); (err == nil) != pass {
-					t.Fatalf("%v %s", err, out)
-				}
-			}
-			if clean.ReviewCleanup != pack.ID || pack.ID == "" {
-				t.Fatal("missing receipt link")
-			}
-			outside := filepath.Join(dir, "source.md")
-			if err := os.WriteFile(outside, []byte("source"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			sym := filepath.Join(folder, "linked")
-			if err := os.Symlink(outside, sym); err != nil {
-				t.Fatal(err)
-			}
-			run(pack.Script, false)
-			if err := os.Remove(sym); err != nil {
-				t.Fatal(err)
-			}
-			run(pack.Script, true)
-			p := filepath.Join(root, tc.kind+".json")
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			run("expected='wrong'\n"+clean.Script, false)
-			cleanup := fmt.Sprintf("expected='%x'\n", sha256.Sum256(data)) + clean.Script
-			run(cleanup, true)
-			run(cleanup, true)
-			for _, name := range []string{p, folder} {
-				if _, err = os.Stat(name); !os.IsNotExist(err) {
-					t.Fatal("temporary source retained")
-				}
-			}
-			if b, err := os.ReadFile(outside); err != nil || string(b) != "source" {
-				t.Fatal("user source changed")
-			}
-		})
-	}
 }

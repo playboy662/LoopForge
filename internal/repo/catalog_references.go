@@ -360,15 +360,6 @@ func checkNewBindings(tx *gorm.DB, next, previous any) error {
 				if err != nil {
 					return err
 				}
-				if IsDeliveryStage(ref.id) {
-					// A stored composite must pin QA to the consuming project.
-					if wf, nested := next.(domain.WorkflowDefinition); nested && (!IsFullDelivery(wf) || ref.id == DeliveryTestingTemplateID) {
-						return fmt.Errorf("%s请独立派发该阶段，或使用 00 完整交付组合", source)
-					}
-					if t.Workflow.Status != "published" {
-						return fmt.Errorf("%s引用的阶段未发布", source)
-					}
-				}
 				if t.Workflow.Disabled {
 					return fmt.Errorf("%s引用的 LOOP %q 已禁用，请先启用或更换", source, ref.id)
 				}
@@ -405,17 +396,6 @@ func checkNewBindings(tx *gorm.DB, next, previous any) error {
 		if project != "" && ref.kind != "mcp-servers" {
 			if err := privateBindingState(row.Payload, project); err != nil {
 				return err
-			}
-		}
-		if table == "workflows" && strings.HasPrefix(ref.id, "delivery-qa-") {
-			var qa domain.WorkflowDefinition
-			if err := json.Unmarshal(row.Payload, &qa); err != nil {
-				return err
-			}
-			if IsProjectTestingStage(qa) {
-				if wf, nested := next.(domain.WorkflowDefinition); !nested || !IsFullDelivery(wf) || wf.ProjectID != qa.ProjectID || wf.Shared {
-					return fmt.Errorf("%s只能通过本项目 00 完整交付引用私有测试阶段", source)
-				}
 			}
 		}
 		var state struct {
