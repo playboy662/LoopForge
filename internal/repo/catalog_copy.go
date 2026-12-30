@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -90,6 +91,84 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 		virtualFiles := map[string][]SkillFileInput{}
 		rootNames := map[catalogRef]string{}
 		roots := []catalogRef{}
+		// Discover the selected workflow closure before resolving asset bindings.
+		// A sibling can own a rule/skill used by another sibling; neither map
+		// iteration nor the order of selected cards defines that dependency.
+		prepared := map[catalogRef]bool{}
+		register := func(key catalogRef, value any) error {
+			if previous, exists := virtual[key]; exists && !bytes.Equal(mustJSON(previous), mustJSON(value)) {
+				return apperr.New(apperr.Conflict, "所选流程包含同标识但内容不同的依赖，未复制任何资产")
+			}
+			virtual[key] = value
+			return nil
+		}
+		var prepareWorkflow func(catalogRef) error
+		prepareWorkflow = func(key catalogRef) error {
+			if prepared[key] {
+				return nil
+			}
+			w, found := catalog.Workflow(key.id)
+			template, generic := catalog.GenericTemplateByWorkflow(key.id)
+			shared := w.Shared
+			if generic {
+				w, found, shared = template.Workflow, true, true
+			}
+			if !found {
+				return fmt.Errorf("复制依赖 %s %q 不存在", key.kind, key.id)
+			}
+			if canRead == nil || !canRead(w.ProjectID, shared) {
+				return apperr.New(apperr.Forbidden, "无权读取源资产或其依赖")
+			}
+			prepared[key] = true // Stop cycles without widening the selected closure.
+			virtual[key] = w
+			for _, a := range template.Agents {
+				if err := register(catalogRef{kind: "agents", id: a.ID}, a); err != nil {
+					return err
+				}
+			}
+			for _, a := range template.Rules {
+				if err := register(catalogRef{kind: "rules", id: a.ID}, a); err != nil {
+					return err
+				}
+			}
+			for _, a := range template.Skills {
+				if err := register(catalogRef{kind: "skills", id: a.ID}, a); err != nil {
+					return err
+				}
+				files := template.SkillFiles[a.ID]
+				if previous, exists := virtualFiles[a.ID]; exists && !bytes.Equal(mustJSON(previous), mustJSON(files)) {
+					return apperr.New(apperr.Conflict, "所选流程包含同标识但文件不同的技能，未复制任何资产")
+				}
+				virtualFiles[a.ID] = files
+			}
+			for _, a := range template.Sandboxes {
+				if err := register(catalogRef{kind: "sandboxes", id: a.ID}, a); err != nil {
+					return err
+				}
+			}
+			// Reuse preserves the local copy and its original dependencies, even
+			// when the source workflow has since changed. Conflicts are checked
+			// by visit, using the same rules as every other asset kind.
+			if len(copies[key]) > 0 || w.ProjectID == req.ProjectID && !w.Shared && !w.Generic {
+				return nil
+			}
+			for ref := range catalogBindings(w) {
+				if ref.kind == "workflows" {
+					ref.slot = ""
+					if err := prepareWorkflow(ref); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		for _, item := range req.Items {
+			if item.Kind == "workflows" {
+				if err := prepareWorkflow(catalogRef{kind: item.Kind, id: strings.TrimSpace(item.ID)}); err != nil {
+					return err
+				}
+			}
+		}
 		var visit func(catalogRef) error
 		visit = func(key catalogRef) error {
 			if _, ok := graph[key]; ok || reused[key] {
@@ -117,22 +196,6 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 				case "workflows":
 					x, ok := catalog.Workflow(key.id)
 					v, found, owner, shared = x, ok, x.ProjectID, x.Shared
-					if t, generic := catalog.GenericTemplateByWorkflow(key.id); generic {
-						v, found, shared = t.Workflow, true, true
-						for _, a := range t.Agents {
-							virtual[catalogRef{kind: "agents", id: a.ID}] = a
-						}
-						for _, a := range t.Rules {
-							virtual[catalogRef{kind: "rules", id: a.ID}] = a
-						}
-						for _, a := range t.Skills {
-							virtual[catalogRef{kind: "skills", id: a.ID}] = a
-							virtualFiles[a.ID] = t.SkillFiles[a.ID]
-						}
-						for _, sandbox := range t.Sandboxes {
-							virtual[catalogRef{kind: "sandboxes", id: sandbox.ID}] = sandbox
-						}
-					}
 				default:
 					return fmt.Errorf("不支持复制资产类型 %q", key.kind)
 				}
