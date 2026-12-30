@@ -159,6 +159,63 @@ func TestSevenGraphsExplicitRunnerStillFailsWhenSharingIsRevoked(t *testing.T) {
 	}
 }
 
+func TestSevenGraphsIssueRunnerDoesNotHideInvalidExplicitBindings(t *testing.T) {
+	for _, scenario := range []string{"root-revoked", "child-revoked", "parent-child-conflict"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, root, product := sevenGraphRunnerFixture(t)
+			f.machine("seven-other", 1, false)
+			ec := f.ec
+			ec.IssueRunnerID = "seven-other"
+			bind := func(id, runner string) {
+				w, _ := f.s.Workflow(id)
+				w.Nodes[0].ExecutionRunnerID = runner
+				if err := f.s.PutWorkflow(w); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "child-revoked" {
+				bind(product, "seven-shared")
+			} else {
+				bind(root, "seven-shared")
+			}
+			if scenario == "parent-child-conflict" {
+				bind(product, "seven-other")
+			} else if err := f.s.SetRunnerSharedProjects("seven-shared", 1, nil); err != nil {
+				t.Fatal(err)
+			}
+			before := len(f.s.Runs())
+			if _, err := f.e.PreflightSOPRun(t.Context(), root, nil, ec); err == nil {
+				t.Fatal("valid issue runner hid invalid explicit bindings in preflight")
+			}
+			if _, err := f.e.StartWithRepositories(t.Context(), root, "Rejected", nil, ec); err == nil {
+				t.Fatal("invalid explicit binding started")
+			}
+			if len(f.s.Runs()) != before {
+				t.Fatal("rejected start created a run")
+			}
+		})
+	}
+}
+
+func TestSevenGraphsValidIssueRunnerKeepsPriority(t *testing.T) {
+	f, root, _ := sevenGraphRunnerFixture(t)
+	f.machine("seven-other", 1, false)
+	w, _ := f.s.Workflow(root)
+	w.Nodes[0].ExecutionRunnerID = "seven-shared"
+	if err := f.s.PutWorkflow(w); err != nil {
+		t.Fatal(err)
+	}
+	ec := f.ec
+	ec.IssueRunnerID = "seven-other"
+	if _, err := f.e.PreflightSOPRun(t.Context(), root, nil, ec); err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.e.StartWithRepositories(t.Context(), root, "Valid issue runner", nil, ec)
+	if err != nil || run.ExecutionContext.ExecutionRunnerID != "seven-other" {
+		t.Fatal("valid issue selection lost priority", run.ExecutionContext, err)
+	}
+}
+
 func TestSevenGraphsExplicitOfflineRunnerDoesNotFallBack(t *testing.T) {
 	f, _, product := sevenGraphRunnerFixture(t)
 	w, _ := f.s.Workflow(product)

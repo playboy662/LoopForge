@@ -215,6 +215,11 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	if draining {
 		return out, ErrExecutionDisabled
 	}
+	// Match admission before applying issue-level runner priority: a valid
+	// issue selection must not hide revoked or conflicting explicit bindings.
+	if err := e.repo.ValidateDualRepoStart(wf); err != nil {
+		return out, apperr.New(apperr.Conflict, err.Error())
+	}
 	if wf.Status == "archived" {
 		return out, errors.New(lang.Text("该 LOOP 已归档，请先恢复或选择其他流程", "This LOOP is archived. Restore it or select another LOOP."))
 	}
