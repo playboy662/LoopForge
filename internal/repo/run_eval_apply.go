@@ -194,6 +194,11 @@ func (r *CatalogRepo) applyEvalRecommendation(run domain.Run, projectID, request
 			if !ok {
 				return rec, errors.New("评测角色副本缺失")
 			}
+			// A reused, locally edited graph may intentionally still reference a
+			// shared role. Reuse must never turn an evaluation into a source edit.
+			if agent.Shared || agent.ProjectID != projectID {
+				return rec, errors.New("现有 LOOP 副本仍引用共享或其他项目角色，请先绑定本项目私有角色后再应用评测建议")
+			}
 		}
 		if err := runeval.ApplyRecommendation(rec, nil, &agent); err != nil {
 			return rec, err

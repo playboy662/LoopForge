@@ -1872,16 +1872,17 @@ async function createSOPFromWizard(e){
     syncSOPSandboxSelection();
     return toast($('#sopSandboxHint').textContent);
   }
+  const imported=!!template&&(catalogGeneric(template)||template.shared||template.projectId!==state.projectFilter);
   try{
     let saved;
-    if(catalogGeneric(template)){
-      // A generic template brings its own roles, so it must be adopted through
-      // the clone endpoint instead of being written as a bare workflow.
+    if(imported){
+      // Imported templates bring their own dependency graph. The trusted
+      // copy endpoint also preserves a project copy that already exists.
       if(!state.projectFilter)return toast('请先在顶部选择一个项目');
       const request={id:uid('sop'),name,owner,projectId:state.projectFilter};
       setSOPSandboxChoice(request,sandboxId);
       saved=await api(`/api/workflows/${encodeURIComponent(template.id)}/clone`,{method:'POST',body:JSON.stringify(request)});
-      if(description||owner||tags.length){
+      if(saved.id===request.id&&(description||owner||tags.length)){
         const inherited=(saved.tags||[]).filter(tag=>tag.startsWith('generic-source:'));
         saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify({...saved,name,description:description||saved.description,owner:owner||saved.owner,tags:tags.length?[...tags,...inherited]:saved.tags})});
       }
@@ -1893,12 +1894,11 @@ async function createSOPFromWizard(e){
       if(!await confirmSharedOriginal(workflow))return;
       saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify(workflow)});
     }
-    const generic=catalogGeneric(template);
-    if(generic)prepareWorkflowCopy(saved,true);
+    if(imported)prepareWorkflowCopy(saved,true);
     else state.data.workflows.unshift(saved);
     state.workflowViewOnly=false;state.workflow=clone(saved);state.selectedNode=null;markWorkflowClean();
     $('#sopCreateModal').classList.remove('open');renderAll();switchView('flow');
-    if(generic)notifyWorkflowCopy(await reloadCopiedWorkflowRoles(saved),saved);
+    if(imported)notifyWorkflowCopy(await reloadCopiedWorkflowRoles(saved),saved);
     else toast('LOOP 草稿已创建，请继续设计节点','ok');
   }catch(err){
     toast(/sandbox profile.*not found/i.test(err.message)

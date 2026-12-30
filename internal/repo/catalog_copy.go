@@ -32,12 +32,18 @@ type CatalogCopyResult struct {
 	Items        []CatalogCopyItem `json:"items"`
 	Count        int               `json:"count"`
 	Dependencies int               `json:"dependencies"`
+	Reused       int               `json:"reused"`
 }
 
 type catalogCopyNode struct {
 	value any
 	files []SkillFileInput
 	deps  []catalogRef
+}
+
+type catalogCopyMatch struct {
+	id      string
+	private bool
 }
 
 func copyID(req CatalogCopyRequest, key catalogRef) string {
@@ -48,8 +54,9 @@ func copyID(req CatalogCopyRequest, key catalogRef) string {
 // CopyCatalog copies a closed dependency graph under the target project's lock.
 // A batch either commits all files and definitions, or commits nothing. Source
 // read permission is checked for every dependency, not merely its root card.
-// Request IDs make transport retries return existing copies without replacing
-// edits; different requests and projects never share mutable dependencies.
+// A trusted source identity is unique within a project, including dependencies.
+// Reuse never replaces local edits or status; ambiguous historical copies fail
+// closed. Projects still own independent mutable copies.
 func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, bool) bool) (CatalogCopyResult, error) {
 	result := CatalogCopyResult{Items: []CatalogCopyItem{}}
 	if strings.TrimSpace(req.ProjectID) == "" || len(req.RequestID) < 8 || len(req.RequestID) > 160 || len(req.Items) == 0 || len(req.Items) > 100 {
@@ -72,16 +79,22 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 		}
 		catalog := *r
 		catalog.deps = &deps{DB: tx}
+		copies, err := catalog.catalogCopyOrigins(req.ProjectID)
+		if err != nil {
+			return err
+		}
 		graph := map[catalogRef]catalogCopyNode{}
 		ids := map[catalogRef]string{}
+		reused := map[catalogRef]bool{}
 		virtual := map[catalogRef]any{}
 		virtualFiles := map[string][]SkillFileInput{}
 		rootNames := map[catalogRef]string{}
 		roots := []catalogRef{}
 		bundledDependencies := 0
+		bundledReused := 0
 		var visit func(catalogRef) error
 		visit = func(key catalogRef) error {
-			if _, ok := graph[key]; ok {
+			if _, ok := graph[key]; ok || reused[key] {
 				return nil
 			}
 			var v any
@@ -128,6 +141,29 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 			}
 			if !found {
 				return fmt.Errorf("复制依赖 %s %q 不存在", key.kind, key.id)
+			}
+			var scope struct {
+				ProjectID       string
+				Shared, Generic bool
+			}
+			if err := json.Unmarshal(mustJSON(v), &scope); err != nil {
+				return err
+			}
+			matches := append([]catalogCopyMatch(nil), copies[key]...)
+			if scope.ProjectID == req.ProjectID && !scope.Shared && !scope.Generic {
+				matches = append(matches, catalogCopyMatch{id: key.id, private: true})
+			}
+			if len(matches) > 1 {
+				return apperr.New(apperr.Conflict, "本项目存在多个同源副本，请先核对；未新增或覆盖任何资产")
+			}
+			if len(matches) == 1 {
+				if !matches[0].private {
+					return apperr.New(apperr.Conflict, "已有同源副本不再是本项目私有资产，请先核对；未新增或覆盖任何资产")
+				}
+				// Source permission was checked above even for a retry. Do not
+				// rediscover a reused copy's dependencies from the changed source.
+				ids[key], reused[key] = matches[0].id, true
+				return nil
 			}
 			if ids[key] == "" {
 				ids[key] = copyID(req, key)
@@ -212,7 +248,9 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 				if err := domain.ValidateResourceID(item.TargetID); err != nil {
 					return err
 				}
-				ids[key] = item.TargetID
+				if !reused[key] {
+					ids[key] = item.TargetID
+				}
 			}
 			if item.Name != "" {
 				rootNames[key] = item.Name
@@ -233,58 +271,26 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 						id = copyID(req, key)
 					}
 					name := w.Name
+					existed := false
+					for _, previous := range payloadList[domain.WorkflowDefinition](tx, "workflows", "") {
+						if previous.ProjectID == req.ProjectID && IsDualRepo(previous) && previous.BuiltinOrigin.Source == DualRepoFull {
+							existed = true
+							break
+						}
+					}
 					copy, err := catalog.CopyDualRepoTemplates(id, name, "", req.ProjectID)
 					if err != nil {
 						return err
 					}
 					result.Items = append(result.Items, CatalogCopyItem{Kind: key.kind, ID: key.id, TargetID: copy.ID, Name: copy.Name})
-					bundledDependencies += catalog.dualRepoCopyDependencies(copy.ID)
+					dependencies := catalog.dualRepoCopyDependencies(copy.ID)
+					if existed {
+						bundledReused += dependencies + 1
+					} else {
+						bundledDependencies += dependencies
+					}
 					continue
 				}
-			}
-			// An already completed root short-circuits dependency discovery on
-			// retry, preserving local edits even if the source changed later.
-			id := ids[key]
-			if id == "" {
-				id = copyID(req, key)
-			}
-			var existing payloadRow
-			if err := tx.Table(key.kind).Where("id = ?", id).Take(&existing).Error; err == nil {
-				var state struct {
-					ProjectID, Name string
-					Shared          bool
-					CopyOrigin      *domain.CatalogCopyOrigin
-				}
-				if json.Unmarshal(existing.Payload, &state) != nil || state.ProjectID != req.ProjectID || state.Shared || state.CopyOrigin == nil || *state.CopyOrigin != (domain.CatalogCopyOrigin{RequestID: req.RequestID, Kind: key.kind, SourceID: key.id}) {
-					return errors.New("复制标识已占用，未覆盖")
-				}
-				// Do not reveal an unreadable source through a retry receipt.
-				var sourceOwner string
-				var sourceShared, exists bool
-				switch key.kind {
-				case "agents":
-					v, ok := catalog.Agent(key.id)
-					sourceOwner, sourceShared, exists = v.ProjectID, v.Shared, ok
-				case "rules":
-					v, ok := catalog.Rule(key.id)
-					sourceOwner, sourceShared, exists = v.ProjectID, v.Shared, ok
-				case "skills":
-					v, ok := catalog.Skill(key.id)
-					sourceOwner, sourceShared, exists = v.ProjectID, v.Shared, ok
-				case "sandboxes":
-					v, ok := catalog.Sandbox(key.id)
-					sourceOwner, sourceShared, exists = v.ProjectID, v.Shared, ok
-				case "workflows":
-					v, ok := catalog.Workflow(key.id)
-					sourceOwner, sourceShared, exists = v.ProjectID, v.Shared || v.Generic, ok
-				}
-				if !exists || canRead == nil || !canRead(sourceOwner, sourceShared) {
-					return apperr.New(apperr.Forbidden, "无权读取源资产")
-				}
-				result.Items = append(result.Items, CatalogCopyItem{Kind: key.kind, ID: key.id, TargetID: id, Name: state.Name})
-				continue
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
 			}
 			roots = append(roots, key)
 			if err := visit(key); err != nil {
@@ -457,15 +463,53 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 				return err
 			}
 		}
+		newRoots := 0
 		for _, key := range roots {
 			result.Items = append(result.Items, CatalogCopyItem{Kind: key.kind, ID: key.id, TargetID: ids[key], Name: rootNames[key]})
+			if !reused[key] {
+				newRoots++
+			}
 		}
 		result.Count = len(result.Items)
-		result.Dependencies = len(graph) - len(roots) + bundledDependencies
+		result.Reused = len(reused) + bundledReused
+		result.Dependencies = len(graph) - newRoots + bundledDependencies
 		return nil
 	})
 	if err != nil {
 		return CatalogCopyResult{}, err
+	}
+	return result, nil
+}
+
+// Only server-owned provenance is evidence of a copy. Names, content, ID
+// patterns and editable template tags are not. Keep the immediate source ID:
+// a copy shared by another project may be an independently edited fork.
+func (r *CatalogRepo) catalogCopyOrigins(projectID string) (map[catalogRef][]catalogCopyMatch, error) {
+	result := map[catalogRef][]catalogCopyMatch{}
+	for _, kind := range []string{"agents", "rules", "skills", "sandboxes", "workflows"} {
+		var rows []payloadRow
+		if err := r.DB.Table(kind).Select("id", "payload").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			var v struct {
+				ProjectID       string
+				Shared, Generic bool
+				CopyOrigin      *domain.CatalogCopyOrigin
+			}
+			if err := json.Unmarshal(row.Payload, &v); err != nil {
+				return nil, err
+			}
+			if v.ProjectID != projectID || v.CopyOrigin == nil {
+				continue
+			}
+			o := v.CopyOrigin
+			if o.RequestID == "" || o.Kind != kind || o.SourceID == "" {
+				return nil, errors.New("项目副本来源无效，未新增或覆盖任何资产")
+			}
+			key := catalogRef{kind: kind, id: o.SourceID}
+			result[key] = append(result[key], catalogCopyMatch{id: row.ID, private: !v.Shared && !v.Generic})
+		}
 	}
 	return result, nil
 }

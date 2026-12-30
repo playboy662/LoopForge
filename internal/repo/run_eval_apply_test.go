@@ -173,6 +173,27 @@ func TestRunEvalApplicationsAtomicFailureAndPrivateReuse(t *testing.T) {
 	}
 }
 
+func TestRunEvalReusedPrivateGraphCannotMutateSharedRole(t *testing.T) {
+	s, run, rec := evalCopyFixture(t, "eval-target", false)
+	agent, _ := s.Agent("eval-agent")
+	agent.Shared = true
+	agent.Rules, agent.Skills = nil, nil
+	if err := s.PutAgent(agent); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.ApplyRunEvalRecommendations(run.ID, rec.ID, map[string]bool{"agent": true}, func(string, bool) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Result.Recommendations[1].ApplyError == "" {
+		t.Fatal("shared role application was accepted")
+	}
+	agent, _ = s.Agent(agent.ID)
+	if agent.Prompt != "original" || agent.Version != 4 {
+		t.Fatal("shared source changed")
+	}
+}
+
 func TestRunEvalConcurrentDifferentRecommendationsPreserveReceipts(t *testing.T) {
 	s, run, rec := evalCopyFixture(t, "eval-target", true)
 	synchronizeRunEvalReads(t, s)

@@ -274,8 +274,15 @@ func TestSharedScheduleSubscriptionsKeepExactPrivateCopies(t *testing.T) {
 			}
 			copyPrivateScheduleAsset(t, s, tc.kind, sourceID, "copy-target", "first-copy")
 			// Disabled copies cannot make the one usable copy ambiguous.
-			_, err = s.CopyCatalog(repo.CatalogCopyRequest{ProjectID: "copy-target", RequestID: "test-disabled-copy", Items: []repo.CatalogCopyItem{{Kind: tc.kind, ID: sourceID, TargetID: "second-copy"}}}, func(string, bool) bool { return true })
+			// Explicit history: current copying reuses first-copy across requests.
+			var prior struct{ Payload []byte }
+			must(s.DB.Table(tc.kind).Select("payload").Where("id = ?", "first-copy").Take(&prior).Error)
+			var duplicate map[string]any
+			must(json.Unmarshal(prior.Payload, &duplicate))
+			duplicate["id"], duplicate["disabled"] = "second-copy", true
+			rawDuplicate, err := json.Marshal(duplicate)
 			must(err)
+			must(s.DB.Table(tc.kind).Create(map[string]any{"id": "second-copy", "name": duplicate["name"], "payload": rawDuplicate}).Error)
 			saved := requestJSONAuthed[domain.ScheduleJob](t, server, owner, http.MethodPost, "/api/schedule-jobs", binding, 200)
 			want := []domain.AssistantReference{{Type: tc.typ, ID: "first-copy"}}
 			assertRefs := func(refs []domain.AssistantReference) {

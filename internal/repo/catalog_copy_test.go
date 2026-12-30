@@ -115,7 +115,11 @@ func TestSharedScheduleCopiesRequireExactPrivateIdentity(t *testing.T) {
 	if _, err := s.ResolveSharedScheduleCopies(v, "target-copy", []domain.AssistantReference{{Type: "skill", ID: "foreign-copy"}}); err == nil {
 		t.Fatal("cross-project copy was admitted")
 	}
-	copyTo("target-copy", "schedule-copy-2", "second-copy")
+	// Reproduce pre-deduplication history without asking the copier to create
+	// a second same-source asset, which is now intentionally prevented.
+	historical, _ := s.Skill("first-copy")
+	historical.ID = "second-copy"
+	must(upsert(s.DB, "skills", map[string]any{"id": historical.ID, "name": historical.Name, "payload": mustJSON(historical)}))
 	must(s.SetAssetDisabled("skills", "second-copy", "target-copy", "", 0, false))
 	if _, err := s.ResolveSharedScheduleCopies(v, "target-copy", nil); err == nil {
 		t.Fatal("ambiguous copies were guessed")
@@ -200,7 +204,7 @@ func TestCatalogBatchValidatesAgentContractsAtomically(t *testing.T) {
 	}
 }
 
-func TestSharedWorkflowEditCopiesNewDependenciesWithoutChangingEarlierCopy(t *testing.T) {
+func TestSharedWorkflowEditPreservesExistingCopyAndItsDependencies(t *testing.T) {
 	s, err := OpenTest()
 	if err != nil {
 		t.Fatal(err)
@@ -251,8 +255,8 @@ func TestSharedWorkflowEditCopiesNewDependenciesWithoutChangingEarlierCopy(t *te
 	child, _ := s.Workflow(second.Nodes[0].SOPWorkflowID)
 	role, _ := s.Agent(child.Nodes[0].AgentID)
 	rule, _ := s.Rule(role.Rules[0])
-	if child.CopyOrigin.SourceID != "shared-child-two" || role.CopyOrigin.SourceID != "shared-role-two" || rule.CopyOrigin.SourceID != "shared-rule-two" {
-		t.Fatal("new copy did not remap the edited shared dependency closure")
+	if second.ID != first.ID || child.CopyOrigin.SourceID != "shared-child-one" || role.CopyOrigin.SourceID != "shared-role-one" || rule.CopyOrigin.SourceID != "shared-rule-one" {
+		t.Fatal("repeated copy replaced the existing dependency closure")
 	}
 	for _, shared := range []bool{second.Shared, child.Shared, role.Shared, rule.Shared} {
 		if shared {

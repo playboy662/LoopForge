@@ -142,9 +142,11 @@ func TestCatalogWorkflowBranches(t *testing.T) {
 		{http.MethodGet, "/api/workflows/cvb-flow/revisions/missing", nil, 404},
 		{http.MethodPost, "/api/workflows/cvb-flow/clone", map[string]any{}, 400},
 		{http.MethodPost, "/api/workflows/cvb-flow/clone", map[string]any{"id": "cvb-flow-clone", "name": "Clone", "projectId": "cvb-wfp"}, 201},
-		{http.MethodPost, "/api/workflows/cvb-flow-clone/publish", nil, 200},
-		{http.MethodPost, "/api/workflows/cvb-flow-clone/enabled", map[string]bool{"enabled": false}, 200},
-		{http.MethodDelete, "/api/workflows/cvb-flow-clone", nil, 204},
+		// Copying to the source's own project returns the existing private
+		// definition. A requested alternate ID is never created.
+		{http.MethodPost, "/api/workflows/cvb-flow-clone/publish", nil, 404},
+		{http.MethodPost, "/api/workflows/cvb-flow-clone/enabled", map[string]bool{"enabled": false}, 404},
+		{http.MethodDelete, "/api/workflows/cvb-flow-clone", nil, 404},
 		{http.MethodPut, "/api/workflows", map[string]any{"id": "deleted-stale", "name": "Stale", "projectId": "cvb-wfp", "sandboxProfileId": "cvb-box", "revision": 2}, 409},
 	}
 	for i, tc := range cases {
@@ -461,7 +463,10 @@ func TestCatalogWorkflowMoreBranches(t *testing.T) {
 	}, true); rec.Code != http.StatusCreated {
 		t.Fatalf("workflow clone default project = %d: %s", rec.Code, rec.Body.String())
 	}
-	cloned, ok := f.s.Workflow("cvb-search-clone")
+	if _, ok := f.s.Workflow("cvb-search-clone"); ok {
+		t.Fatal("same-project copy created an alternate ID")
+	}
+	cloned, ok := f.s.Workflow("cvb-search-hit")
 	if !ok || cloned.ProjectID != "cvb-wf-more" || cloned.Status != "draft" || cloned.Version != 1 {
 		t.Fatalf("cloned workflow = %+v, %v", cloned, ok)
 	}

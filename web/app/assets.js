@@ -6,22 +6,43 @@ function catalogCopyState(kind,scope){
   if(!catalogCopySelections.has(key))catalogCopySelections.set(key,{ids:new Set(),requestId:'',busy:false});
   return catalogCopySelections.get(key);
 }
+function catalogCopyAvailable(kind,items,project=state.projectFilter){
+  return items.filter(item=>!(item.projectId===project&&!item.shared&&!catalogGeneric(item))&&!(kind==='workflows'&&item.builtinOrigin?.bundle&&(!catalogGeneric(item)||item.id!=='generic-dualrepo-full')));
+}
+function syncCatalogCopySelection(selected,allowed){
+  let changed=false;
+  for(const id of selected.ids)if(!allowed.has(id)){selected.ids.delete(id);changed=true}
+  if(changed&&!selected.busy)selected.requestId='';
+}
 function bindCatalogCopy(host,kind,items,scope=''){
   if(!host?.parentElement)return;
   const project=state.projectFilter||'',writable=!!project&&issueProjectWritable(project);
   const selected=catalogCopyState(kind,scope);
-  const available=items.filter(item=>!(kind==='workflows'&&item.builtinOrigin?.bundle&&(!catalogGeneric(item)||item.id!=='generic-dualrepo-full')));
+  if(host.catalogCopySelection&&host.catalogCopySelection!==selected){host.catalogCopySelection.ids.clear();host.catalogCopySelection.requestId=''}
+  host.catalogCopySelection=selected;
+  const view=host.catalogCopyView=(host.catalogCopyView||0)+1;
+  selected.view=view;
+  selected.host=host;
+  const available=catalogCopyAvailable(kind,items,project);
   const allowed=new Set(available.map(x=>x.id));
-  let bar=host.parentElement.querySelector(`[data-catalog-copy-bar="${kind}"]`);
+  selected.allowed=allowed;
+  syncCatalogCopySelection(selected,allowed);
+  const bars=[...host.parentElement.querySelectorAll(':scope > [data-catalog-copy-bar]')];
+  let bar=bars.shift();
+  bars.forEach(old=>old.remove());
   if(!bar){bar=document.createElement('div');bar.className='catalog-copy-toolbar';bar.dataset.catalogCopyBar=kind;host.before(bar)}
-  bar.hidden=!writable||!items.length;
+  bar.dataset.catalogCopyBar=kind;
+  bar.hidden=!writable||!available.length;
   const update=()=>{
     const count=selected.ids.size;
+    if(host.catalogCopySelection!==selected||host.catalogCopyView!==view)return;
     bar.innerHTML=`<label><input type="checkbox" data-copy-all ${available.length&&available.every(x=>selected.ids.has(x.id))?'checked':''} ${selected.busy?'disabled':''}>${lfT('全选','Select all')}</label><span role="status">${escapeHTML(lfT(`已选 ${count} 项`,`Selected ${count}`))}</span><button type="button" class="button ghost small" data-copy-selected ${!count||selected.busy?'disabled':''}>${lfT('复制到本项目','Copy to project')}</button>`;
+    bar.querySelector('[data-copy-all]').indeterminate=count>0&&count<available.length;
     bar.querySelector('[data-copy-all]').onchange=e=>{for(const item of available){if(e.target.checked)selected.ids.add(item.id);else selected.ids.delete(item.id)}selected.requestId='';refreshChecks();update()};
     bar.querySelector('[data-copy-selected]').onclick=()=>copySelectedCatalog(kind,selected,project,()=>{refreshChecks();update()});
   };
-  const refreshChecks=()=>host.querySelectorAll('[data-catalog-copy-id]').forEach(input=>{input.checked=selected.ids.has(input.dataset.catalogCopyId);input.disabled=selected.busy||!writable});
+  const refreshChecks=()=>{if(host.catalogCopySelection!==selected||host.catalogCopyView!==view)return;host.querySelectorAll('[data-catalog-copy-id]').forEach(input=>{input.checked=selected.ids.has(input.dataset.catalogCopyId);input.disabled=selected.busy||!writable})};
+  selected.refresh=()=>{refreshChecks();update()};
   for(const card of host.querySelectorAll('[data-agent-id],[data-asset-id],.sop-card[data-sop],.sop-card[data-generic-id]')){
     const id=card.dataset.agentId||card.dataset.assetId||card.dataset.sop||card.dataset.genericId;
     if(!allowed.has(id)||card.querySelector('[data-catalog-copy-id]'))continue;
@@ -36,6 +57,13 @@ function bindCatalogCopy(host,kind,items,scope=''){
 }
 async function copySelectedCatalog(kind,selected,project,refresh){
   if(selected.busy||!selected.ids.size||project!==state.projectFilter||!issueProjectWritable(project))return;
+  if(selected.host?.catalogCopySelection!==selected)return;
+  const view=selected.view;
+  const current=new Set(catalogCopyAvailable(kind,state.data[kind]||[],project).map(x=>x.id));
+  syncCatalogCopySelection(selected,new Set([...current].filter(id=>selected.allowed?.has(id))));
+  refresh();
+  if(!selected.ids.size)return;
+  if(selected.ids.size>100)return toast(lfT('每次最多复制100项，请减少选择','Select at most 100 items per copy'),'err');
   selected.requestId=selected.requestId||uid('catalog-copy');selected.busy=true;refresh();
   try{
     const result=await api('/api/catalog/copy',{method:'POST',body:JSON.stringify({projectId:project,requestId:selected.requestId,items:[...selected.ids].map(id=>({kind,id}))})});
@@ -44,12 +72,14 @@ async function copySelectedCatalog(kind,selected,project,refresh){
     names.forEach((name,i)=>state.data[name]=data[i]);
     selected.ids.clear();selected.requestId='';
     if(state.projectFilter===project){
-      if(kind==='agents')state.agentScope='project';else if(kind==='workflows')state.sopScope='project';else state[assetScopeKey(kind)]='project';
+      if(selected.host?.catalogCopySelection===selected&&selected.host.catalogCopyView===view){
+        if(kind==='agents')state.agentScope='project';else if(kind==='workflows')state.sopScope='project';else state[assetScopeKey(kind)]='project';
+      }
       renderAgents();renderSOPCatalog();renderAssets();
     }
-    toast(lfT(`已复制 ${result.count} 项，依赖 ${result.dependencies} 项；副本未启用`,`Copied ${result.count} items and ${result.dependencies} dependencies; copies are disabled`));
+    toast(lfT(`已处理 ${result.count} 项，新增依赖 ${result.dependencies} 项，复用 ${result.reused||0} 项；已有副本保持原状`,`Processed ${result.count} items, added ${result.dependencies} dependencies, reused ${result.reused||0}; existing copies are unchanged`));
   }catch(error){toast(error.message,'err')}
-  finally{selected.busy=false;refresh()}
+  finally{selected.busy=false;if(selected.host?.catalogCopySelection===selected)selected.refresh?.()}
 }
 
 function assetScopeKey(type){return ({rules:'ruleScope',skills:'skillScope',sandboxes:'sandboxScope'})[type]||'ruleScope'}

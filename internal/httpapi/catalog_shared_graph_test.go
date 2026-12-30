@@ -115,11 +115,14 @@ func TestSharedOriginalGraphEditAndIndependentCopies(t *testing.T) {
 	}
 	verify("single-copy", "one", "v1")
 	clone("next-copy")
-	verify("next-copy", "two", "v2")
+	if _, ok := s.Workflow("next-copy"); ok {
+		t.Fatal("repeat clone created another source copy")
+	}
+	verify("single-copy", "one", "v1")
 	var result repo.CatalogCopyResult
 	b := call(owner, "POST", "catalog/copy", repo.CatalogCopyRequest{RequestID: "batch-after", ProjectID: "workbench", Items: []repo.CatalogCopyItem{{Kind: "workflows", ID: "group"}}}, 201)
 	must(json.Unmarshal(b, &result))
-	verify(result.Items[0].TargetID, "two", "v2")
+	verify(result.Items[0].TargetID, "one", "v1")
 	must(s.PutRule(domain.RuleDefinition{ID: "priv", Name: "Private", ProjectID: "workbench"}))
 	role, _ = s.Agent("two")
 	role.Rules = []string{"priv"}

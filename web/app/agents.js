@@ -143,7 +143,7 @@ function openAgentRowMenu(btn,a){
   const canCopy=typeof issueProjectWritable!=='function'||issueProjectWritable(state.projectFilter);
   if(catalogOwned(a.projectId,a.shared)&&canCopy){
     const why=agentDeleteBlockReason(a);
-    menu.innerHTML=`<button type="button" role="menuitem" data-agent-act="edit">编辑</button>${toggleBtn}<button type="button" role="menuitem" data-agent-act="clone">复制</button><button type="button" role="menuitem" data-agent-act="share">${a.shared?'取消共享':'共享给其他项目'}</button><hr><button type="button" role="menuitem" class="danger" data-agent-act="delete" ${why?`disabled title="${escapeHTML(why)}" aria-description="${escapeHTML(why)}"`:''}>删除</button>`;
+    menu.innerHTML=`<button type="button" role="menuitem" data-agent-act="edit">编辑</button>${toggleBtn}<button type="button" role="menuitem" data-agent-act="share">${a.shared?'取消共享':'共享给其他项目'}</button><hr><button type="button" role="menuitem" class="danger" data-agent-act="delete" ${why?`disabled title="${escapeHTML(why)}" aria-description="${escapeHTML(why)}"`:''}>删除</button>`;
   }else{
     const editLabel=agentWizardForeign(a)?lfT('查看','View'):lfT('编辑','Edit');
     const copyLabel=catalogOwned(a.projectId,a.shared)?lfT('复制','Copy'):lfT('复制到本项目','Copy to project');
