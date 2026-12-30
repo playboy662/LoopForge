@@ -154,7 +154,7 @@ func (e *Engine) prepareConfiguredReview(ctx context.Context, runID string, gate
 }
 
 func (e *Engine) approveConfiguredReview(r domain.Run, gate string, actor int64, expected []NodeExpectation) error {
-	if len(expected) != 1 || expected[0].NodeID != gate || expected[0].Review == nil || !e.originalReviewer(r, gate, actor) {
+	if len(expected) != 1 || expected[0].NodeID != gate || expected[0].Review == nil || !e.configuredReviewer(r, gate, actor) {
 		return errConfiguredReview
 	}
 	files, batch, err := configuredReviewReceipt(r, gate)
@@ -171,4 +171,14 @@ func (e *Engine) approveConfiguredReview(r domain.Run, gate string, actor int64,
 	}
 	stored.Accepted = true
 	return nil
+}
+
+func (e *Engine) configuredReviewer(r domain.Run, gate string, actor int64) bool {
+	p, ok := e.repo.Project(r.ExecutionContext.ProjectID)
+	u, found := e.repo.User(actor)
+	if !ok || !found || u.Disabled() || p.ArchivedAt != nil {
+		return false
+	}
+	roles := r.WorkflowSnapshot.ApprovalNodeApprovers(gate)
+	return e.repo.IsPlatformAdmin(u.LoginName) || p.HasWritableMember(actor) && (roles.Empty() || roles.Allows(actor, p, r.ExecutionContext.ResponsibleUserID))
 }

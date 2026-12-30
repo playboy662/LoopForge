@@ -3,6 +3,7 @@ package repo
 import (
 	"agentflow/internal/domain"
 	"fmt"
+	"slices"
 )
 
 // ValidateConfiguredWorkflowReady enforces only declared binding constraints.
@@ -72,7 +73,7 @@ func (r *CatalogRepo) ValidateConfiguredWorkflowReady(w domain.WorkflowDefinitio
 						found = true
 						for _, wanted := range input.Artifacts {
 							approved := false
-							for _, document := range node.ReviewDocuments {
+							for _, document := range append(slices.Clone(node.ReviewDocuments), node.ReviewEvidence...) {
 								if wanted.WorkflowArtifactRef == document {
 									approved = true
 								}

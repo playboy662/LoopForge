@@ -183,9 +183,6 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	if err := checkNodeExpectation(r, expected); err != nil {
 		return err
 	}
-	if err := e.checkProductInputs(r); err != nil {
-		return err
-	}
 	if err := e.checkDeliveryReviewer(r, nodeID, actorID, expected); err != nil {
 		return err
 	}
@@ -201,25 +198,7 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 	}
 	wf := workflowForRun(e.repo, r)
 	gate := reviewNode(wf, nodeID)
-	if technicalOriginals(wf) && nodeID == technicalGate || originalCasesV2(wf) && nodeID == caseGate {
-		if err := e.approveStageOriginals(r, nodeID, actorID, expected); err != nil {
-			return err
-		}
-	} else if caseOriginals(wf) && nodeID == caseGate {
-		if len(expected) != 1 || expected[0].NodeID != caseGate || !e.originalReviewer(r, caseGate, actorID) {
-			return errCases
-		}
-		_, batch, err := caseReceipt(r)
-		if err != nil {
-			return err
-		}
-		batch.Accepted = true
-		r.Nodes[caseCheck].ReviewBatch = batch
-	} else if originalProduct(wf) && nodeID == productGate {
-		if err := e.approveOriginals(r, actorID, expected); err != nil {
-			return err
-		}
-	} else if len(gate.ReviewDocuments) > 0 {
+	if len(gate.ReviewDocuments) > 0 {
 		if err := e.approveConfiguredReview(r, nodeID, actorID, expected); err != nil {
 			return err
 		}
@@ -358,11 +337,11 @@ func (e *Engine) pass(runID, nodeID, humanContext string, expected ...NodeExpect
 			break
 		}
 	}
-	if (caseOriginals(wf) && nodeID == caseCheck) || (testConsumer(wf) && nodeID == "qa-prepare") {
-		return errCases
-	}
 	if !found || !isScriptNode(def) {
 		return fmt.Errorf("only a failed script node can be passed")
+	}
+	if def.RequireExecution {
+		return fmt.Errorf("步骤 %s 配置为必须执行成功，不能人工跳过", def.Name)
 	}
 	for _, edge := range wf.Edges {
 		if edge.Source == nodeID && edge.Condition != nil && n.RouteDecision == nil {
@@ -446,9 +425,9 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 	if target == "" {
 		return fmt.Errorf("reject target is required")
 	}
-	if len(reviewNode(wf, req.NodeID).ReviewDocuments) > 0 || (originalProduct(wf) && req.NodeID == productGate) || (caseOriginals(wf) && req.NodeID == caseGate) || (technicalOriginals(wf) && req.NodeID == technicalGate) {
-		if len(expected) != 1 || expected[0].NodeID != req.NodeID || !e.originalReviewer(r, req.NodeID, actorID) || reviewNode(wf, target).ID == "" || !ancestors(wf, req.NodeID)[target] {
-			return errOriginals
+	if len(reviewNode(wf, req.NodeID).ReviewDocuments) > 0 {
+		if len(expected) != 1 || expected[0].NodeID != req.NodeID || !e.configuredReviewer(r, req.NodeID, actorID) || reviewNode(wf, target).ID == "" || !ancestors(wf, req.NodeID)[target] {
+			return errConfiguredReview
 		}
 	}
 	if r.Nodes[target] == nil {
@@ -841,7 +820,7 @@ func (e *Engine) retryLocked(ctx context.Context, runID, nodeID, reason, humanCo
 			e.sandboxes.DiscardRunContainer(context.Background(), runID)
 		}
 	}
-	if managedDelivery(r.WorkflowSnapshot) || originalProduct(r.WorkflowSnapshot) || caseOriginals(r.WorkflowSnapshot) || technicalOriginals(r.WorkflowSnapshot) {
+	if managedDelivery(r.WorkflowSnapshot) || configuredHandoff(r.WorkflowSnapshot) {
 		affected := descendants(r.WorkflowSnapshot, nodeID)
 		affected[nodeID] = true
 		if err := discardReviewDrafts(&r, affected); err != nil {
@@ -1347,7 +1326,7 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 		nr := r.Nodes[node.ID]
 		if old.Type == "sop" && node.Type == "sop" && old.SOPWorkflowID != node.SOPWorkflowID && nr.ChildRunID != "" {
 			child, exists := e.repo.RunState(nr.ChildRunID)
-			if !exists || !linkedSOP(r, old, child) || originalHandoff(r.WorkflowSnapshot) || originalHandoff(child.WorkflowSnapshot) || !r.PauseRequested || !domain.TerminalRunStatus(child.Status) {
+			if !exists || !linkedSOP(r, old, child) || configuredHandoff(r.WorkflowSnapshot) || configuredHandoff(child.WorkflowSnapshot) || !r.PauseRequested || !domain.TerminalRunStatus(child.Status) {
 				return fmt.Errorf("不能更换已关联的子流程；请先完成原子流程或创建新的运行")
 			}
 			// Only an explicit refresh of an ordinary paused LOOP may detach

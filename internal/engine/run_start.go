@@ -84,16 +84,6 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
 	}
 	var handoff []domain.Artifact
-	if technicalConsumer(wf) != "" || executionContext.TechnicalRunID != "" || executionContext.TechnicalReviewDigest != "" || testConsumer(wf) || executionContext.CasesRunID != "" || productConsumer(wf) != "" || executionContext.ProductRunID != "" || executionContext.ProductReviewDigest != "" {
-		if admittedChild != (executionContext.ParentRunID != "") {
-			return domain.Run{}, errOriginals
-		}
-		var err error
-		handoff, err = e.ApprovedProductInputs(wf, &executionContext)
-		if err != nil {
-			return domain.Run{}, err
-		}
-	}
 	if admittedChild && executionContext.ParentRunID != "" && managedDelivery(wf) {
 		parent, ok := e.repo.RunState(executionContext.ParentRunID)
 		if !ok || parent.ExecutionContext.ProjectID != executionContext.ProjectID || parent.ExecutionContext.IssueID != executionContext.IssueID {

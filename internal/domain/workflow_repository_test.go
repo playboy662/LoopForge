@@ -11,6 +11,10 @@ func TestWorkflowRepositoryConfiguration(t *testing.T) {
 	if alt.Nodes[0].Script != "printf workspace" || w.Nodes[0].Script != "git version" {
 		t.Fatal("mutated catalog or ignored explicit payload")
 	}
+	w.Nodes[0].GitWrite = &WorkflowGitWrite{Target: "work"}
+	if WorkspaceWorkflow(w).Nodes[0].GitWrite != nil || w.Nodes[0].GitWrite == nil {
+		t.Fatal("workspace variant inherited a Git write or mutated its source")
+	}
 	for _, policy := range []string{"required", "", "guess"} {
 		bad := w
 		bad.RepositoryPolicy = policy

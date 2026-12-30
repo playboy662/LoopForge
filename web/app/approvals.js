@@ -1066,7 +1066,7 @@ function canRecoverScript(run,node){
   const result=run?.nodes?.[node?.id];
   const failed=run?.status==='failed'&&result?.status==='failed';
   const paused=run?.status==='waiting'&&run.pauseRequested&&result?.status==='waiting_approval';
-  return (failed||paused)&&!run.cancelRequested&&isScriptWorkflowNode(node)&&!nodeNeedsRoutingDecision(run,node)&&canDecideRun(run);
+  return (failed||paused)&&!run.cancelRequested&&isScriptWorkflowNode(node)&&!node.requireExecution&&!nodeNeedsRoutingDecision(run,node)&&canDecideRun(run);
 }
 function advancedScriptRecoveryHTML(run,node){
   if(!canRecoverScript(run,node))return '';

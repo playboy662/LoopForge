@@ -225,9 +225,6 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 		return out, err
 	}
 	if ec.DeliveryMode == workspaceDeliveryMode {
-		if _, err := e.ApprovedProductInputs(wf, &ec); err != nil {
-			return out, err
-		}
 		var err error
 		wf, err = adaptWorkspaceDelivery(wf, ec)
 		if err != nil {

@@ -103,8 +103,40 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 	if len(children) != 6 {
 		t.Fatalf("expected six child graphs, got %d", len(children))
 	}
-	for _, id := range append(children, root.ID) {
-		requestJSONAuthed[map[string]any](t, h, owner, http.MethodPost, "/api/workflows/"+id+"/enabled", map[string]bool{"enabled": true}, 200)
+	// Enable declared input sources before their consumers, then the parent.
+	// The catalog enforces the same dependency order for arbitrary workflows.
+	ordered := []string{}
+	remaining := append(children, root.ID)
+	for len(remaining) > 0 {
+		progress := false
+		next := []string{}
+		for _, id := range remaining {
+			w, _ := s.Workflow(id)
+			ready := true
+			for _, input := range w.Inputs {
+				source, ok := s.Workflow(input.WorkflowID)
+				ready = ready && ok && !source.Disabled
+			}
+			for _, node := range w.Nodes {
+				if node.Type == "sop" {
+					child, ok := s.Workflow(node.SOPWorkflowID)
+					ready = ready && ok && !child.Disabled
+				}
+			}
+			if !ready {
+				next = append(next, id)
+				continue
+			}
+			requestJSONAuthed[map[string]any](t, h, owner, http.MethodPost, "/api/workflows/"+id+"/enabled", map[string]bool{"enabled": true}, 200)
+			ordered = append(ordered, id)
+			progress = true
+		}
+		if !progress {
+			t.Fatal("workflow fixture dependencies form a cycle", next)
+		}
+		remaining = next
+	}
+	for _, id := range ordered {
 		stored := requestJSONAuthed[domain.WorkflowDefinition](t, h, owner, http.MethodGet, "/api/workflows/"+id, nil, 200)
 		if stored.Disabled {
 			t.Fatal("enable was not persisted", id)

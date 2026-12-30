@@ -117,11 +117,6 @@ func artifactInputRelPath(run domain.Run, artifact domain.Artifact) string {
 		}
 	}
 	key := nodeControlKey(run, artifact.NodeID)
-	// A standalone consumer may read a flow owned by another run. Use
-	// the same input namespace as a child, even on a fresh checkout.
-	if productConsumer(run.WorkflowSnapshot) != "" || testConsumer(run.WorkflowSnapshot) || technicalConsumer(run.WorkflowSnapshot) != "" {
-		key = run.ID + "--" + artifact.NodeID
-	}
 	segments := []string{".agentflow", "inputs", safePathSegment(key)}
 	if artifact.RepositoryDir != "" {
 		segments = append(segments, safePathSegment(artifact.RepositoryDir))
@@ -576,9 +571,6 @@ func selectArtifactInputs(wf domain.WorkflowDefinition, node domain.WorkflowNode
 		}
 	}
 	prior := ancestors(wf, node.ID)
-	if testConsumer(wf) || productConsumer(wf) != "" || technicalConsumer(wf) != "" {
-		direct[deliveryInputNode] = true
-	}
 	for _, input := range wf.Inputs {
 		direct[domain.WorkflowInputNode(input.Name)] = true
 	}

@@ -261,13 +261,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: req.WorkspaceRunID,
 		IssueRunnerID: strings.TrimSpace(issue.ExecutionRunnerID),
 	}
-	if req.ProductRunID != "" || req.TechnicalRunID != "" || req.CasesRunID != "" {
-		execution.WorkspaceRunID = ""
-	}
 	if err := d.engine.BindWorkflowRepositoryMode(wf, repositories, &execution); err != nil {
-		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
-	}
-	if _, err := d.engine.ApprovedProductInputs(wf, &execution); err != nil {
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 	}
 	plan := issueDispatchPlan{

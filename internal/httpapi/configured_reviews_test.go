@@ -38,13 +38,13 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 			{Name: "internal", Path: "audit/internal.txt", MediaType: "text/plain", Required: true},
 		}},
 		{ID: "optional-writer", Name: "可选补充", Type: "script", ScriptLanguage: "shell", Script: "true", ArtifactOutputs: []domain.ArtifactContract{{Name: "optional-note", Path: "audit/optional.md", MediaType: "text/markdown"}}},
-		{ID: "script-validation", Name: "脚本核验", Type: "script", ScriptLanguage: "shell", Script: "test -s audit/view.html"},
+		{ID: "script-validation", Name: "脚本核验", Type: "script", RequireExecution: true, ScriptLanguage: "shell", Script: "test -s audit/view.html"},
 		{ID: "customer-accepts", Name: "客户确认", Type: "approval", RequireApprovers: true, Approvers: &domain.NodeApprovers{UserIDs: []int64{checker.ID}}, ReviewSource: "script-validation", ReviewDocuments: []domain.WorkflowArtifactRef{{NodeID: "map-writer", Name: "map"}, {NodeID: "optional-writer", Name: "optional-note"}}, ReviewEvidence: []domain.WorkflowArtifactRef{{NodeID: "map-writer", Name: "internal"}}},
 	}, Edges: []domain.WorkflowEdge{{ID: "one", Source: "map-writer", Target: "optional-writer"}, {ID: "two", Source: "optional-writer", Target: "script-validation"}, {ID: "three", Source: "script-validation", Target: "customer-accepts"}}}
 	requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "PUT", "/api/workflows", w, 200)
 	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/workflows/"+w.ID+"/publish", nil, 200)
 	stored := requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "GET", "/api/workflows/"+w.ID, nil, 200)
-	if len(stored.Nodes[3].ReviewDocuments) != 2 || len(stored.Nodes[3].ReviewEvidence) != 1 {
+	if len(stored.Nodes[3].ReviewDocuments) != 2 || len(stored.Nodes[3].ReviewEvidence) != 1 || !stored.Nodes[2].RequireExecution {
 		t.Fatal("published selection lost")
 	}
 	other := domain.Project{ID: "review-copy-project", Name: "另一项目", OwnerID: f.user.ID, Members: []domain.ProjectMember{{UserID: checker.ID, Role: domain.ProjectRoleMember}}}
@@ -52,7 +52,7 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	copy := requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "POST", "/api/workflows/"+w.ID+"/clone", map[string]string{"id": "copied-custom-review", "name": "任意审核副本", "projectId": other.ID}, 201)
-	if copy.ProjectID != other.ID || copy.Nodes[3].ReviewSource != "script-validation" || len(copy.Nodes[3].ReviewDocuments) != 2 {
+	if copy.ProjectID != other.ID || copy.Nodes[3].ReviewSource != "script-validation" || len(copy.Nodes[3].ReviewDocuments) != 2 || !copy.Nodes[2].RequireExecution {
 		t.Fatal("copy lost configured review")
 	}
 	copy.Nodes[3].ReviewDocuments = copy.Nodes[3].ReviewDocuments[:1]

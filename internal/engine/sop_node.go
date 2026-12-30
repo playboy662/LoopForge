@@ -28,8 +28,16 @@ func (e sopArtifactWriteError) Is(target error) bool {
 	return target == errSOPArtifactWrite
 }
 
-func originalHandoff(w domain.WorkflowDefinition) bool {
-	return managedDelivery(w) || originalProduct(w) || caseOriginals(w) || technicalOriginals(w) || productConsumer(w) != "" || technicalConsumer(w) != "" || testConsumer(w)
+func configuredHandoff(w domain.WorkflowDefinition) bool {
+	if len(w.Inputs) > 0 {
+		return true
+	}
+	for _, node := range w.Nodes {
+		if len(node.ReviewDocuments) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // A recovery follows the original child in the same checkout. Never
@@ -40,7 +48,7 @@ func linkedSOP(parent domain.Run, node domain.WorkflowNode, child domain.Run) bo
 	parentNodeMatches := ec.ParentNodeID == node.ID
 	// Older ordinary paused LOOPs omitted the reciprocal node ID. Their
 	// explicit child ID must still identify exactly one node in this parent.
-	if ec.ParentNodeID == "" && !originalHandoff(parent.WorkflowSnapshot) && !originalHandoff(child.WorkflowSnapshot) {
+	if ec.ParentNodeID == "" && !configuredHandoff(parent.WorkflowSnapshot) && !configuredHandoff(child.WorkflowSnapshot) {
 		parentNodeMatches = true
 		for id, other := range parent.Nodes {
 			if id != node.ID && other != nil && other.ChildRunID == child.ID {
@@ -358,15 +366,6 @@ func (e *Engine) waitChildRun(ctx context.Context, parentID, childID string, lan
 }
 
 func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int, child domain.Run, languages ...locale.Language) ([]domain.Artifact, error) {
-	if technicalOriginals(child.WorkflowSnapshot) {
-		return technicalReference(parentID, node, attempt, child)
-	}
-	if caseOriginals(child.WorkflowSnapshot) {
-		return caseReference(parentID, node, attempt, child)
-	}
-	if originalProduct(child.WorkflowSnapshot) {
-		return productReference(parentID, node, attempt, child)
-	}
 	var lang locale.Language
 	if len(languages) > 0 {
 		lang = languages[0]
@@ -382,7 +381,7 @@ func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int
 	latest := map[string]domain.Artifact{}
 	var order []string
 	for _, art := range child.Artifacts {
-		if (productConsumer(child.WorkflowSnapshot) != "" || technicalConsumer(child.WorkflowSnapshot) != "" || testConsumer(child.WorkflowSnapshot)) && (art.NodeID == deliveryInputNode || child.ArtifactIsStale(art) || reviewNode(child.WorkflowSnapshot, art.NodeID).ID == "") {
+		if len(child.WorkflowSnapshot.Inputs) > 0 && (child.ArtifactIsStale(art) || reviewNode(child.WorkflowSnapshot, art.NodeID).ID == "") {
 			continue
 		}
 		if managedDelivery(child.WorkflowSnapshot) {

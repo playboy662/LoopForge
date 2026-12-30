@@ -52,6 +52,9 @@ func WorkspaceWorkflow(w WorkflowDefinition) WorkflowDefinition {
 		if c := n.WorkspaceExecution; c != nil {
 			n.ScriptLanguage, n.Script, n.NodePrompt = c.ScriptLanguage, c.Script, c.NodePrompt
 			n.ArtifactOutputs = append([]ArtifactContract(nil), c.ArtifactOutputs...)
+			// This payload runs without repository bindings. A Git write on the
+			// normal payload must not leak into its explicit workspace variant.
+			n.GitWrite = nil
 		}
 	}
 	return w

@@ -181,12 +181,16 @@ func matchingWorkflowInputs(names []string, selected, candidate []domain.Workflo
 			return false
 		}
 		a, b := selected[current], candidate[other]
+		// A run revision fences the read-to-copy transaction, not the identity
+		// of an approved input. Ordinary workspace cleanup also increments it.
+		// Compare every immutable original and approval below; each newly
+		// selected source still uses its current revision in copyWorkflowInput.
 		if a.RunID != b.RunID || a.WorkflowID != b.WorkflowID || a.ReviewDigest != b.ReviewDigest || len(a.Files) != len(b.Files) {
 			return false
 		}
 		for i, f := range a.Files {
 			g := b.Files[i]
-			if f.SourceID != g.SourceID || f.SHA256 != g.SHA256 || f.Size != g.Size {
+			if f.SourceID != g.SourceID || f.NodeID != g.NodeID || f.Name != g.Name || f.Attempt != g.Attempt || f.Path != g.Path || f.MediaType != g.MediaType || f.SHA256 != g.SHA256 || f.Size != g.Size {
 				return false
 			}
 		}

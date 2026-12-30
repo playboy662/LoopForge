@@ -78,15 +78,42 @@ func sevenGraphRunnerFixture(t *testing.T) (autoAssignFixture, string, string) {
 			children = append(children, w.ID)
 		}
 	}
-	// Match existing projects: dependencies enabled, all seven published and
-	// disabled, no repository, then enable six children before the root.
+	// Publish all definitions, then enable in the configured dependency order.
 	for _, id := range append(children, root.ID) {
 		if _, err = f.s.PublishWorkflow(id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = f.s.SetWorkflowDisabled(id, false); err != nil {
-			t.Fatal(err)
+	}
+	remaining := append(children, root.ID)
+	for len(remaining) > 0 {
+		progress := false
+		next := []string{}
+		for _, id := range remaining {
+			w, _ := f.s.Workflow(id)
+			ready := true
+			for _, input := range w.Inputs {
+				source, ok := f.s.Workflow(input.WorkflowID)
+				ready = ready && ok && !source.Disabled
+			}
+			for _, node := range w.Nodes {
+				if node.Type == "sop" {
+					child, ok := f.s.Workflow(node.SOPWorkflowID)
+					ready = ready && ok && !child.Disabled
+				}
+			}
+			if !ready {
+				next = append(next, id)
+				continue
+			}
+			if _, err = f.s.SetWorkflowDisabled(id, false); err != nil {
+				t.Fatal(err)
+			}
+			progress = true
 		}
+		if !progress {
+			t.Fatal("fixture has cyclic or invalid configured dependencies", next)
+		}
+		remaining = next
 	}
 	f.e.WorkspaceCheckpointTransport = func(_ context.Context, _ domain.Run, req domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
 		raw, _ := json.Marshal(domain.CodexSandboxResult{Version: "0.180.0"})

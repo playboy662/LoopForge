@@ -159,6 +159,30 @@ func TestConfiguredInputMatchesFrozenBuildNotLatestName(t *testing.T) {
 	if !matchingWorkflowInputs([]string{"build"}, bindings, matching) {
 		t.Fatal("same immutable input rejected")
 	}
+	cleanup := append([]domain.WorkflowInputBinding(nil), bindings...)
+	cleanup[0].Revision++
+	if !matchingWorkflowInputs([]string{"build"}, bindings, cleanup) {
+		t.Fatal("workspace cleanup changed the identity of immutable inputs")
+	}
+	for _, field := range []string{"attempt", "path", "sourceID", "digest", "review"} {
+		changed := append([]domain.WorkflowInputBinding(nil), bindings...)
+		changed[0].Files = append([]domain.WorkflowInputFile(nil), changed[0].Files...)
+		switch field {
+		case "attempt":
+			changed[0].Files[0].Attempt++
+		case "path":
+			changed[0].Files[0].Path = "other.bin"
+		case "sourceID":
+			changed[0].Files[0].SourceID = "new-original"
+		case "digest":
+			changed[0].Files[0].SHA256 = strings.Repeat("0", 64)
+		case "review":
+			changed[0].ReviewDigest = "another-review"
+		}
+		if matchingWorkflowInputs([]string{"build"}, bindings, changed) {
+			t.Fatalf("changed %s matched old input", field)
+		}
+	}
 	matching[0].RunID = "other-build"
 	if matchingWorkflowInputs([]string{"build"}, bindings, matching) {
 		t.Fatal("different source matched by group name")

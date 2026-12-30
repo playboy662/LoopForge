@@ -16,7 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const DualRepoBundle = "b3df0fa972e9f284bd2fc71268ffff01046a02490b34aa30416751ded85fac87"
+const DualRepoBundle = "ee4a4af1b38d966828ba250f6696a5b1d3ffae9668e14f6424aeac3c73d4be7d"
 const DualRepoFull = "generic-dualrepo-full"
 
 // This is an explicit administrator installation, never a startup seed. The
@@ -35,8 +35,8 @@ func IsDualRepo(w domain.WorkflowDefinition) bool {
 	return w.BuiltinOrigin != nil && w.BuiltinOrigin.Bundle == DualRepoBundle
 }
 
-// ReleasedDualRepoWorkflow returns the byte-verified release definition. Runtime
-// adapters compare individual scripts with this source, not an editable row.
+// ReleasedDualRepoWorkflow returns the byte-verified release definition for
+// installation and inspection. Execution reads the published workflow fields.
 func ReleasedDualRepoWorkflow(id string) (domain.WorkflowDefinition, error) {
 	p, err := releasedDualRepoPackage()
 	if err != nil {

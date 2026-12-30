@@ -862,20 +862,6 @@ func reviewMaterials(run domain.Run, gate domain.WorkflowNode, project domain.Pr
 		}
 		return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
 	}
-	if batch.Kind == "product-originals" {
-		files := engine.ProductReviewFiles(run)
-		if gate.ID != "product-approval" || gate.ReviewSource != "product-check" || len(files) == 0 {
-			return nil, nil
-		}
-		return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
-	}
-	if batch.Kind == "technical-originals" || batch.Kind == "case-originals-v2" {
-		files := engine.StageReviewFiles(run, gate.ID)
-		if len(files) == 0 {
-			return nil, nil
-		}
-		return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
-	}
 	refs := make(map[string]string, len(batch.Files))
 	for _, ref := range batch.Files {
 		refs[ref.ID] = ref.SHA256
@@ -1043,7 +1029,7 @@ func (h *runsHandlers) pendingApprovals(c *gin.Context) {
 						}
 						item.Nodes[gate.ReviewSource] = source
 						item.Artifacts = files
-						if source.ReviewBatch.Kind == "workflow-originals" || source.ReviewBatch.Kind == "product-originals" || source.ReviewBatch.Kind == "technical-originals" || source.ReviewBatch.Kind == "case-originals-v2" {
+						if source.ReviewBatch.Kind == "workflow-originals" {
 							for _, a := range files {
 								if item.Nodes[a.NodeID] == nil {
 									item.Nodes[a.NodeID] = &domain.NodeRun{NodeID: a.NodeID, Status: "succeeded", Attempt: a.Attempt}

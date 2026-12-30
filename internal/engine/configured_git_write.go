@@ -60,7 +60,7 @@ func (e *Engine) configuredGitScopeFile(run domain.Run, node domain.WorkflowNode
 
 func (e *Engine) configuredGitWriteTargets(run domain.Run, node domain.WorkflowNode) ([]domain.RepositoryContext, domain.GitWriteScope, domain.Artifact, error) {
 	empty := domain.GitWriteScope{}
-	if node.GitWrite == nil || isWorkspaceDelivery(run) {
+	if node.GitWrite == nil {
 		return nil, empty, domain.Artifact{}, nil
 	}
 	if node.GitWrite.Target != "work" && node.GitWrite.Target != "base" || node.GitWrite.CredentialPolicy != "" && node.GitWrite.CredentialPolicy != "http-token" {

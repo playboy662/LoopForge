@@ -118,7 +118,7 @@ func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) strin
 		for _, binding := range run.ExecutionContext.WorkflowInputs {
 			for _, file := range binding.Files {
 				artifact := domain.Artifact{NodeID: domain.WorkflowInputNode(binding.Name), Name: file.As, MediaType: file.MediaType}
-				inputs[binding.Name] = append(inputs[binding.Name], map[string]any{"name": file.As, "path": artifactInputRelPath(run, artifact), "sha256": file.SHA256, "size": file.Size, "sourceRunId": binding.RunID, "sourceArtifactId": file.SourceID, "sourceWorkflowId": binding.WorkflowID, "sourceRevision": binding.Revision, "sourceAttempt": file.Attempt, "reviewDigest": binding.ReviewDigest})
+				inputs[binding.Name] = append(inputs[binding.Name], map[string]any{"name": file.As, "path": artifactInputRelPath(run, artifact), "outputPath": file.Path, "sha256": file.SHA256, "size": file.Size, "sourceRunId": binding.RunID, "sourceArtifactId": file.SourceID, "sourceWorkflowId": binding.WorkflowID, "sourceRevision": binding.Revision, "sourceAttempt": file.Attempt, "reviewDigest": binding.ReviewDigest})
 			}
 		}
 		raw, _ := json.Marshal(inputs)

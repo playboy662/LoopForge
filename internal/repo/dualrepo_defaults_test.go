@@ -59,7 +59,7 @@ func TestDualRepoConfigurationUsesOrdinaryDefaultsWithoutLegacyExecutors(t *test
 			if len(children) != 6 {
 				t.Fatal("expected 02B and five other children")
 			}
-			for _, id := range append(children, root.ID) {
+			for _, id := range dualRepoTestDependencyOrder(root.ID) {
 				if _, err := s.SetWorkflowDisabled(id, false); err != nil {
 					t.Fatalf("enable %s: %v", id, err)
 				}

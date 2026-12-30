@@ -334,13 +334,18 @@ func TestDualRepoBindingAndGateSafety(t *testing.T) {
 	s := dualStore(t)
 	root := dualCopy(t, s, "platform", "safe")
 	bindDualRepoTestResources(t, s, root)
+	enableDualRepoTestDependencies(t, s, root.ID)
 	root, _ = s.Workflow(root.ID)
 	if err := s.ValidateConfiguredWorkflowReady(root); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("missing explicit approver", func(t *testing.T) {
 		w, _ := s.Workflow("safe-product")
-		w.Nodes[len(w.Nodes)-1].Approvers = nil
+		for i := range w.Nodes {
+			if w.Nodes[i].ID == "product-approval" {
+				w.Nodes[i].Approvers = nil
+			}
+		}
 		if err := s.ValidateConfiguredWorkflowReady(w); err == nil {
 			t.Fatal("required explicit approval binding was skipped")
 		}
@@ -439,6 +444,7 @@ func TestDualRepoReadyChecksResourcesWithoutCountingProjectRepositories(t *testi
 	s := dualStore(t)
 	root := dualCopy(t, s, "platform", "variable-repositories")
 	bindDualRepoTestResources(t, s, root)
+	enableDualRepoTestDependencies(t, s, root.ID)
 	for _, repository := range s.Repositories() {
 		if err := s.DeleteRepository(repository.ID); err != nil {
 			t.Fatal(err)
@@ -533,8 +539,30 @@ func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
 	if runs != 0 {
 		t.Fatal("saving a default must not dispatch 00 or any work")
 	}
-	product.Nodes[len(product.Nodes)-1].Approvers = nil
+	for i := range product.Nodes {
+		if product.Nodes[i].ID == "product-approval" {
+			product.Nodes[i].Approvers = nil
+		}
+	}
 	if err := s.ValidateConfiguredWorkflowReady(product); err == nil {
 		t.Fatal("01 required approver was not bound")
+	}
+}
+
+// The bundled workflows now declare their inputs explicitly. Sources must be
+// enabled before their consumers, just as they are through the public API.
+func dualRepoTestDependencyOrder(rootID string) []string {
+	return []string{rootID + "-product", rootID + "-architecture", rootID + "-cases", rootID + "-development", rootID + "-testing", rootID + "-delivery", rootID}
+}
+
+func enableDualRepoTestDependencies(t *testing.T, s *Store, rootID string) {
+	t.Helper()
+	for _, id := range dualRepoTestDependencyOrder(rootID) {
+		if _, err := s.PublishWorkflow(id); err != nil {
+			t.Fatalf("publish configured dependency %s: %v", id, err)
+		}
+		if _, err := s.SetWorkflowDisabled(id, false); err != nil {
+			t.Fatalf("enable configured dependency %s: %v", id, err)
+		}
 	}
 }
