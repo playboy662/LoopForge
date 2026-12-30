@@ -443,6 +443,8 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 				}
 				value = v
 			case domain.WorkflowDefinition:
+				// Match template adoption: a single-node graph still has an empty edge array.
+				v.Edges = append([]domain.WorkflowEdge{}, v.Edges...)
 				v.ID, v.ProjectID, v.Shared, v.Generic, v.Disabled = id, req.ProjectID, false, false, true
 				v.CopyOrigin = origin
 				v.Owner = ""
