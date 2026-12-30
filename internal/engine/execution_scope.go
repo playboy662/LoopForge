@@ -113,7 +113,9 @@ func bindExecutionTarget(command string, target executionTarget) string {
 
 // bindScriptContext exposes the requirement key and feedback to script nodes.
 func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) string {
-	if repo.IsDualRepo(run.WorkflowSnapshot) {
+	// The mode is frozen by repository admission, independently of template
+	// provenance. Export it only when it agrees with the actual workspace.
+	if isWorkspaceDelivery(run) || run.ExecutionContext.DeliveryMode == gitDeliveryMode && len(run.RepositoryContexts()) > 0 {
 		command = "export AGENTFLOW_DELIVERY_MODE=" + shellSingleQuote(run.ExecutionContext.DeliveryMode) + "\nexport AGENTFLOW_WORKSPACE_OWNER=" + shellSingleQuote(workspaceRunID(run)) + "\n" + command
 	}
 	if managedDelivery(run.WorkflowSnapshot) {

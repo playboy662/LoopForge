@@ -130,7 +130,7 @@ func workspaceReleaseContracts() []domain.ArtifactContract {
 
 // Archive metadata and every part must be committed together before success.
 func (e *Engine) validateWorkspaceRelease(ctx context.Context, run domain.Run, node domain.WorkflowNode, artifacts []domain.Artifact) error {
-	if isWorkspaceDelivery(run) && run.WorkflowSnapshot.BuiltinOrigin.Source == "generic-dualrepo-delivery" && node.ID == "delivery" {
+	if isWorkspaceDelivery(run) && run.WorkflowSnapshot.BuiltinOrigin != nil && run.WorkflowSnapshot.BuiltinOrigin.Source == "generic-dualrepo-delivery" && node.ID == "delivery" {
 		// RunProgress omits bodies. Read only the frozen build reference, never
 		// the complete run (which may contain hundreds of MiB of release parts).
 		run.Artifacts = slices.Clone(run.Artifacts)
@@ -157,7 +157,7 @@ func (e *Engine) validateWorkspaceRelease(ctx context.Context, run domain.Run, n
 }
 
 func validateWorkspaceReleaseArtifacts(run domain.Run, node domain.WorkflowNode, artifacts []domain.Artifact) error {
-	if !isWorkspaceDelivery(run) || node.ID != "package-test" && !(run.WorkflowSnapshot.BuiltinOrigin.Source == "generic-dualrepo-delivery" && node.ID == "delivery") {
+	if !isWorkspaceDelivery(run) || node.ID != "package-test" && !(run.WorkflowSnapshot.BuiltinOrigin != nil && run.WorkflowSnapshot.BuiltinOrigin.Source == "generic-dualrepo-delivery" && node.ID == "delivery") {
 		return nil
 	}
 	var manifest workspaceReleaseManifest
