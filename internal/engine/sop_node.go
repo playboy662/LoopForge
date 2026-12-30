@@ -173,7 +173,7 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 			return
 		}
 		if !linkedSOP(parent, node, prev) {
-			fail(errors.New("已关联的子流程缺失或归属变化，禁止重复创建"))
+			keepChild(errors.New("已关联的子流程缺失或归属变化，禁止重复创建"))
 			return
 		}
 		child = prev
@@ -264,7 +264,7 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 	}
 	parent, ok = e.repo.RunProgress(runID)
 	if !ok || parent.Generation != generation || !linkedSOP(parent, node, finished) || parent.Nodes[node.ID].Attempt != attempt {
-		fail(repo.ErrRunDecisionStale)
+		keepChild(repo.ErrRunDecisionStale)
 		return
 	}
 	if finished.Status != "succeeded" {
@@ -440,7 +440,23 @@ func (e *Engine) waitChildRun(ctx context.Context, parentID, childID string, lan
 				continue
 			}
 			if status != "succeeded" {
-				return domain.Run{ID: childID, Status: status}, nil
+				// The final parent check needs the original child identity even
+				// on failure. Read only binding metadata, never artifact bodies.
+				var readErr error
+				child, ok := readSOPState(ctx, childID, func(id string) (domain.Run, bool) {
+					var result domain.Run
+					result, readErr = e.repo.ReadChildRunBinding(ctx, id)
+					return result, readErr == nil && result.ID != ""
+				})
+				if !ok {
+					return domain.Run{}, sopBindingError{fmt.Errorf("could not read child run %s: %w", childID, readErr)}
+				}
+				if domain.TerminalRunStatus(child.Status) && child.Status != "succeeded" {
+					return child, nil
+				}
+				// A replay may have succeeded between reads. Poll again so the
+				// successful result is loaded through the full handoff reader.
+				continue
 			}
 			// Retry only the handoff. An unreadable artifact must never cause a
 			// successful child to run again, even with attempts left.

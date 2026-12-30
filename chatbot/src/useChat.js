@@ -1680,7 +1680,7 @@ export function useChat() {
       // conversation's workspace.
       const headers = { "x-agentflow-chat-session": id };
       if (draft.tool === "issues_dispatch")
-        await preflightDelivery(draft.path?.id, draft.body, headers);
+        await preflightDelivery(draft.path?.id, reviewed.body, headers);
       const result = await api("/mcp", {
         method: "POST",
         headers,

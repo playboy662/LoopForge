@@ -13,7 +13,7 @@ import (
 )
 
 func TestSOPNestedFailureIncludesDiagnosticTail(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,6 +25,7 @@ func TestSOPNestedFailureIncludesDiagnosticTail(t *testing.T) {
 		{ID: "publish", Name: "Publish", Nodes: []domain.WorkflowNode{{ID: "pack", Name: "Pack", Type: "sop", SOPWorkflowID: "package", MaxAttempts: 1}}},
 	}
 	for _, f := range flows {
+		f.ProjectID = "platform"
 		f.SandboxProfileID = repo.TestNativeSandboxID
 		if err := s.PutWorkflow(f); err != nil {
 			t.Fatal(err)
@@ -61,8 +62,9 @@ func TestSOPChildDiagnosticPreservesRetryAndAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := domain.Run{ID: "child", WorkflowID: wf.ID, WorkflowSnapshot: wf, Status: "failed",
-		Nodes:       map[string]*domain.NodeRun{"lint": {NodeID: "lint", Status: "failed", Attempt: 2, Error: "verification failed\napi_key=example-value"}},
-		LogSequence: 3, Logs: []domain.LogRecord{
+		ExecutionContext: domain.TelemetryContext{ParentRunID: "parent", ParentNodeID: "invoke", WorkspaceRunID: "parent"},
+		Nodes:            map[string]*domain.NodeRun{"lint": {NodeID: "lint", Status: "failed", Attempt: 2, Error: "verification failed\napi_key=example-value"}},
+		LogSequence:      3, Logs: []domain.LogRecord{
 			{Sequence: 1, Stream: "stderr", Body: "old-attempt", Context: domain.TelemetryContext{NodeID: "lint", Attempt: 1}},
 			{Sequence: 2, Stream: "stderr", Body: strings.Repeat("错", 600) + "当前错误", Context: domain.TelemetryContext{NodeID: "lint", Attempt: 2}},
 			{Sequence: 3, Stream: "stdout", Body: "normal-output", Context: domain.TelemetryContext{NodeID: "lint", Attempt: 2}},

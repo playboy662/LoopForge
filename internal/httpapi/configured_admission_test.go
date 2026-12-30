@@ -24,6 +24,29 @@ func configuredAdmissionSandbox(t *testing.T, f approverFixture) string {
 	return box.ID
 }
 
+func TestConfiguredRepositoryPolicyKeepsUpstreamBaselineSelection(t *testing.T) {
+	f := newApproverFixture(t)
+	project, _ := f.store.Project("approver-project")
+	wf := domain.WorkflowDefinition{ID: "custom-readonly-plan", Name: "自定义规划", ProjectID: project.ID, RepositoryPolicy: "optional", RepositoryReadOnly: true, SandboxProfileID: configuredAdmissionSandbox(t, f), Nodes: []domain.WorkflowNode{{ID: "sign", Type: "approval"}}}
+	if err := f.store.PutWorkflow(wf); err != nil {
+		t.Fatal(err)
+	}
+	issue := domain.Issue{ProjectID: project.ID}
+	if got, err := issueDispatchRepositories(&deps{repo: f.store}, issue, project, wf.ID, true, ""); err != nil || len(got) != 0 {
+		t.Fatalf("optional empty repository: %v, %v", got, err)
+	}
+	repository := domain.Repository{ID: "custom-plan-repo", Name: "Custom", ProjectID: project.ID, DefaultBranch: "main", IntegrateBranch: "integration"}
+	if err := f.store.PutRepository(repository); err != nil {
+		t.Fatal(err)
+	}
+	issue.RepositoryID = repository.ID
+	issue.RepositoryBaseBranches = map[string]string{repository.ID: "release/selected"}
+	got, err := issueDispatchRepositories(&deps{repo: f.store}, issue, project, wf.ID, true, "")
+	if err != nil || len(got) != 1 || !got[0].ReadOnly || !got[0].ExplicitBaseBranch || got[0].BaseBranch != "release/selected" || got[0].RequireExistingWorkBranch {
+		t.Fatalf("configured read-only lost the explicit scheduled baseline: %+v, %v", got, err)
+	}
+}
+
 func TestConfiguredIssueAdmissionHTTP(t *testing.T) {
 	f := newApproverFixture(t)
 	w := domain.WorkflowDefinition{ID: "configured-request", Name: "任意流程", ProjectID: "approver-project", RequiresIssue: true, RepositoryPolicy: "optional", SandboxProfileID: configuredAdmissionSandbox(t, f),

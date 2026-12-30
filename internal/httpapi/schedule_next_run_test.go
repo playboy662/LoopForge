@@ -77,8 +77,8 @@ func TestScheduleJobResponsesCarryNextRunAt(t *testing.T) {
 }
 
 func TestCronNextRunAfterLongExecutionAndConfigEdit(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
-	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "cron-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
+	f := cvBNewPrivateHTTPFixture(t)
+	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ProjectID: "platform", ID: "cron-wf", Name: "Scheduled", SandboxProfileID: "test-native"}); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)

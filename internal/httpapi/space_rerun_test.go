@@ -10,7 +10,7 @@ import (
 )
 
 func TestSpaceRerunUsesLinkedRequirement(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	f.e.ConfigureExecution("", "", 0, false)
 	setTestDispatchRepository(t, f.s, "platform")
 	wf := domain.WorkflowDefinition{

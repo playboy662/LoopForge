@@ -511,12 +511,12 @@ func TestScheduledJobRoutesIntegrationConflictsByIssueBaseline(t *testing.T) {
 }
 
 func TestScheduledJobPreflightListsBranchesWithoutDispatch(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}); err != nil {
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ProjectID: "platform", ID: "scheduled-wf", Name: "Scheduled", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, repository := range []domain.Repository{
@@ -603,7 +603,7 @@ func TestScheduledJobSkipsMissingBaseBeforeTaskReservation(t *testing.T) {
 	git("init", "-b", "master")
 	git("commit", "--allow-empty", "-m", "seed")
 	git("tag", "tag-only")
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func TestScheduledJobSkipsMissingBaseBeforeTaskReservation(t *testing.T) {
 	if err := st.PutRepository(repository); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "release-flow", Name: "Release", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "release-flow", Name: "Release", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}
 	if err := st.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}

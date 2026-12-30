@@ -234,7 +234,7 @@ func TestWorkflowArchiveRetainsDefinitionAndBlocksNewRuns(t *testing.T) {
 }
 
 func TestIssueBaseBranchPreflightChecksRemoteHead(t *testing.T) {
-	store, err := repo.OpenTest()
+	store, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

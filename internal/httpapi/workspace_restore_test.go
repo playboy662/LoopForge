@@ -508,14 +508,17 @@ func TestSOPWorkspaceActivityTouchesConversationOwner(t *testing.T) {
 		router.ServeHTTP(response, c.Request)
 		return response
 	}
-	if rec := request(member, http.MethodGet, ""); rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"available":true`)) {
-		t.Fatalf("shared workspace should be available: %d %s", rec.Code, rec.Body)
+	if rec := request(member, http.MethodGet, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("project membership must not expose another user's LOOP: %d %s", rec.Code, rec.Body)
+	}
+	if rec := request(owner, http.MethodGet, ""); rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"available":true`)) {
+		t.Fatalf("owner workspace should be available: %d %s", rec.Code, rec.Body)
 	}
 	if rec := request(outsider, http.MethodPost, "/use"); rec.Code != http.StatusForbidden {
 		t.Fatalf("outsider workspace activity = %d: %s", rec.Code, rec.Body)
 	}
-	if rec := request(member, http.MethodPost, "/use"); rec.Code != http.StatusOK {
-		t.Fatalf("shared workspace activity = %d: %s", rec.Code, rec.Body)
+	if rec := request(owner, http.MethodPost, "/use"); rec.Code != http.StatusOK {
+		t.Fatalf("owner workspace activity = %d: %s", rec.Code, rec.Body)
 	}
 	if checkpoint, ok := a.repo.WorkspaceCheckpoint(workspace.ID); !ok || !checkpoint.LastUsedAt.After(previous) {
 		t.Fatal("activity did not update the conversation workspace")
@@ -527,7 +530,7 @@ func TestSOPWorkspaceActivityTouchesConversationOwner(t *testing.T) {
 	if err := a.repo.PutRun(workspace); err != nil {
 		t.Fatal(err)
 	}
-	if rec := request(member, http.MethodPost, "/use"); rec.Code != http.StatusConflict {
+	if rec := request(owner, http.MethodPost, "/use"); rec.Code != http.StatusConflict {
 		t.Fatalf("reclaimed workspace activity = %d: %s", rec.Code, rec.Body)
 	}
 }

@@ -861,8 +861,42 @@ func TestWaitChildRunMissingAndFailed(t *testing.T) {
 		t.Fatalf("missing child: reads=%d err=%v", reads, err)
 	}
 	child, err := e.waitChildRun(ctx, "parent", "failed-child")
-	if err != nil || child.Status != "failed" || reads != 2 {
+	if err != nil || child.Status != "failed" || reads != 3 {
 		t.Fatalf("failed child: status=%s reads=%d err=%v", child.Status, reads, err)
+	}
+}
+
+func TestWaitChildRunLoadsHandoffAfterFailureBecomesSuccess(t *testing.T) {
+	t.Parallel()
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	child := domain.Run{
+		ID: "replayed-child", Status: "failed", WorkflowID: "review",
+		ExecutionContext: domain.TelemetryContext{ParentRunID: "parent", ParentNodeID: "review-step", WorkspaceRunID: "parent"},
+		Artifacts:        []domain.Artifact{{ID: "replay-result", Name: "report", Content: "verified result"}},
+	}
+	if err := s.PutRun(child); err != nil {
+		t.Fatal(err)
+	}
+	replayed := false
+	if err := s.DB.Callback().Query().After("gorm:query").Register("test:complete_child_between_reads", func(q *gorm.DB) {
+		if !replayed && q.Statement.Table == "runs" && len(q.Statement.Selects) == 3 {
+			replayed = true
+			if err := s.DB.Table("runs").Where("id = ?", child.ID).Update("status", "succeeded").Error; err != nil {
+				t.Error(err)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	got, err := (&Engine{repo: s}).waitChildRun(ctx, "parent", child.ID)
+	if err != nil || !replayed || got.Status != "succeeded" || got.ExecutionContext.ParentNodeID != "review-step" || len(got.Artifacts) != 1 || got.Artifacts[0].Content != "verified result" {
+		t.Fatalf("incomplete replay handoff: replayed=%v run=%+v err=%v", replayed, got, err)
 	}
 }
 

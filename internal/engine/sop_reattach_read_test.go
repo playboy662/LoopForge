@@ -75,7 +75,7 @@ func boundSOPFixture(t *testing.T) (*Engine, *repo.Store, domain.WorkflowNode, d
 	}
 	child := domain.Run{
 		ID: "original", Status: "succeeded", WorkflowID: workflow.ID, WorkflowSnapshot: workflow,
-		ExecutionContext: domain.TelemetryContext{ParentRunID: parent.ID, ParentNodeID: invoke.ID},
+		ExecutionContext: domain.TelemetryContext{ParentRunID: parent.ID, ParentNodeID: invoke.ID, WorkspaceRunID: parent.ID},
 		Nodes:            map[string]*domain.NodeRun{"check": {NodeID: "check", Status: "succeeded", Attempt: 1}},
 	}
 	return e, s, invoke, parent, child

@@ -38,8 +38,11 @@ func TestNativeWorkspaceCleanupPreservesLegacyDockerTeardown(t *testing.T) {
 	t.Setenv("PATH", bin)
 	t.Setenv("CLEANUP_LOG", log)
 	e, s := newRecoveryEngine(t)
+	if err := s.PutSandbox(domain.SandboxProfile{ID: repo.TestNativeSandboxID, Name: "Private cleanup fixture", ProjectID: "platform", Driver: domain.SandboxDriverNative}); err != nil {
+		t.Fatal(err)
+	}
 	t.Run("native conversation", func(t *testing.T) {
-		r, err := e.StartConversationWorkspace("test", domain.TelemetryContext{ResponsibleUserID: 1, ExecutionPinned: true}, repo.TestNativeSandboxID)
+		r, err := e.StartConversationWorkspace("test", domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: 1, ExecutionPinned: true}, repo.TestNativeSandboxID)
 		if err != nil {
 			t.Fatal(err)
 		}

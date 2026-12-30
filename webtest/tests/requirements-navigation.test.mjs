@@ -303,6 +303,7 @@ test('an independent requirement title survives the draft and is sent with its o
     repositoryId: '',
     repositoryIds: [],
     baseBranch: '',
+    businessModule: '',
     assigneeUserId: 0,
     title: '发布复盘',
     description: '### 详情的第一行\n明确验收条件',
@@ -364,7 +365,7 @@ test('the first-delivery guide stays folded once a project has requirements and 
   const prep = [...doc.querySelectorAll('#firstDeliveryPrep li')];
   assert.deepEqual(prep.map(li => li.className), ['is-todo', 'is-optional', 'is-info']);
   assert.match(prep[0].textContent, /还没有默认 LOOP/);
-  assert.match(prep[1].textContent, /只产出文档的 LOOP 可以跳过/);
+  assert.match(prep[1].textContent, /所选 LOOP 允许无仓执行时/);
   assert.equal(doc.querySelector('#issueBoard [data-issue-empty-action="create"]'), null);
 });
 

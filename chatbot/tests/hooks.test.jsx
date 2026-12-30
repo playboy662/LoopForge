@@ -1915,7 +1915,10 @@ describe("conversation hooks", () => {
     ] };
     const result = await openDraft(stored);
     const task = { id: "task-2", runId: "run-2", dispatchMode: "rerun" };
-    apiMock.mockResolvedValueOnce(stored).mockResolvedValueOnce({ result: { structuredContent: { data: task } } });
+    apiMock.mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce({ requiresIssue: true })
+      .mockResolvedValueOnce({ workflowId: "w1" })
+      .mockResolvedValueOnce({ result: { structuredContent: { data: task } } });
     const review = { expected: draft, bodyPatch: { rerun: true } };
     await act(async () => {
       const first = result.current.applyDraft(0, 0, review);
@@ -1924,9 +1927,28 @@ describe("conversation hooks", () => {
     });
     const calls = apiMock.mock.calls.filter(([path]) => path === "/mcp");
     expect(calls).toHaveLength(1);
+    const preflight = apiMock.mock.calls.find(([path]) => path === "/api/issues/i1/dispatch-preflight");
+    expect(JSON.parse(preflight[1].body)).toEqual({ ...draft.body, rerun: true });
     expect(JSON.parse(calls[0][1].body).params.arguments).toEqual({ path: draft.path, body: { ...draft.body, rerun: true } });
     const receipt = writeMock.mock.calls.find(([, , method]) => method === "PUT")[1];
     expect(JSON.parse(receipt.messages[0].content).drafts[0]).toEqual({ ...draft, saved: true, savedResult: task });
+  });
+
+  test("a blocked reviewed rerun preserves the shared draft and never dispatches", async () => {
+    const draft = { tool: "issues_dispatch", path: { id: "i1" }, body: { workflowId: "w1" } };
+    const stored = { id: "s1", projectId: "p1", shared: true, updatedAt: "v1", messages: [
+      { role: "assistant", content: JSON.stringify({ drafts: [draft] }) },
+    ] };
+    const result = await openDraft(stored);
+    apiMock.mockClear();
+    writeMock.mockClear();
+    apiMock.mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce({ requiresIssue: true })
+      .mockResolvedValueOnce({ workflowId: "w1", blocker: "缺少已确认原件" });
+    await act(() => expect(result.current.applyDraft(0, 0, { expected: draft, bodyPatch: { rerun: true } })).rejects.toThrow("缺少已确认原件"));
+    expect(apiMock.mock.calls.some(([path]) => path === "/mcp")).toBe(false);
+    expect(writeMock.mock.calls).toHaveLength(0);
+    expect(JSON.parse(stored.messages[0].content).drafts[0]).toEqual(draft);
   });
 
   test.each(["append", "edit", "title", "title after append"])("receipt conflict only retries an unchanged message (%s)", async (change) => {
