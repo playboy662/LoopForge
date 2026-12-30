@@ -75,7 +75,7 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 		return domain.Run{}, apperr.New(apperr.Conflict, err.Error())
 	}
 	wf = dualRepoRunDefaults(wf)
-	if err := e.BindDualRepoDeliveryMode(wf, repositories, &executionContext); err != nil {
+	if err := e.BindWorkflowRepositoryMode(wf, repositories, &executionContext); err != nil {
 		return domain.Run{}, err
 	}
 	if wf.Status == "archived" {

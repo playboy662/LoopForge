@@ -448,7 +448,7 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 				if err := domain.ValidateWorkflowDAG(v); err != nil {
 					return err
 				}
-				for _, validate := range []func(domain.WorkflowDefinition) error{domain.ValidateWorkflowPrototype, domain.ValidateWorkflowReviewDocuments, domain.ValidateWorkflowPreparation, domain.ValidateWorkflowKnowledge, domain.ValidateWorkflowMetricStages, domain.ValidateWorkflowApprovers} {
+				for _, validate := range []func(domain.WorkflowDefinition) error{domain.ValidateWorkflowRepository, domain.ValidateWorkflowReviewDocuments, domain.ValidateWorkflowPreparation, domain.ValidateWorkflowKnowledge, domain.ValidateWorkflowMetricStages, domain.ValidateWorkflowApprovers} {
 					if err := validate(v); err != nil {
 						return err
 					}

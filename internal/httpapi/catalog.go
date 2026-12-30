@@ -1416,7 +1416,7 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 					return
 				}
 			}
-			if err := domain.ValidateWorkflowPrototype(v); err != nil {
+			if err := domain.ValidateWorkflowRepository(v); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}

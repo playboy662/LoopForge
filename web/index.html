@@ -542,6 +542,11 @@
               </label>
               <div id="workflowBrowserVerificationHint" class="flow-field-hint">开启后为 LOOP 中的 Agent 准备 Chromium 和 Playwright MCP。</div>
             </div>
+            <div class="flow-field-wrap">
+              <label for="workflowRepositoryPolicy" class="flow-field-label">仓库策略</label>
+              <select id="workflowRepositoryPolicy" class="select"><option value="">平台默认</option><option value="required">必须绑定仓库</option><option value="optional">仓库可选</option><option value="none">无仓执行</option></select>
+              <label class="flow-field-label">只读仓库 <input id="workflowRepositoryReadOnly" type="checkbox" role="switch"></label>
+            </div>
             <div id="workflowProjectCredentials" class="flow-field-wrap" hidden>
               <div class="flow-field-label">项目凭据</div>
               <div class="project-credential-choices" data-workflow-credential-list role="group" aria-label="项目凭据"></div>

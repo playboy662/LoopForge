@@ -221,7 +221,7 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 		return out, apperr.New(apperr.Conflict, err.Error())
 	}
 	wf = dualRepoRunDefaults(wf)
-	if err := e.BindDualRepoDeliveryMode(wf, repositories, &ec); err != nil {
+	if err := e.BindWorkflowRepositoryMode(wf, repositories, &ec); err != nil {
 		return out, err
 	}
 	if ec.DeliveryMode == workspaceDeliveryMode {

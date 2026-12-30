@@ -1,0 +1,25 @@
+package domain
+
+import "testing"
+
+func TestWorkflowRepositoryConfiguration(t *testing.T) {
+	w := WorkflowDefinition{RepositoryPolicy: "optional", Nodes: []WorkflowNode{{ID: "assemble", Type: "script", Script: "git version", WorkspaceExecution: &WorkspaceExecution{ScriptLanguage: "shell", Script: "printf workspace", ArtifactOutputs: []ArtifactContract{{Name: "result", Path: "output/report.txt"}}}}}}
+	if err := ValidateWorkflowRepository(w); err != nil {
+		t.Fatal(err)
+	}
+	alt := WorkspaceWorkflow(w)
+	if alt.Nodes[0].Script != "printf workspace" || w.Nodes[0].Script != "git version" {
+		t.Fatal("mutated catalog or ignored explicit payload")
+	}
+	for _, policy := range []string{"required", "", "guess"} {
+		bad := w
+		bad.RepositoryPolicy = policy
+		if ValidateWorkflowRepository(bad) == nil {
+			t.Fatalf("accepted %q", policy)
+		}
+	}
+	w.Nodes[0].WorkspaceExecution.ArtifactOutputs[0].Path = "../other/result"
+	if ValidateWorkflowRepository(w) == nil {
+		t.Fatal("unsafe alternate output accepted")
+	}
+}

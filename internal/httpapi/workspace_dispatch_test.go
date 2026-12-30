@@ -65,7 +65,7 @@ func TestWorkspaceIssueDispatchUsesRealModeAndPreservesExistingCopies(t *testing
 				w.Nodes[i].Approvers = &domain.NodeApprovers{Roles: []string{domain.ApproverRoleOwner}}
 			}
 			if w.ID == root.ID && w.Nodes[i].ID == "start" {
-				w.Nodes[i].Script += "\nprint('EXISTING-CUSTOM-START')\n"
+				w.Nodes[i].WorkspaceExecution.Script += "\nprint('EXISTING-CUSTOM-START')\n"
 			}
 		}
 		if err := f.s.PutWorkflow(w); err != nil {

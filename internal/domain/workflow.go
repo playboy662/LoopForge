@@ -65,6 +65,9 @@ func (limits *CodexToolLimits) UnmarshalJSON(raw []byte) error {
 }
 
 type WorkflowNode struct {
+	// WorkspaceExecution replaces this node's executable payload only when
+	// repository policy admits a run without any repository binding.
+	WorkspaceExecution *WorkspaceExecution `json:"workspaceExecution,omitempty"`
 	// ReviewDocuments selects ordered producer originals for display. Omission
 	// retains the legacy card; paths are resolved only from declared outputs.
 	ReviewDocuments    []WorkflowArtifactRef `json:"reviewDocuments,omitempty"`
@@ -332,7 +335,14 @@ type WorkflowDefinition struct {
 	Owner             string                `json:"owner,omitempty"`
 	Tags              []string              `json:"tags,omitempty"`
 	Description       string                `json:"description"`
-	SandboxProfileID  string                `json:"sandboxProfileId"`
+	// RequiresIssue routes execution through a saved requirement and its
+	// confirmation/preflight path. ExecutionSummary is display text only.
+	RequiresIssue    bool   `json:"requiresIssue,omitempty"`
+	ExecutionSummary string `json:"executionSummary,omitempty"`
+	// Empty preserves the platform's existing repository behavior.
+	RepositoryPolicy   string `json:"repositoryPolicy,omitempty"` // required, optional, none
+	RepositoryReadOnly bool   `json:"repositoryReadOnly,omitempty"`
+	SandboxProfileID   string `json:"sandboxProfileId"`
 	// AutoSelectSandbox resolves a sandbox for each new run in its target project.
 	AutoSelectSandbox bool `json:"autoSelectSandbox,omitempty"`
 	// BrowserVerification opts LOOP agents into preparing the built-in browser.

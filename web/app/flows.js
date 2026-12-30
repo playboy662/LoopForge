@@ -280,6 +280,10 @@ function renderWorkflowMeta(){
   const browserVerification=$('#workflowBrowserVerification');
   browserVerification.checked=!!wf?.browserVerification;
   browserVerification.disabled=flowReadOnly(wf);
+  const repositoryPolicy=$('#workflowRepositoryPolicy');
+  if(repositoryPolicy){repositoryPolicy.value=wf?.repositoryPolicy||'';repositoryPolicy.disabled=flowReadOnly(wf)}
+  const repositoryReadOnly=$('#workflowRepositoryReadOnly');
+  if(repositoryReadOnly){repositoryReadOnly.checked=!!wf?.repositoryReadOnly;repositoryReadOnly.disabled=flowReadOnly(wf)}
   if(typeof renderWorkflowProjectCredentials==='function')renderWorkflowProjectCredentials(wf);
   // Generic templates and an unsaved AI draft are not in the project LOOP list.
   // Keep the open workflow selected while it is being previewed.
@@ -1029,8 +1033,8 @@ function artifactRowsHTML(n){
         <label class="toggle-mini"><input type="checkbox" data-ak="required" ${a.required?'checked':''}> 必需</label></footer>
     </article>`).join('')||'<p class="empty-inline">还没有产物。点下面添加一项即可。</p>';
 }
-function bindArtifactRows(host,n){
-  const box=host.querySelector('#artifactContractRows');if(!box)return;
+function bindArtifactRows(host,n,selector='#artifactContractRows'){
+  const box=host.querySelector(selector);if(!box)return;
   box.querySelectorAll('[data-artifact-row]').forEach(row=>row.querySelectorAll('[data-ak]').forEach(el=>el.oninput=el.onchange=()=>{
     const art=n.artifactOutputs[Number(row.dataset.artifactRow)];
     const value=el.dataset.ak==='required'?el.checked:el.value;
@@ -1047,7 +1051,7 @@ function bindArtifactRows(host,n){
   }));
   box.querySelectorAll('[data-remove-artifact]').forEach(el=>el.onclick=()=>{
     n.artifactOutputs.splice(Number(el.dataset.removeArtifact),1);
-    box.innerHTML=artifactRowsHTML(n);bindArtifactRows(host,n);dirty();
+    box.innerHTML=artifactRowsHTML(n);bindArtifactRows(host,n,selector);dirty();
   });
 }
 function listEditorHTML(items, placeholder){
@@ -1532,6 +1536,34 @@ function flowRoutingPane(n){
   }).join('');
   return `<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">分支与汇合</span></div><div class="fd-sec-b"><div class="fd-field"><label>汇合规则</label><select class="select" data-p="joinRule"><option value="" ${!n.joinRule||n.joinRule==='all_success'?'selected':''}>全部上游成功</option><option value="none_failed_min_one_success" ${n.joinRule==='none_failed_min_one_success'?'selected':''}>至少一个成功，允许其他分支跳过</option></select>${warning}</div>${rows}${outgoing.length?`<div class="fd-field"><label>默认分支</label><select class="select" data-p="defaultTarget"><option value="">不设置</option>${options}</select><p class="prop-hint">默认分支应选择无条件连线；没有命中且未设置默认分支时节点失败。</p></div>`:''}${n.type==='script'?`<p class="prop-hint">${lfT('脚本通过环境变量 LOOPFORGE_ROUTE_FILE 指定的文件提交 JSON，例如 {"route":"small"}。','Scripts write routing JSON to the file in env var LOOPFORGE_ROUTE_FILE, e.g. {"route":"small"}.')}</p>`:''}</div></section>`;
 }
+function flowWorkspaceExecutionPane(n){
+  if(!['agent','script'].includes(n.type)||!['optional','none'].includes(state.workflow?.repositoryPolicy))return '';
+  const c=n.workspaceExecution;
+  const body=`<label class="fd-check"><input type="checkbox" id="workspaceExecutionEnabled" ${c?'checked':''}>使用独立的无仓执行配置</label>`+(c?`
+    ${n.type==='script'?'<button type="button" class="script-editor-launch-btn" id="editWorkspaceScript">打开无仓脚本编辑器</button>':''}
+    ${n.type==='agent'?`<div class="fd-field"><label>无仓节点提示词</label><textarea class="input" id="workspaceNodePrompt" rows="5">${escapeHTML(c.nodePrompt||'')}</textarea></div>`:''}
+    <div id="workspaceArtifactRows">${artifactRowsHTML(c)}</div><button type="button" class="fd-btn ghost sm" id="addWorkspaceArtifact">增加无仓产物</button>`:'');
+  return flowFold('workspaceExecution','无仓执行',c?'已配置':'沿用节点配置',body,false);
+}
+function bindWorkspaceExecution(host,n){
+  const enabled=host.querySelector('#workspaceExecutionEnabled');
+  if(!enabled)return;
+  enabled.onchange=()=>{
+    flowHistory.record();
+    if(enabled.checked)n.workspaceExecution={scriptLanguage:n.scriptLanguage||'shell',script:n.script||'',nodePrompt:n.nodePrompt||'',artifactOutputs:clone(n.artifactOutputs||[])};
+    else delete n.workspaceExecution;
+    dirty();renderProperties();
+  };
+  const c=n.workspaceExecution;if(!c)return;
+  host.querySelector('#editWorkspaceScript')?.addEventListener('click',()=>openCodeEditorModal({
+    title:`无仓脚本 · ${n.name||n.id}`,subtitle:'仅在无仓运行中执行',language:c.scriptLanguage||'shell',value:c.script||'',
+    onSave:(value,language)=>{flowHistory.record();c.script=value;c.scriptLanguage=language;dirty();renderProperties()}
+  }));
+  const prompt=host.querySelector('#workspaceNodePrompt');
+  if(prompt)prompt.oninput=()=>{c.nodePrompt=prompt.value;dirty()};
+  bindArtifactRows(host,c,'#workspaceArtifactRows');
+  host.querySelector('#addWorkspaceArtifact')?.addEventListener('click',()=>{c.artifactOutputs=c.artifactOutputs||[];c.artifactOutputs.push({name:'',path:'',mediaType:'text/markdown',required:true});dirty();renderProperties()});
+}
 function renderProperties(){
   const host=$('#properties');if(!host)return;
   const n=state.workflow?.nodes.find(node=>node.id===state.selectedNode);
@@ -1577,9 +1609,11 @@ function renderProperties(){
     const targets=flowRejectTargets(n).map(x=>`<option value="${escapeHTML(x.id)}" ${x.id===n.rejectTo?'selected':''} data-i18n-skip>${escapeHTML(x.name)}</option>`).join('')+(stale?`<option value="${escapeHTML(stale.id)}" selected disabled data-i18n-skip>${escapeHTML(stale.name)}${lfT('（不在上游，请改选）',' (not upstream, choose another)')}</option>`:'');
     const fail=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">失败后</span></div><div class="fd-sec-b"><div class="fd-seg fd-seg-full" role="radiogroup" aria-label="失败后"><button type="button" role="radio" data-fail="fail" class="${wantReject?'':'active'}" aria-checked="${!wantReject}">${flowPalette.icon('stop',13)}<span>停下来</span></button><button type="button" role="radio" data-fail="reject" class="${wantReject?'active':''}" aria-checked="${wantReject}">${flowPalette.icon('rotate',13)}<span>打回重做</span></button></div>${wantReject?`<div class="fd-field"><label>打回到</label><select id="rejectTarget" class="select"><option value="">${flowRejectTargets(n).length?'请选择上游步骤':'没有可打回的上游步骤'}</option>${targets}</select><p class="prop-hint">只能打回到上游步骤：重置目标步骤及其下游后重跑。也可以从节点的「失败打回」出口直接拖线。</p></div>`:'<p class="prop-hint">重试用尽后标记失败；运行页可以人工通过该节点继续下游。</p>'}</div></section>`;
     const metric=n.type==='sop'?'<p class="prop-hint">子 LOOP 容器不重复计入阶段耗时；请在子流程的实际执行节点上标注统计阶段。</p>':`<div class="fd-field"><label>效能统计阶段</label><select class="select" data-p="metricStage"><option value="" ${!n.metricStage?'selected':''}>未标注（旧流程兼容推断）</option><option value="clarification" ${n.metricStage==='clarification'?'selected':''}>需求澄清</option><option value="development" ${n.metricStage==='development'?'selected':''}>研发</option><option value="testing" ${n.metricStage==='testing'?'selected':''}>测试</option><option value="none" ${n.metricStage==='none'?'selected':''}>不计入阶段耗时</option></select><p class="prop-hint">保存后的新 Run 会冻结此标记；历史 Run 不会被新配置改写。</p></div>`;
+    const workspacePane=flowWorkspaceExecutionPane(n);
     const adv=flowFold('adv','高级','重试 · 返工 · 统计',`<div class="fd-row2"><div class="fd-field"><label>单轮最多试几次</label><input class="input" type="number" min="1" max="9" data-p="maxAttempts" value="${n.maxAttempts||1}"></div><div class="fd-field"><label>最多返工几轮</label><input class="input" type="number" min="1" max="20" data-p="maxReworks" value="${n.maxReworks||3}"></div></div><div class="fd-field"><label>返工策略</label><select class="select" data-p="retryStrategy"><option value="targeted_fix" ${n.retryStrategy!=='full_redo'?'selected':''}>只修失败项</option><option value="full_redo" ${n.retryStrategy==='full_redo'?'selected':''}>整步重做</option></select></div>${n.type==='script'?`<label class="fd-check"><input type="checkbox" data-p="runOnWorkspaceRebuild" ${n.runOnWorkspaceRebuild?'checked':''}><span>工作区重建时先执行（脚本需可重复执行）</span></label>`:''}${metric}`,false);
-    host.innerHTML=`${flowDrawerHead(n,kind,FLOW_NODE_TYPES[kind].label)}<div class="fd-db">${main}${gates}${fail}${runnerPane}${nodeMentionsPane(n)}${flowRoutingPane(n)}${adv}</div><div class="fd-df"><span class="fd-df-hint"><kbd>F2</kbd> 重命名 · <kbd>⌘D</kbd> 复制 · <kbd>Del</kbd> 删除 · <kbd>⌘Z</kbd> 撤销</span></div>`;
+    host.innerHTML=`${flowDrawerHead(n,kind,FLOW_NODE_TYPES[kind].label)}<div class="fd-db">${main}${gates}${fail}${runnerPane}${nodeMentionsPane(n)}${flowRoutingPane(n)}${workspacePane}${adv}</div><div class="fd-df"><span class="fd-df-hint"><kbd>F2</kbd> 重命名 · <kbd>⌘D</kbd> 复制 · <kbd>Del</kbd> 删除 · <kbd>⌘Z</kbd> 撤销</span></div>`;
     bindNodeProperties(host,n);
+    bindWorkspaceExecution(host,n);
     bindNodeMentions(host,n);
     if(n.type==='approval')bindFlowApproverPane(host,n);
     const inherited=n.type==='agent'?lfT('跟随角色或项目执行设置','Follow role or project execution settings'):lfT('跟随项目执行设置','Follow project execution settings');

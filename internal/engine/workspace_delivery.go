@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,9 +18,6 @@ import (
 const workspaceDeliveryMode = "workspace_v1"
 const gitDeliveryMode = "git_v1"
 const workspaceReleaseParts = 32
-
-//go:embed workspace_delivery.py
-var workspaceDeliveryPython string
 
 func (e *Engine) requireWorkspaceDeliveryRunner(mode, runnerID string) error {
 	if mode != workspaceDeliveryMode || runnerID == "" {
@@ -61,10 +57,13 @@ func validWorkspaceSourcePath(value string) bool {
 	return true
 }
 
-// BindDualRepoDeliveryMode freezes a server-owned choice. Missing credentials,
+// BindWorkflowRepositoryMode freezes a server-owned choice. Missing credentials,
 // invalid bindings and checkout failures never select workspace delivery.
-func (e *Engine) BindDualRepoDeliveryMode(w domain.WorkflowDefinition, repositories []domain.RepositoryContext, ec *domain.TelemetryContext) error {
-	if !repo.IsDualRepo(w) {
+func (e *Engine) BindWorkflowRepositoryMode(w domain.WorkflowDefinition, repositories []domain.RepositoryContext, ec *domain.TelemetryContext) error {
+	if err := domain.ValidateWorkflowRepository(w); err != nil {
+		return err
+	}
+	if w.RepositoryPolicy == "" {
 		return nil
 	}
 	mode := gitDeliveryMode
@@ -83,18 +82,19 @@ func (e *Engine) BindDualRepoDeliveryMode(w domain.WorkflowDefinition, repositor
 		if bound {
 			return errors.New("项目或需求已有仓库绑定，不能降级为无仓工作区交付")
 		}
+		if w.RepositoryPolicy == "required" {
+			return errors.New("此流程要求绑定有效代码仓库")
+		}
 		mode = workspaceDeliveryMode
+	} else if w.RepositoryPolicy == "none" {
+		return errors.New("此流程配置为无仓执行，请先明确解除项目和需求的仓库绑定")
 	}
 	if ec.ParentRunID != "" {
 		parent, ok := e.repo.RunProgress(ec.ParentRunID)
 		if !ok || parent.ExecutionContext.ProjectID != ec.ProjectID || parent.ExecutionContext.IssueID != ec.IssueID {
 			return errors.New("无法核实父流程交付模式")
 		}
-		// In-flight legacy runs retain their original Git semantics.
 		inherited := parent.ExecutionContext.DeliveryMode
-		if inherited == "" {
-			inherited = gitDeliveryMode
-		}
 		if inherited != mode {
 			return errors.New("父子流程交付模式或仓库绑定发生变化")
 		}
@@ -104,117 +104,19 @@ func (e *Engine) BindDualRepoDeliveryMode(w domain.WorkflowDefinition, repositor
 }
 
 func isWorkspaceDelivery(r domain.Run) bool {
-	return repo.IsDualRepo(r.WorkflowSnapshot) && r.ExecutionContext.DeliveryMode == workspaceDeliveryMode && len(r.RepositoryContexts()) == 0
+	return r.ExecutionContext.DeliveryMode == workspaceDeliveryMode && len(r.RepositoryContexts()) == 0
 }
 
-const workspaceDeliveryPrompt = `
-本次运行由平台冻结为 deliveryMode=workspace_v1：项目和需求没有任何仓库绑定。Git相关规则仅适用于git_v1，本次不得创建假仓库、伪造commit或跳过审批。只在app/开发；四处人工审批、原件digest、轮次、独立QA、返工及实机验收沿用原流程。
-技术证据必须 deliveryMode="workspace_v1", repositories=[], deployables=[], deliveryPolicy.scope="workspace"，workspace={"root":"app","sourcePaths":[明确允许归档的相对源码路径]}。services保留原id/kind/changeRequired/path/buildCommand/testCommand/packagePath/acceptanceServices等契约，path相对app，不填写repoId，deployableIds=[]。源码路径不得含凭据、.env、Git元数据、依赖缓存或其他项目。不存在的必需环境、DB、资源不能伪报已验证。
-开发报告保留flowId/baseId/planDigest/roundId、scopeChangeRequired/status/summary/nacosConfig。平台冻结真实文件字节和模式为sourceDigest，在全新目录执行方案的install/build/test，再归档所测源码和制品。commits={}只为兼容旧消息字段，不代表Git成功。QA使用已归档包启动真实服务，报告及acceptance-runtime必须携带deliveryMode和sourceDigest，commits={}；版本漂移或缺包必须停止。acceptance-runtime仍需真实PID/startTime、packageHashes、entries和可恢复脚本。验收同意确认工作区版本归档，不执行Git合并。正式release-manifest.json、release-part-00..31和restore.py支持离线恢复；checkpoint不是交付下载件。
-`
-
-// Adapt only a new run snapshot. Existing project IDs, child references,
-// approvals, prompts and historical runs remain in their original catalog.
+// Select the published node payload. Never rewrite scripts or derive execution
+// behavior from template provenance.
 func adaptWorkspaceDelivery(w domain.WorkflowDefinition, ec domain.TelemetryContext) (domain.WorkflowDefinition, error) {
-	if !repo.IsDualRepo(w) || ec.DeliveryMode != workspaceDeliveryMode {
-		return w, nil
-	}
-	canonical, err := repo.ReleasedDualRepoWorkflow(w.BuiltinOrigin.Source)
-	if err != nil {
+	if err := domain.ValidateWorkflowRepository(w); err != nil {
 		return w, err
 	}
-	w.Nodes = slices.Clone(w.Nodes)
-	for i := range w.Nodes {
-		n := &w.Nodes[i]
-		if n.Type == "agent" {
-			n.NodePrompt += workspaceDeliveryPrompt
-			if w.BuiltinOrigin.Source == "generic-dualrepo-testing" && n.ID == "qa-execute" {
-				n.NodePrompt += "\n验收恢复入口固定写入.loopforge-delivery/restore-runtime.py，runtime.restoreScript指向此路径。脚本须从当前工作目录用已测包恢复真实服务和acceptance-runtime.json，身份与源码不可改变；runId从AGENTFLOW_WORKSPACE_OWNER读取，不硬编码原运行、绝对目录或任何凭据。\n"
-				n.ArtifactOutputs = append(slices.Clone(n.ArtifactOutputs), domain.ArtifactContract{Name: "acceptance-runtime", Path: ".loopforge-delivery/acceptance-runtime.json", MediaType: "application/json", Required: true}, domain.ArtifactContract{Name: "restore-runtime", Path: ".loopforge-delivery/restore-runtime.py", MediaType: "text/x-python", Required: true})
-			}
-			continue
-		}
-		if n.Type != "script" {
-			continue
-		}
-		original := reviewNode(canonical, n.ID)
-		var before, after string
-		var adapt bool
-		script := n.Script
-		switch w.BuiltinOrigin.Source + "/" + n.ID {
-		case repo.DualRepoFull + "/start", "generic-dualrepo-product/start":
-			// A customized start remains intact; initialize after its own checks.
-			script += "\n_ws_init()\n"
-		case "generic-dualrepo-development/stage-entry":
-			before, after, adapt = "rr=t.get('repositories')", "aids = {", true
-			script, err = replaceWorkspaceSection(script, before, after, "_ws_validate_plan(t)\nsmap = {s['id']:s for s in t['services']}\n\n")
-			script = "_ws_materialize_flow()\n" + script
-		case "generic-dualrepo-development/development-submit":
-			before, adapt = "\nimport os\n\nd = inp('development-stage', 'development-evidence')", true
-			j := strings.Index(script, before)
-			if j < 0 {
-				err = errors.New("提交脚本结构不匹配")
-			} else {
-				script = script[:j] + "\n_ws_submit()\n"
-			}
-		case "generic-dualrepo-development/package-test":
-			adapt = true
-			script = "_ws_package()\n"
-		case "generic-dualrepo-testing/stage-entry", "generic-dualrepo-delivery/stage-entry":
-			adapt = true
-			script = "_ws_restore_inputs()\n" + script
-		case "generic-dualrepo-testing/qa-prepare":
-			adapt = true
-			script, err = replaceWorkspaceSection(script, "new_commits = {", "links = assigned", "new_commits = {}\n_ws_verify_release(build)\nneed(d.get('sourceDigest') == build['sourceDigest'], '源码版本与提测包不一致')\nruntime_services = {s['id']:s for s in services() if s['kind'] in ('backend','frontend','shell','microfrontend')}\npackages = exact(build['packages'], 'serviceId', runtime_services, '提测包')\n\n")
-			// Every workspace change retests the complete approved case set.
-			script = strings.Replace(script, "if previous.get('kind') == 'independent-qa':", "if False: # workspace rounds always retest all approved cases", 1)
-			script += "\n_ws_stamp('qa-checkout.json', build)\n"
-		case "generic-dualrepo-testing/qa-check":
-			adapt = true
-			script = strings.Replace(script, "'roundId', 'commits'):", "'roundId', 'commits', 'deliveryMode', 'sourceDigest'):", 1)
-		case "generic-dualrepo-delivery/acceptance-ready":
-			adapt = true
-			script = strings.Replace(script, "packages = assigned('test-packages')", "packages = assigned('test-packages')\n_ws_verify_release(packages)", 1)
-			script = strings.Replace(script, "hashes = {}\nfor pkg", "if any(runtime.get(k) != packages[k] for k in ('deliveryMode','sourceDigest')): raise RuntimeError('验收运行源码版本不一致')\nhashes = {}\nfor pkg", 1)
-			script = strings.Replace(script, "receipt = {**identity,", "receipt = {'deliveryMode':'workspace_v1', 'sourceDigest':packages['sourceDigest'], **identity,", 1)
-			script = strings.ReplaceAll(script, "同意后合并本次版本到 test", "同意后归档本次已测试的工作区源码和制品")
-		case "generic-dualrepo-delivery/acceptance-merge":
-			adapt = true
-			script = "_ws_confirm()\n"
-		case "generic-dualrepo-delivery/delivery":
-			adapt = true
-			// Archive collection happens after script exit; retain the only copy.
-			j := strings.Index(script, "for name in ('acceptance-receipt.json'")
-			if j < 0 {
-				err = errors.New("交付清理脚本结构不匹配")
-			} else {
-				script = script[:j] + "\n_ws_export_release()\n"
-			}
-			script = strings.Replace(script, "merged['status'] == 'merged'", "merged['status'] == 'workspace_confirmed'", 1)
-			script = strings.ReplaceAll(script, "## Git 分支", "## 工作区版本")
-			script = strings.ReplaceAll(script, "产品验收与合并", "产品验收与归档")
-		}
-		if err != nil {
-			return w, err
-		}
-		if adapt && (original.ID == "" || n.Script != original.Script || n.ScriptLanguage != original.ScriptLanguage) {
-			return w, fmt.Errorf("工作区交付步骤 %s 已自定义；请显式核对并更新该步骤，未覆盖原配置", n.ID)
-		}
-		script = strings.ReplaceAll(script, "def stage_owner():\n    return json.loads(Path('.loopforge-delivery/flow.json').read_text())['workspaceRunId']", "def stage_owner():\n    return os.environ['AGENTFLOW_WORKSPACE_OWNER']")
-		n.Script = workspaceDeliveryPython + "\n" + script
-		if n.ID == "package-test" || w.BuiltinOrigin.Source == "generic-dualrepo-delivery" && n.ID == "delivery" {
-			n.ArtifactOutputs = append(slices.Clone(n.ArtifactOutputs), workspaceReleaseContracts()...)
-		}
+	if ec.DeliveryMode == workspaceDeliveryMode {
+		w = domain.WorkspaceWorkflow(w)
 	}
 	return w, nil
-}
-
-func replaceWorkspaceSection(script, from, to, replacement string) (string, error) {
-	a, b := strings.Index(script, from), strings.Index(script, to)
-	if a < 0 || b <= a {
-		return "", errors.New("工作区适配与发布脚本不匹配")
-	}
-	return script[:a] + replacement + script[b:], nil
 }
 
 func workspaceReleaseContracts() []domain.ArtifactContract {

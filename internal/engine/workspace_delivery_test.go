@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,6 +20,11 @@ import (
 	"agentflow/internal/repo"
 	lfRuntime "agentflow/internal/runtime"
 )
+
+// Legacy archive regression fixture; runtime scripts live in workflow configuration.
+//
+//go:embed testdata/workspace_delivery.py
+var workspaceDeliveryPython string
 
 func workspaceTechnicalFixture() map[string]any {
 	return map[string]any{"deliveryMode": workspaceDeliveryMode, "repositories": []any{}, "deployables": []any{}, "missing": []any{},
@@ -65,7 +71,7 @@ func TestWorkspaceTechnicalModeCannotRelaxGitEvidence(t *testing.T) {
 func TestWorkspaceModeIsAdmissionOwnedAndKeepsExistingCopies(t *testing.T) {
 	f, root, _ := sevenGraphRunnerFixture(t)
 	w, _ := f.s.Workflow(root)
-	w.Nodes[0].Script += "\nprint('CUSTOM-START-RETAINED')\n"
+	w.Nodes[0].WorkspaceExecution.Script += "\nprint('CUSTOM-START-RETAINED')\n"
 	if err := f.s.PutWorkflow(w); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +83,7 @@ func TestWorkspaceModeIsAdmissionOwnedAndKeepsExistingCopies(t *testing.T) {
 		t.Fatal("existing customized start was not adapted in snapshot")
 	}
 	stored, _ := f.s.Workflow(root)
-	if stored.Nodes[0].Script != w.Nodes[0].Script || stored.ID != root {
+	if stored.Nodes[0].WorkspaceExecution.Script != w.Nodes[0].WorkspaceExecution.Script || stored.ID != root {
 		t.Fatal("catalog copy was modified")
 	}
 	p, _ := f.s.Project(f.ec.ProjectID)
@@ -87,11 +93,11 @@ func TestWorkspaceModeIsAdmissionOwnedAndKeepsExistingCopies(t *testing.T) {
 	}
 	ec := f.ec
 	ec.DeliveryMode = workspaceDeliveryMode
-	if err = f.e.BindDualRepoDeliveryMode(w, nil, &ec); err == nil {
+	if err = f.e.BindWorkflowRepositoryMode(w, nil, &ec); err == nil {
 		t.Fatal("configured repository silently degraded")
 	}
 	ec.DeliveryMode = workspaceDeliveryMode
-	if err = f.e.BindDualRepoDeliveryMode(w, []domain.RepositoryContext{{RepositoryID: "bad", CloneURL: "invalid"}}, &ec); err != nil || ec.DeliveryMode != gitDeliveryMode {
+	if err = f.e.BindWorkflowRepositoryMode(w, []domain.RepositoryContext{{RepositoryID: "bad", CloneURL: "invalid"}}, &ec); err != nil || ec.DeliveryMode != gitDeliveryMode {
 		t.Fatal("invalid/unauthorized repository selected workspace mode", err)
 	}
 }
@@ -619,10 +625,11 @@ func TestWorkspaceCustomExecutionScriptRequiresExplicitUpdate(t *testing.T) {
 		for i := range w.Nodes {
 			if w.Nodes[i].ID == nodeID {
 				w.Nodes[i].Script += "\nprint('CUSTOM-KEEP')\n"
+				w.Nodes[i].WorkspaceExecution.Script += "\nprint('CUSTOM-WORKSPACE')\n"
 			}
 		}
-		if _, err = adaptWorkspaceDelivery(w, domain.TelemetryContext{DeliveryMode: workspaceDeliveryMode}); err == nil {
-			t.Fatal("customized execution script was silently overwritten:", nodeID)
+		if got, err := adaptWorkspaceDelivery(w, domain.TelemetryContext{DeliveryMode: workspaceDeliveryMode}); err != nil || !strings.Contains(reviewNode(got, nodeID).Script, "CUSTOM-WORKSPACE") || strings.Contains(reviewNode(got, nodeID).Script, "CUSTOM-KEEP") {
+			t.Fatal("explicit workspace script was ignored:", nodeID, err)
 		}
 		if got, err := adaptWorkspaceDelivery(w, domain.TelemetryContext{DeliveryMode: gitDeliveryMode}); err != nil || reviewNode(got, nodeID).Script != reviewNode(w, nodeID).Script {
 			t.Fatal("Git snapshot changed:", nodeID, err)

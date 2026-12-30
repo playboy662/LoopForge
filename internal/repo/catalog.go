@@ -1121,7 +1121,7 @@ func (r *CatalogRepo) putWorkflowDefinition(v domain.WorkflowDefinition, publish
 	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
 		return errors.New("workflow id and name are required")
 	}
-	if err := domain.ValidateWorkflowPrototype(v); err != nil {
+	if err := domain.ValidateWorkflowRepository(v); err != nil {
 		return err
 	}
 	if err := domain.ValidateWorkflowReviewDocuments(v); err != nil {
