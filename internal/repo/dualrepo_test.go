@@ -404,8 +404,8 @@ func TestDualRepoBindingAndGateSafety(t *testing.T) {
 			w.Nodes[i].ExecutionRunnerID = ""
 		}
 	}
-	if err := s.PutWorkflow(w); err == nil {
-		t.Fatal("enabled copy lost mandatory resources")
+	if err := s.PutWorkflow(w); err != nil {
+		t.Fatal("enabled copy should follow project execution settings:", err)
 	}
 }
 
@@ -507,15 +507,6 @@ func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
 	product, _ = s.Workflow(product.ID)
 	if err := s.ValidateDualRepoStart(product); err != nil {
 		t.Fatal("01 independent admission:", err)
-	}
-	if err := s.ValidateDualRepoExecutionRunner(product, ""); err == nil {
-		t.Fatal("01 without a resolved runner borrowed 00's binding")
-	}
-	if err := s.ValidateDualRepoExecutionRunner(product, root.ProjectID+"-runner"); err != nil {
-		t.Fatal("01 explicitly resolved or inherited project machine:", err)
-	}
-	if err := s.ValidateDualRepoExecutionRunner(product, "other-project-runner"); err == nil {
-		t.Fatal("foreign machine accepted")
 	}
 	if err := s.ValidateDualRepoStart(root); err == nil {
 		t.Fatal("00 accepted unconfigured other stages")

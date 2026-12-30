@@ -495,33 +495,23 @@ func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 		return errors.New("缺少00项目副本")
 	}
 	var runnerID string
-	for _, n := range w.Nodes {
-		if n.ExecutionRunnerID != "" {
-			runnerID = n.ExecutionRunnerID
-			break
-		}
-	}
-	if runnerID == "" {
-		for _, n := range w.Nodes {
-			if n.Type == "agent" {
-				if a, ok := r.Agent(n.AgentID); ok && a.ProjectID == w.ProjectID && a.ExecutionRunnerID != "" {
-					runnerID = a.ExecutionRunnerID
-					break
-				}
-			}
-		}
-	}
-	if runnerID == "" {
-		for _, n := range root.Nodes {
-			if n.ID == "start" {
-				runnerID = n.ExecutionRunnerID
-			}
-		}
-	}
 	runners := RunnersRepo{deps: r.deps, projects: r.projects}
-	runner, ok := runners.Runner(runnerID)
-	if !ok || !runnerSharedByWritableOwner(runner, project) {
-		return errors.New("请在阶段节点或00起点明确选择已共享给本项目的执行机器")
+	checkRunner := func(id string) error {
+		id = strings.TrimSpace(id)
+		// Empty is the ordinary "follow project" setting. Do not borrow an
+		// untraversed 00 binding for an independent stage.
+		if id == "" {
+			return nil
+		}
+		if runnerID != "" && runnerID != id {
+			return errors.New("共享工作区的步骤须使用同一项目执行机器")
+		}
+		runner, ok := runners.Runner(id)
+		if !ok || !runnerSharedByWritableOwner(runner, project) {
+			return errors.New("显式绑定的执行机器未共享给本项目，或机器绑定人没有项目写权限")
+		}
+		runnerID = id
+		return nil
 	}
 	for _, t := range p.Templates {
 		// A standalone stage only needs its own bindings; selecting 00
@@ -554,8 +544,8 @@ func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 			return errors.New("请绑定本项目已启用的独立沙箱")
 		}
 		for _, n := range v.Nodes {
-			if n.ExecutionRunnerID != "" && n.ExecutionRunnerID != runnerID {
-				return errors.New("交付七图须使用同一项目执行机器")
+			if err := checkRunner(n.ExecutionRunnerID); err != nil {
+				return err
 			}
 			if n.Type == "sop" {
 				child, ok := r.Workflow(n.SOPWorkflowID)
@@ -573,8 +563,10 @@ func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 			if _, ok := r.Executor(a.ExecutorID); !ok {
 				return errors.New("项目角色执行器不可用")
 			}
-			if a.ExecutionRunnerID != "" && a.ExecutionRunnerID != runnerID {
-				return errors.New("角色执行机器与00起点不一致")
+			if n.ExecutionRunnerID == "" {
+				if err := checkRunner(a.ExecutionRunnerID); err != nil {
+					return err
+				}
 			}
 			for _, id := range a.Skills {
 				skill, ok := r.Skill(id)
@@ -627,22 +619,6 @@ func (r *CatalogRepo) ValidateDualRepoStart(w domain.WorkflowDefinition) error {
 		if IsDualRepo(v) && v.BuiltinOrigin.Group == w.BuiltinOrigin.Group && v.ProjectID == w.ProjectID && (w.BuiltinOrigin.Source == DualRepoFull || v.ID == w.ID) && (v.Disabled || v.Status != "published") {
 			return errors.New("请先配置、发布并启用所选阶段；00运行需要完整七图")
 		}
-	}
-	return nil
-}
-
-// ValidateDualRepoExecutionRunner checks the machine actually resolved by the
-// engine, including a child's inherited workspace. A standalone stage cannot
-// silently borrow the untraversed 00 binding and fall back to a platform machine.
-func (r *CatalogRepo) ValidateDualRepoExecutionRunner(w domain.WorkflowDefinition, runnerID string) error {
-	if !IsDualRepo(w) {
-		return nil
-	}
-	project, err := r.projects.projectWithMembersInTx(r.DB, w.ProjectID)
-	runners := RunnersRepo{deps: r.deps, projects: r.projects}
-	runner, ok := runners.Runner(strings.TrimSpace(runnerID))
-	if err != nil || !ok || !runnerSharedByWritableOwner(runner, project) {
-		return errors.New("所选阶段须明确绑定本项目执行机器，或继承已准入父流程的工作区机器")
 	}
 	return nil
 }

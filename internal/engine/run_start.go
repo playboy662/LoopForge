@@ -265,9 +265,6 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 		if err := e.applyWorkflowRunnerBinding(wf, &executionContext); err != nil {
 			return domain.Run{}, err
 		}
-		if err := e.repo.ValidateDualRepoExecutionRunner(wf, executionContext.ExecutionRunnerID); err != nil {
-			return domain.Run{}, apperr.New(apperr.Conflict, err.Error())
-		}
 	}
 	if !workspace {
 		if err := e.preflightGitDelivery(ctx, wf, executionContext, repositories); err != nil {
