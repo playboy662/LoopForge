@@ -35,21 +35,17 @@ func TestRoomDispatchesGenericTemplate(t *testing.T) {
 		"projectId": "platform", "name": "通用模板群",
 	}, http.StatusCreated)
 
-	got := requestJSONAuthed[roomIssueResult](t, h, owner, http.MethodPost, "/api/rooms/"+room.ID+"/issues", map[string]any{
-		"title": "用通用模板跑", "workflowId": "room-generic",
-	}, http.StatusCreated)
-	if got.Issue.WorkflowID != "room-generic" || got.Message.WorkflowID != "room-generic" {
-		t.Fatalf("generic template should be accepted as the dispatch target: %+v", got)
+	requestJSONAuthed[map[string]any](t, h, owner, "POST", "/api/rooms/"+room.ID+"/issues", map[string]any{"title": "No direct generic use", "workflowId": "room-generic"}, 400)
+	if len(s.Runs()) != 0 || len(s.Tasks()) != 0 || len(s.ProjectIssues("platform")) != 0 {
+		t.Fatal("rejected generic selection created business state")
 	}
-	if got.DispatchError == "" || got.Message.DispatchError == "" || got.Message.RunID != "" || got.Task != nil || len(s.Tasks()) != 0 || len(s.Runs()) != 0 {
-		t.Fatalf("generic issue dispatch without a repository should be blocked: %+v", got)
-	}
+
 }
 
 func TestRoomCreatesIssueAndDispatchesSOP(t *testing.T) {
 	t.Setenv("AGENTFLOW_SESSION_SECRET", "room-test-session-secret")
 	root := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

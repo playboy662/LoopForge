@@ -435,7 +435,7 @@ test("the SOP designer composer hint translates its no-models and draft states",
   await settle();
 });
 
-test("loopRunStatusLabel recognizes English and Chinese manually passed script steps and SandboxPicker translates built-in Docker sandbox names", () => {
+test("loopRunStatusLabel translates manual steps and SandboxPicker excludes shared originals", () => {
   expect(
     loopRunStatusLabel(
       { status: "succeeded", activity: "Manually passed script to continue downstream" },
@@ -459,5 +459,5 @@ test("loopRunStatusLabel recognizes English and Chinese manually passed script s
     [{ id: "generic-docker", name: "通用后端容器沙箱", driver: "docker", shared: true }],
     { id: "p1" },
   );
-  expect(opts.find((o) => o.value === "generic-docker")?.label).toBe("Docker sandbox");
+  expect(opts.map((o) => o.value)).toEqual([""]);
 });

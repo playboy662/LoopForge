@@ -96,11 +96,11 @@ func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, o
 		if err != nil {
 			return result, err
 		}
-		if err := h.repo.ValidateSharedScheduleAssets(version); err != nil {
+		job.References, err = h.repo.ResolveSharedScheduleCopies(version, job.ProjectID, append([]domain.AssistantReference{}, job.References...))
+		if err != nil {
 			return result, err
 		}
-		job.References = domain.CloneAssistantReferences(version.References)
-		ctx = context.WithValue(ctx, scheduledAssetsKey{}, scheduledAssets{ProjectID: job.ProjectID, Version: version})
+		ctx = context.WithValue(ctx, scheduledAssetsKey{}, scheduledAssets{ProjectID: job.ProjectID, Version: version, JobID: job.ID, References: job.References})
 	}
 	if prompt == "" {
 		return result, nil

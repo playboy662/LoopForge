@@ -29,7 +29,7 @@ describe("conversation environment selection", () => {
 
   test("defaults to the agent's choice and lists only accessible sandboxes", () => {
     const options = conversationSandboxOptions(sandboxes, project);
-    expect(options.map((o) => o.value)).toEqual(["", "business", "shared"]);
+    expect(options.map((o) => o.value)).toEqual(["", "business"]);
     expect(options[0].label).toBe("由 Agent 选择");
     const missing = conversationSandboxOptions(sandboxes, project, "deleted").at(-1);
     expect(missing).toMatchObject({ value: "deleted", disabled: true });
@@ -38,11 +38,11 @@ describe("conversation environment selection", () => {
   test("lists native sandboxes after the Docker ones", () => {
     const rows = [{ id: "light", name: "轻量沙箱", projectId: "p", driver: "native" }, ...sandboxes];
     const options = conversationSandboxOptions(rows, project, "");
-    expect(options.map((o) => o.value)).toEqual(["", "business", "shared", "light"]);
+    expect(options.map((o) => o.value)).toEqual(["", "business", "light"]);
     expect(options.find((o) => o.value === "light")).toMatchObject({ kind: "native" });
   });
 
-  test("keeps custom sandbox names while localizing the system Docker sandbox", () => {
+  test("keeps custom sandbox names and excludes shared system originals", () => {
     vi.stubGlobal("lfTranslate", (text) => text === "Docker 隔离沙箱" ? "Docker sandbox" : text);
     try {
       const rows = [
@@ -50,7 +50,7 @@ describe("conversation environment selection", () => {
         { id: "my-docker", name: "Docker 隔离沙箱", projectId: "p" },
       ];
       expect(conversationSandboxOptions(rows, project).slice(1).map((option) => option.label))
-        .toEqual(["Docker sandbox", "Docker 隔离沙箱"]);
+        .toEqual(["Docker 隔离沙箱"]);
     } finally {
       vi.unstubAllGlobals();
     }

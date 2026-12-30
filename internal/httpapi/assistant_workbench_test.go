@@ -337,7 +337,7 @@ func TestStripLocalMediaPathsKeepsTheSentence(t *testing.T) {
 func TestWorkbenchMentionedSOPInjectsDispatchGuidanceOnlyOutsideRun(t *testing.T) {
 	h, u := workbenchFixture(t)
 	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{
-		ID: "wf-kb-audit", Name: "知识库验收 SOP", ProjectID: "workbench", SandboxProfileID: repo.DefaultSandboxProfileID,
+		ID: "wf-kb-audit", Name: "知识库验收 SOP", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestResolveMentionedKnowledgeRefsForAgentAndSOP(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{
-		ID: "wf-kb-union", Name: "知识库巡检 SOP", ProjectID: "workbench", SandboxProfileID: repo.DefaultSandboxProfileID,
+		ID: "wf-kb-union", Name: "知识库巡检 SOP", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"),
 		Nodes: []domain.WorkflowNode{
 			{
 				ID: "n1", Name: "架构节点", Type: "agent", AgentID: "agent-kb",
@@ -540,7 +540,7 @@ func TestResolveMentionedKnowledgeRefsForIssueBoundSOP(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{
-		ID: "wf-issue-bound", Name: "知识库验收sop", ProjectID: "workbench", SandboxProfileID: repo.DefaultSandboxProfileID,
+		ID: "wf-issue-bound", Name: "知识库验收sop", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"),
 		Nodes: []domain.WorkflowNode{
 			{
 				ID: "n1", Name: "验收节点", Type: "agent", AgentID: "agent-issue-kb",
@@ -555,6 +555,12 @@ func TestResolveMentionedKnowledgeRefsForIssueBoundSOP(t *testing.T) {
 		{ID: "issue-unbound", ProjectID: "workbench", Title: "未绑定SOP的需求", Status: "backlog"},
 		{ID: "issue-foreign", ProjectID: "other-project", Title: "外项目需求", Status: "backlog", WorkflowID: "wf-issue-bound"},
 	} {
+		if issue.ID == "issue-foreign" {
+			if err := putHistoricalHTTPPayload(h.repo, "issues", issue.ID, issue.Title, issue); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if err := h.repo.PutIssue(issue); err != nil {
 			t.Fatal(err)
 		}
@@ -656,7 +662,16 @@ func TestIssueBoundSOPVisibilityAndGuidanceEdges(t *testing.T) {
 		}
 	}
 	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{
-		ID: "wf-edge-visible", Name: "可见sop", ProjectID: "workbench", SandboxProfileID: repo.DefaultSandboxProfileID,
+		ID: "wf-edge-visible", Name: "可见sop", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"),
+		Nodes: []domain.WorkflowNode{{
+			ID: "n1", Name: "验收", Type: "agent", AgentID: "agent-edge-plain",
+			KnowledgeRefs: []domain.KnowledgeRef{{ConnectorID: connA.ID, Mode: "all"}},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := putHistoricalHTTPPayload(h.repo, "workflows", "wf-edge-foreign-private", "外项目私有sop", domain.WorkflowDefinition{
+		ID: "wf-edge-foreign-private", Name: "外项目私有sop", ProjectID: "other-project", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"),
 		Nodes: []domain.WorkflowNode{{
 			ID: "n1", Name: "验收", Type: "agent", AgentID: "agent-edge-plain",
 			KnowledgeRefs: []domain.KnowledgeRef{{ConnectorID: connA.ID, Mode: "all"}},
@@ -665,16 +680,7 @@ func TestIssueBoundSOPVisibilityAndGuidanceEdges(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{
-		ID: "wf-edge-foreign-private", Name: "外项目私有sop", ProjectID: "other-project", SandboxProfileID: repo.DefaultSandboxProfileID,
-		Nodes: []domain.WorkflowNode{{
-			ID: "n1", Name: "验收", Type: "agent", AgentID: "agent-edge-plain",
-			KnowledgeRefs: []domain.KnowledgeRef{{ConnectorID: connA.ID, Mode: "all"}},
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{
-		ID: "wf-edge-role-toggle", Name: "角色全量sop", ProjectID: "workbench", SandboxProfileID: repo.DefaultSandboxProfileID,
+		ID: "wf-edge-role-toggle", Name: "角色全量sop", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"),
 		Nodes: []domain.WorkflowNode{{ID: "n1", Name: "验收", Type: "agent", AgentID: "agent-edge-toggle"}},
 	}); err != nil {
 		t.Fatal(err)
@@ -685,6 +691,12 @@ func TestIssueBoundSOPVisibilityAndGuidanceEdges(t *testing.T) {
 		{ID: "issue-edge-b", ProjectID: "workbench", Title: "需求B", Status: "backlog", WorkflowID: "wf-edge-visible"},
 		{ID: "issue-edge-toggle", ProjectID: "workbench", Title: "角色全量需求", Status: "backlog", WorkflowID: "wf-edge-role-toggle"},
 	} {
+		if issue.ID == "issue-edge-foreign-sop" {
+			if err := putHistoricalHTTPPayload(h.repo, "issues", issue.ID, issue.Title, issue); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if err := h.repo.PutIssue(issue); err != nil {
 			t.Fatal(err)
 		}
@@ -773,8 +785,8 @@ func TestIssueBoundSOPVisibilityAndGuidanceEdges(t *testing.T) {
 	personalReq := assistantRequest{
 		Messages: []assistantMessage{{Role: "user", Content: "@需求A", References: []domain.AssistantReference{{Type: "issue", ID: "issue-edge-a"}}}},
 	}
-	if err := h.prepareWorkbenchContext(c, &personalReq, u); err != nil {
-		t.Fatal(err)
+	if err := h.prepareWorkbenchContext(c, &personalReq, u); err == nil {
+		t.Fatal("personal conversation accepted a project issue reference")
 	}
 	if strings.Contains(personalReq.contextText, "用户本轮 @ 的需求已绑定 SOP") {
 		t.Fatalf("personal conversation must not inject issue guidance:\n%s", personalReq.contextText)

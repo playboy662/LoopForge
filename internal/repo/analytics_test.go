@@ -395,18 +395,23 @@ func TestAnalyticsWIPHonorsFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	for _, id := range []string{"alpha", "beta"} {
+		if err := s.PutWorkflow(domain.WorkflowDefinition{ID: id + "-wf", Name: "Workflow", ProjectID: id, AutoSelectSandbox: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, issue := range []domain.Issue{
-		{ID: "a-match", ProjectID: "alpha", WorkflowID: "wf", Source: "gongfeng", AssigneeUserID: 7, Status: "in_progress"},
-		{ID: "a-other-user", ProjectID: "alpha", WorkflowID: "wf", Source: "gongfeng", AssigneeUserID: 8, Status: "in_progress"},
-		{ID: "a-other-source", ProjectID: "alpha", WorkflowID: "wf", Source: "tapd", AssigneeUserID: 7, Status: "in_progress"},
-		{ID: "b", ProjectID: "beta", WorkflowID: "wf", Source: "gongfeng", AssigneeUserID: 7, Status: "in_progress"},
-		{ID: "done", ProjectID: "alpha", WorkflowID: "wf", Source: "gongfeng", AssigneeUserID: 7, Status: "done"},
+		{ID: "a-match", ProjectID: "alpha", WorkflowID: "alpha-wf", Source: "gongfeng", AssigneeUserID: 7, Status: "in_progress"},
+		{ID: "a-other-user", ProjectID: "alpha", WorkflowID: "alpha-wf", Source: "gongfeng", AssigneeUserID: 8, Status: "in_progress"},
+		{ID: "a-other-source", ProjectID: "alpha", WorkflowID: "alpha-wf", Source: "tapd", AssigneeUserID: 7, Status: "in_progress"},
+		{ID: "b", ProjectID: "beta", WorkflowID: "beta-wf", Source: "gongfeng", AssigneeUserID: 7, Status: "in_progress"},
+		{ID: "done", ProjectID: "alpha", WorkflowID: "alpha-wf", Source: "gongfeng", AssigneeUserID: 7, Status: "done"},
 	} {
 		if err := s.PutIssue(issue); err != nil {
 			t.Fatal(err)
 		}
 	}
-	filter := domain.AnalyticsFilter{ProjectID: "alpha", WorkflowID: "wf", UserID: "7", IssueSource: "gongfeng", Scope: "overview"}
+	filter := domain.AnalyticsFilter{ProjectID: "alpha", WorkflowID: "alpha-wf", UserID: "7", IssueSource: "gongfeng", Scope: "overview"}
 	if got := s.Analytics(filter).Summary.InProgressIssues; got != 1 {
 		t.Fatalf("filtered WIP=%d want 1", got)
 	}

@@ -30,12 +30,13 @@ func TestMainBotDefaultSkills(t *testing.T) {
 	must(h.repo.PutProject(domain.Project{ID: "second", Name: "Second", OwnerID: user.ID}))
 	for i := 0; i < 26; i++ {
 		id := fmt.Sprintf("default-%02d", i)
-		skill := domain.SkillDefinition{ID: id, Name: "same label", ProjectID: "foreign", Shared: true, Content: "body-" + id}
+		skill := domain.SkillDefinition{ID: id, Name: "same label", ProjectID: "workbench", Content: "body-" + id}
 		switch i {
 		case 0:
 			skill.ProjectID = "workbench"
 			skill.Shared = false
 		case 1:
+			skill.ProjectID = "foreign"
 			skill.Shared = false
 		case 2:
 			skill.Disabled = true
@@ -49,6 +50,10 @@ func TestMainBotDefaultSkills(t *testing.T) {
 		{ID: "template-included", Name: "template", Content: "template instructions", Files: map[string]string{"assets/helper.txt": "embedded"}},
 		{ID: "template-disabled", Name: "off", Disabled: true, Content: "off"},
 	}}))
+	// Installed private copies load in this project; template originals do not.
+	must(h.repo.PutSkill(domain.SkillDefinition{ID: "collisionx", Name: "same label", ProjectID: "workbench", Content: "second instruction"}))
+	must(h.repo.PutSkill(domain.SkillDefinition{ID: "template-included", Name: "template copy", ProjectID: "workbench", Content: "template instructions", Files: map[string]string{"assets/helper.txt": "embedded"}}))
+	must(h.repo.PutSkill(domain.SkillDefinition{ID: "shared-library", Name: "Library", ProjectID: "foreign", Shared: true, Content: "library original"}))
 	_, err := h.repo.PutAssistantPreferences(user.ID, domain.AssistantPreferences{Skills: []string{"default-00"}})
 	must(err)
 	_, calls := nativeCLIRecorder(t)
@@ -82,7 +87,7 @@ func TestMainBotDefaultSkills(t *testing.T) {
 		}
 	}
 	root := send("workbench", "mainbot-first")
-	absent(root, "default-01", "default-02", "template-disabled")
+	absent(root, "default-01", "default-02", "template-disabled", "shared-library")
 	for i := 3; i < 26; i++ {
 		read(root, fmt.Sprintf("default-%02d/SKILL.md", i))
 	}
@@ -103,12 +108,12 @@ func TestMainBotDefaultSkills(t *testing.T) {
 	}
 	read(root, "default-00/SKILL.md")
 	absent(send("second", "mainbot-second"), "default-00", "default-01")
-	must(h.repo.SetAssetDisabled("skills", "default-03", "foreign", "", 0, true))
+	must(h.repo.SetAssetDisabled("skills", "default-03", "workbench", "", 0, true))
 	shared, _ := h.repo.Skill("default-25")
-	shared.Shared = false
+	shared.Shared = true
 	must(h.repo.PutSkill(shared))
 	absent(send("workbench", "mainbot-third"), "default-03", "default-25")
-	must(h.repo.SetAssetDisabled("skills", "default-03", "foreign", "", 0, false))
+	must(h.repo.SetAssetDisabled("skills", "default-03", "workbench", "", 0, false))
 	read(send("workbench", "mainbot-fourth"), "default-03/SKILL.md")
 	project, _ := h.repo.Project("workbench")
 	project.Members = []domain.ProjectMember{}

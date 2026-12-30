@@ -863,14 +863,26 @@ func (r *RunnersRepo) runnerTaskWrite(write func(*gorm.DB) error) error {
 
 // StartRunnerTask moves a leased task into running.
 func (r *RunnersRepo) StartRunnerTask(id, runnerID string, now time.Time) error {
-	return r.runnerTaskWrite(func(tx *gorm.DB) error {
+	clock := time.Now()
+	// Keep the claimed attempt stable across a deadlock rollback, including a
+	// deadlock on the first locking read. A later claim by the same runner is
+	// not authorization for this invocation to launch its old task.
+	var expected struct{ Attempt int }
+	snapshot := r.DB.Raw("SELECT attempt FROM runner_tasks WHERE id = ? AND lease_owner = ?", id, runnerID).Scan(&expected)
+	if snapshot.Error != nil {
+		return snapshot.Error
+	}
+	if snapshot.RowsAffected != 1 {
+		return ErrRunnerTaskLeaseLost
+	}
+	start := func(tx *gorm.DB) error {
 		row, err := r.takeRunnerTaskForLease(tx, id, runnerID)
 		if err != nil {
 			return err
 		}
 		// Preparing the sandbox may take longer than a cancellation. Keep
 		// the lease for completion, but do not authorize a late launch.
-		if row.DesiredState == domain.RunnerTaskDesiredCancel || !r.scopedTask(tx, runnerTaskFromRow(row), true) {
+		if row.Attempt != expected.Attempt || row.LeaseUntil == nil || !row.LeaseUntil.After(now.Add(time.Since(clock))) || row.DesiredState == domain.RunnerTaskDesiredCancel || !r.scopedTask(tx, runnerTaskFromRow(row), true) {
 			return ErrRunnerTaskLeaseLost
 		}
 		task := runnerTaskFromRow(row)
@@ -883,7 +895,10 @@ func (r *RunnersRepo) StartRunnerTask(id, runnerID string, now time.Time) error 
 		return tx.Model(&runnerTaskRow{}).Where("id = ?", id).Updates(map[string]any{
 			"status": task.Status, "payload": runnerTaskPayloadBytes(task), "updated_at": now,
 		}).Error
-	})
+	}
+	// Expiry scans can deadlock with the leased-to-running index update.
+	// Retry only a rolled-back transaction, rechecking the lease and grants.
+	return RetryDeadlock(func() error { return r.DB.Transaction(start) })
 }
 
 // A failed locking read is not evidence of a lost lease. A 409 response

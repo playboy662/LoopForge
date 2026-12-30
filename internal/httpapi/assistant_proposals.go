@@ -174,9 +174,6 @@ func delegationContext(req *assistantRequest, prefs domain.AssistantPreferences,
 	if strings.TrimSpace(req.ProjectID) == "" {
 		return ""
 	}
-	if deliveryRequestLimit(req.Messages) != "" && !req.sopDesigner() {
-		return deliveryGuidance
-	}
 	var b strings.Builder
 	if prefs.ProactiveRoles || prefs.ProactiveSOPs {
 		b.WriteString(req.language.Text(assistantDelegationHeading, "## Working directly, with skills, with roles, or with a LOOP\n"))
@@ -313,9 +310,6 @@ const (
 // for, outside full access, and rejects proposals the conversation no longer
 // accepts, before submit_assistant_reply ends the turn.
 func (h *assistantHandlers) vetProposalDrafts(session *AgentToolSession, reply *assistantReply) error {
-	if handled, err := h.vetDeliveryDraft(session, reply); handled {
-		return err
-	}
 	if session.ExecMode.AutoWrite {
 		return nil
 	}

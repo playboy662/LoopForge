@@ -211,7 +211,7 @@ func newSkillhubTestServer(t *testing.T, apiKey string) (*fakeSkillhub, *repo.St
 	t.Setenv("SKILLHUB_BASE_URL", f.api.URL)
 	t.Setenv("SKILLHUB_API_KEY", apiKey)
 	s := newSkillFileServer(t)
-	if err := s.PutProject(domain.Project{ID: "other", Key: "OTH", Name: "数据中台", WorkflowID: "requirement-development-production"}); err != nil {
+	if err := s.PutProject(domain.Project{ID: "other", Key: "OTH", Name: "数据中台"}); err != nil {
 		t.Fatal(err)
 	}
 	return f, s, skillFileHandler(t, s)
@@ -628,7 +628,7 @@ func TestSkillhubUpdateReplacesFilesAndKeepsMetadata(t *testing.T) {
 	if err := s.PutSkill(installed); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutAgent(domain.AgentDefinition{ID: "reviewer", Name: "评审员", ProjectID: "platform", Skills: []string{"my-review"}, ExecutorID: "codebuddy"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ID: "reviewer", Name: "评审员", ProjectID: "platform", Shared: true, Skills: []string{"my-review"}, ExecutorID: "codebuddy"}); err != nil {
 		t.Fatal(err)
 	}
 

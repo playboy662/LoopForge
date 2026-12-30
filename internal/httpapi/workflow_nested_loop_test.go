@@ -23,16 +23,18 @@ func TestWorkflowSaveRejectsForeignPrivateNestedLOOP(t *testing.T) {
 	if err := st.PutProject(domain.Project{ID: "nested-other", Name: "Other"}); err != nil {
 		t.Fatal(err)
 	}
+	otherBox := privateHTTPNativeSandbox(t, st, "nested-other")
+	parentBox := privateHTTPNativeSandbox(t, st, "platform")
 	if err := st.PutWorkflow(domain.WorkflowDefinition{
 		ID: "nested-private-child", Name: "Private child", ProjectID: "nested-other",
-		SandboxProfileID: repo.TestNativeSandboxID,
+		SandboxProfileID: otherBox,
 		Nodes:            []domain.WorkflowNode{{ID: "approve", Name: "Approve", Type: "approval", MaxAttempts: 1}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	wf := domain.WorkflowDefinition{
 		ID: "nested-parent", Name: "Parent", Status: "draft", ProjectID: "platform",
-		SandboxProfileID: repo.TestNativeSandboxID,
+		SandboxProfileID: parentBox,
 		Nodes:            []domain.WorkflowNode{{ID: "child", Name: "Child", Type: "sop", SOPWorkflowID: "nested-private-child", MaxAttempts: 1}},
 	}
 	body := requestJSON[map[string]string](t, h, http.MethodPut, "/api/workflows", wf, http.StatusBadRequest)
@@ -42,11 +44,14 @@ func TestWorkflowSaveRejectsForeignPrivateNestedLOOP(t *testing.T) {
 	if _, ok := st.Workflow(wf.ID); ok {
 		t.Fatal("rejected workflow was saved")
 	}
-	if err := st.PutWorkflow(domain.WorkflowDefinition{
+	// Simulate a pre-policy shared graph with a foreign private child. New
+	// writes cannot create this invalid closure, and nesting it must still fail.
+	middle := domain.WorkflowDefinition{
 		ID: "nested-shared-middle", Name: "Shared middle", ProjectID: "platform", Shared: true,
-		SandboxProfileID: repo.TestNativeSandboxID,
+		SandboxProfileID: parentBox,
 		Nodes:            []domain.WorkflowNode{{ID: "grandchild", Name: "Grandchild", Type: "sop", SOPWorkflowID: "nested-private-child", MaxAttempts: 1}},
-	}); err != nil {
+	}
+	if err := putHistoricalHTTPPayload(st, "workflows", middle.ID, middle.Name, middle); err != nil {
 		t.Fatal(err)
 	}
 	recursive := wf

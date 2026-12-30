@@ -17,56 +17,79 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"agentflow/internal/domain"
 	"golang.org/x/sys/unix"
 )
 
 const prototypeServer = "loopforge-prototype"
-const prototypePath = ".loopforge-delivery/draft/prototype/index.html"
 
-var prototypeTools = []string{"prototype_open", "prototype_snapshot", "prototype_click", "prototype_fill", "prototype_key", "prototype_viewport", "prototype_screenshot"}
+var prototypeTools = []string{"prototype_open", "prototype_reload", "prototype_snapshot", "prototype_click", "prototype_fill", "prototype_key", "prototype_viewport", "prototype_screenshot"}
 
 //go:embed prototype_browser.cjs
 var prototypeBrowser string
 
-// Only the local operator can opt in. A child uses its parent's frozen checkout.
+// A capability is granted by the frozen workflow, bound to this exact task.
 // Neither prompts, repository metadata nor caller-supplied MCP names grant access.
-func prototypeAllowed(t domain.RunnerTask, machine, scope string) bool {
-	v := t.Invocation
-	parts := strings.Split(scope, "/")
-	if len(parts) != 4 || machine == "" || t.RunnerID != machine || t.ID == "" || t.Attempt != 1 || t.MaxAttempts != 1 ||
-		t.Action != "" || t.Command != "" || t.Provider != "codex" || t.NodeID != "ui" ||
-		t.Sandbox == nil || t.Sandbox.Profile.Driver != "docker" || t.Sandbox.Profile.Privileged {
+func prototypeAllowed(ctx context.Context, invocationID string, ex domain.ExecutorDefinition, agent domain.AgentDefinition, opts InvocationOptions) bool {
+	b := opts.Prototype
+	if b == nil || opts.DisableBrowser || b.ProjectID == "" || b.ProjectID != ctx.Value(loopProjectKey{}) ||
+		b.RunID != opts.RunID || b.NodeID != opts.NodeID || b.InvocationID != invocationID || b.AgentID != agent.ID ||
+		(agent.ProjectID != "" && agent.ProjectID != b.ProjectID) || domain.ValidatePrototypePath(b.Path) != nil {
 		return false
 	}
-	project, run, owner, agent := parts[0], parts[1], parts[2], parts[3]
-	if domain.ValidateResourceID(project) != nil || domain.ValidateResourceID(agent) != nil ||
-		!prototypeRunID.MatchString(run) || !prototypeRunID.MatchString(owner) || run == owner ||
-		t.RunID != run || t.Workspace != "runs/"+owner+"/workspace" {
+	for _, id := range []string{b.ProjectID, b.AgentID} {
+		if domain.ValidateResourceID(id) != nil {
+			return false
+		}
+	}
+	// These identify exact frozen tasks, not filesystem names. Child run and
+	// invocation IDs include parent/step suffixes and may exceed catalog IDs.
+	for _, id := range []string{b.RunID, b.NodeID, b.InvocationID} {
+		if !prototypeTaskID(id) {
+			return false
+		}
+	}
+	if p := opts.CodexMCPPolicy; p != nil && (!p.BrowserVerification || p.ProjectID != b.ProjectID) {
 		return false
 	}
-	if v == nil || v.RunID != run || v.NodeID != t.NodeID || v.Executor.Kind != "codex" || v.LoopProjectID != project ||
-		v.Agent.ID != agent || v.Agent.ProjectID != project || v.DisableBrowser || v.DeliveryVerification != nil ||
-		v.CodexMCPPolicy == nil || v.CodexMCPPolicy.ProjectID != project || !v.CodexMCPPolicy.BrowserVerification {
-		return false
+	switch ex.Kind {
+	case "codex", "claude-code", "codebuddy":
+		return true
+	default:
+		return IsAgentCLI(ex.Kind)
 	}
-	// The node's retry number is independent of RunnerTask.Attempt.
-	suffix, ok := strings.CutPrefix(v.InvocationID, run+"--ui-")
-	attempt, seq, _ := strings.Cut(suffix, "-")
-	return ok && prototypeNumber.MatchString(attempt) && prototypeNumber.MatchString(seq) &&
-		v.GateResultPath == ".agentflow/gate-results/"+run+"--ui/attempt-"+attempt+".json"
 }
 
-var prototypeNumber = regexp.MustCompile("^[1-9][0-9]*$")
-var prototypeRunID = regexp.MustCompile("^run-[0-9]+$")
+func prototypeTaskID(id string) bool {
+	if id == "" || len(id) > 4096 || !utf8.ValidString(id) || id == "." || id == ".." {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func prototypeAgentID(agentID, invocationID string) string {
+	digest := sha256.Sum256([]byte(agentID + "\x00" + invocationID))
+	return fmt.Sprintf("prototype-%x", digest[:16])
+}
+
 var prototypeDigest = regexp.MustCompile("^sha256:[a-f0-9]{64}$")
 var prototypeDenied = errors.New("无法安全隔离本次原型验证，请检查本机绑定、工作区和固定的浏览器镜像")
 
 // Pin the workspace before the CLI starts. Descend one component at a time
 // without following links, including intermediate directories. Never mount the
 // workspace in the browser or accept a file name or HTML from an MCP argument.
-func prototypeFile(path string, pinnedRoot os.FileInfo) (*os.File, error) {
+func prototypeFile(path string, pinnedRoot os.FileInfo, relative string) (*os.File, error) {
+	if pinnedRoot != nil && domain.ValidatePrototypePath(relative) != nil {
+		return nil, prototypeDenied
+	}
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, prototypeDenied
 	}
@@ -77,7 +100,7 @@ func prototypeFile(path string, pinnedRoot os.FileInfo) (*os.File, error) {
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	rootIndex := len(parts) - 1
 	if pinnedRoot != nil {
-		parts = append(parts, strings.Split(prototypePath, "/")...)
+		parts = append(parts, strings.Split(relative, "/")...)
 	}
 	for i, name := range parts {
 		flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
@@ -108,9 +131,10 @@ func prototypeFile(path string, pinnedRoot os.FileInfo) (*os.File, error) {
 }
 
 type prototypeSource struct {
-	root   *os.File
-	pinned os.FileInfo
-	digest string
+	relative string
+	root     *os.File
+	pinned   os.FileInfo
+	digest   string
 }
 
 // The optional receiver is given the observed size, but must not expose bytes
@@ -135,7 +159,7 @@ func (s *prototypeSource) read(ctx context.Context, begin func(int64) (io.Writer
 	if err != nil {
 		return prototypeDenied
 	}
-	f, err := prototypeFile(s.root.Name(), root)
+	f, err := prototypeFile(s.root.Name(), root, s.relative)
 	if err != nil {
 		return prototypeDenied
 	}
@@ -212,11 +236,13 @@ func (t *prototypeTransfer) Write(chunk []byte) (int, error) {
 // nothing listens on a TCP port. EOF on the Docker pipe ends the relay.
 const prototypePipe = `import os,select,socket,sys
 s=socket.socket(socket.AF_UNIX)
-name='\0'+sys.argv[1]
+name='\0'+sys.argv[1][1:] if sys.argv[1].startswith('@') else sys.argv[1]
 if sys.argv[2]=='listen':
  token=sys.stdin.buffer.readline(128).strip()
  s.bind(name)
+ if not name.startswith(chr(0)): os.chmod(name,0o600)
  s.listen(1)
+ sys.stdout.write('ready\n');sys.stdout.flush()
  if s not in select.select([0,s],[],[],300)[0]: sys.exit()
  s,_=s.accept()
  s.settimeout(5)
@@ -228,9 +254,9 @@ else:
   try:
    s.connect(name)
    break
-  except ConnectionRefusedError: time.sleep(.05)
+  except (ConnectionRefusedError,FileNotFoundError): time.sleep(.05)
  else: sys.exit(1)
- s.sendall(sys.argv[2].encode())
+ s.sendall((os.environ['LOOPFORGE_PROTOTYPE_TOKEN'] if sys.argv[2]=='client' else sys.argv[2]).encode())
 while True:
  ready=select.select([0,s],[],[],1800)[0]
  if not ready: break
@@ -242,46 +268,71 @@ while True:
    while data: data=data[os.write(1,data):]
 `
 
-// AttachPrototypeBrowser is called only on the authenticated Runner claim path.
-// No browser capability is serialized in the invocation or supplied by a client.
-func AttachPrototypeBrowser(ctx context.Context, sb Sandbox, t domain.RunnerTask, machine string, opts *InvocationOptions) (func(), error) {
-	if !prototypeAllowed(t, machine, os.Getenv("LOOPFORGE_PROTOTYPE_SCOPE")) {
+// AttachPrototypeBrowser is shared by the platform and authenticated Runner.
+// The browser never mounts the workspace; only the selected HTML crosses stdin.
+func AttachPrototypeBrowser(ctx context.Context, sb Sandbox, invocationID string, ex domain.ExecutorDefinition, agent domain.AgentDefinition, opts *InvocationOptions) (func(), error) {
+	if opts.Prototype == nil {
 		return nil, nil
 	}
-	box, ok := unwrapSandbox(sb).(*dockerSandbox)
 	image := os.Getenv("AGENTFLOW_BROWSER_IMAGE")
-	if !ok || ctx.Value(loopProjectKey{}) != t.Invocation.LoopProjectID || box.profile.Privileged ||
-		!BrowserEnabled() || !prototypeDigest.MatchString(image) || !filepath.IsAbs(box.workspace) ||
-		!strings.HasSuffix(box.workspace, "/"+t.Workspace) || opts.BrowserMCP == nil || opts.BrowserMCP.ID != BrowserMCPServerID ||
-		opts.CodexMCPPolicy != t.Invocation.CodexMCPPolicy || opts.NodeID != t.NodeID || opts.RunID != t.RunID {
+	if !prototypeAllowed(ctx, invocationID, ex, agent, *opts) || !BrowserEnabled() || !prototypeDigest.MatchString(image) ||
+		opts.BrowserMCP == nil || opts.BrowserMCP.ID != BrowserMCPServerID {
 		return nil, prototypeDenied
 	}
-	root, err := prototypeFile(box.workspace, nil)
+	workspace := sb.Workspace()
+	root, err := prototypeFile(workspace, nil, "")
 	if err != nil {
 		return nil, prototypeDenied
 	}
-	source := &prototypeSource{root: root}
+	source := &prototypeSource{root: root, relative: opts.Prototype.Path}
 	name := "loopforge-prototype-" + strings.ToLower(rand.Text())
-	// A one-use handshake also guards against a sibling that can list
-	// abstract socket names. Only the current CLI receives the client args.
 	token := rand.Text()
-	args := []string{"-IBS", "-c", prototypePipe, name}
 	ctx, cancel := context.WithCancel(ctx)
-	relay := exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", box.name, "python3"}, append(args, "listen")...)...)
-	browser := prototypeBrowserCommand(ctx, name, image)
-	if err := startPrototype(ctx, relay, browser, source, token); err != nil {
+	socket := "@" + name
+	args := []string{"-IBS", "-c", prototypePipe, socket}
+	var relay *exec.Cmd
+	switch box := unwrapSandbox(sb).(type) {
+	case *dockerSandbox:
+		if box.profile.Privileged {
+			cancel()
+			root.Close()
+			return nil, prototypeDenied
+		}
+		relay = exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", box.name, "python3"}, append(args, "listen")...)...)
+	case *processSandbox:
+		// A relative Unix socket fits macOS sun_path limits and is visible to both
+		// processes inside the same native sandbox. No TCP listener is created.
+		socket = ".agentflow/" + name
+		args[len(args)-1] = socket
+		if _, err = EnsureControlDirectory(workspace); err == nil {
+			relay, err = box.command(ctx, CommandSpec{Argv: append([]string{"python3"}, append(args, "listen")...)}, os.Environ())
+		}
+	default:
+		err = prototypeDenied
+	}
+	if err != nil || relay == nil {
 		cancel()
 		root.Close()
 		return nil, prototypeDenied
 	}
-	opts.prototype = &domain.MCPServerDefinition{ID: prototypeServer, Name: "Offline prototype", Transport: "stdio", Command: "python3", Args: append(args, token)}
-	return func() {
+	browser := prototypeBrowserCommand(ctx, name, image)
+	cleanupPrototype := func() {
 		cancel()
 		root.Close()
+		if !strings.HasPrefix(socket, "@") {
+			_ = os.Remove(filepath.Join(workspace, socket))
+		}
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		_ = exec.CommandContext(cleanup, "docker", "rm", "-fv", name).Run()
-	}, nil
+	}
+	if err := startPrototype(ctx, relay, browser, source, token); err != nil {
+		cleanupPrototype()
+		return nil, prototypeDenied
+	}
+	opts.prototype = &domain.MCPServerDefinition{ID: prototypeServer, Name: "Offline prototype", Transport: "stdio", Command: "python3", Args: append(args, "client")}
+	opts.prototypeToken = token
+	return cleanupPrototype, nil
 }
 
 func prototypeBrowserCommand(ctx context.Context, name, image string) *exec.Cmd {
@@ -330,6 +381,56 @@ func startPrototype(ctx context.Context, relay, browser *exec.Cmd, source *proto
 		go relay.Wait()
 		return err
 	}
+	started := false
+	defer func() {
+		if !started {
+			_ = input.Close()
+			_ = reply.Close()
+			_ = request.Close()
+			_ = output.Close()
+			go relay.Wait()
+			go browser.Wait()
+		}
+	}()
+	// Verify both transports and Chromium before starting the model. Missing
+	// Python, an unusable pinned image, or sandbox restrictions fail closed.
+	if _, err = fmt.Fprintln(reply, token); err != nil {
+		return err
+	}
+	if err = json.NewEncoder(request).Encode(map[string]bool{"prepare": true}); err != nil {
+		return err
+	}
+	relayReader, browserReader := bufio.NewReader(input), bufio.NewReader(output)
+	ready := make(chan error, 2)
+	go func() {
+		line, err := relayReader.ReadString('\n')
+		if err == nil && line != "ready\n" {
+			err = prototypeDenied
+		}
+		ready <- err
+	}()
+	go func() {
+		line, err := browserReader.ReadString('\n')
+		if err == nil && strings.TrimSpace(line) != `{"ready":true}` {
+			err = prototypeDenied
+		}
+		ready <- err
+	}()
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	for range 2 {
+		select {
+		case err := <-ready:
+			if err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return prototypeDenied
+		}
+	}
+	started = true
 	go func() {
 		// Unblock a stalled pipe on cancellation even if the Docker daemon
 		// is remote or the peer never consumes its next frame.
@@ -344,7 +445,7 @@ func startPrototype(ctx context.Context, relay, browser *exec.Cmd, source *proto
 		defer browser.Wait()
 		defer reply.Close()
 		defer request.Close()
-		servePrototype(ctx, input, reply, request, output, source, token)
+		servePrototype(ctx, relayReader, reply, request, browserReader, source, "")
 	}()
 	return nil
 }
@@ -352,8 +453,10 @@ func startPrototype(ctx context.Context, relay, browser *exec.Cmd, source *proto
 // servePrototype couples the two stdio streams, regardless of where Docker
 // runs. Client-supplied frames can never write the private transfer protocol.
 func servePrototype(ctx context.Context, input io.Reader, reply, request io.Writer, output io.Reader, source *prototypeSource, token string) {
-	if _, err := fmt.Fprintln(reply, token); err != nil {
-		return
+	if token != "" {
+		if _, err := fmt.Fprintln(reply, token); err != nil {
+			return
+		}
 	}
 	scanner := bufio.NewScanner(input)
 	results := bufio.NewScanner(output)

@@ -87,10 +87,10 @@ func TestReferencesGlobalSearchAndPermission(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Items) != 2 {
+	if len(result.Items) != 0 {
 		t.Fatalf("global search: %s", rec.Body.String())
 	}
-	c, rec = workbenchContext(u, "GET", "/api/assistant/references?scope=all&type=issue&q=登录", bytes.NewBuffer(nil))
+	c, rec = workbenchContext(u, "GET", "/api/assistant/references?scope=all&projectId=another&type=issue&q=登录", bytes.NewBuffer(nil))
 	h.workbenchReferences(c)
 	json.Unmarshal(rec.Body.Bytes(), &result)
 	if len(result.Items) != 1 || result.Items[0].ID != "login" {
@@ -101,8 +101,12 @@ func TestReferencesGlobalSearchAndPermission(t *testing.T) {
 	if err := h.prepareWorkbenchContext(c, &req, u); err != errForeignReference {
 		t.Fatalf("project conversation referenced another project: %v", err)
 	}
-	// Personal conversations keep cross-project references.
+	// A projectless conversation cannot use project references.
 	req.ProjectID = ""
+	if err := h.prepareWorkbenchContext(c, &req, u); err == nil {
+		t.Fatal("projectless reference accepted")
+	}
+	req.ProjectID = "another"
 	if err := h.prepareWorkbenchContext(c, &req, u); err != nil {
 		t.Fatal(err)
 	}

@@ -67,6 +67,7 @@ import { runSessionState, sessionName, sessionReplyStatus, sessionTooltip, sideb
 import { displayCopy, uiText } from "./display-copy.js";
 import { unreadReply, useReadReplies } from "./session-unread.js";
 import ReferenceInput from "./ReferenceInput";
+import { projectDraftReferences } from "./project-references";
 import Participants, { Avatar, authorFor } from "./Participants";
 import IssueContext from "./IssueContext";
 import { insertMention } from "./mentions.js";
@@ -519,6 +520,7 @@ export default function App() {
     [pendingAttachments, setPendingAttachments] = useState([]),
     [imagePreview, setImagePreview] = useState(null),
     [references, setReferences] = useState([]),
+    [restoredDraftKey, setRestoredDraftKey] = useState(null),
     [issueMention, setIssueMention] = useState(readIssueMention),
     [issueDraft, setIssueDraft] = useState(readIssueMention),
     [mention, setMention] = useState(null),
@@ -892,17 +894,24 @@ export default function App() {
     const value = readJSON(draftKey, {});
     setText(value.text || "");
     setAttachments(value.attachments || []);
-    setReferences(value.references || []);
+    setReferences(projectDraftReferences(value.references, chat.projectId));
     draftOrigin.current = value.copiedFrom || null;
     draftReady.current = draftKey;
+    setRestoredDraftKey(draftKey);
   }, [draftKey, chat.user?.id]);
   useEffect(() => {
-    if (!chat.user || draftReady.current !== draftKey) return;
+    setReferences((current) => {
+      const scoped = projectDraftReferences(current, chat.projectId);
+      return scoped.length === current.length ? current : scoped;
+    });
+  }, [chat.projectId]);
+  useEffect(() => {
+    if (!chat.user || draftReady.current !== draftKey || restoredDraftKey !== draftKey) return;
     persistDraft(draftKey, {
       text, attachments, references,
       ...(draftOrigin.current && { copiedFrom: draftOrigin.current }),
     });
-  }, [text, attachments, references, draftKey, chat.user?.id]);
+  }, [text, attachments, references, draftKey, restoredDraftKey, chat.user?.id]);
   // A requirement handed over by the workbench ("创建并去对话澄清") opens a
   // new conversation with the requirement already @-mentioned. It waits for
   // the new conversation's draft to load so the draft does not overwrite it.
@@ -1045,17 +1054,6 @@ export default function App() {
     sidebarWidth,
   ]);
   useEffect(() => {
-    if (follow.current && scroll.current)
-      scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [
-    chat.activeId,
-    chat.session?.messages?.length,
-    chat.live.answer,
-    chat.live.thinking,
-    chat.busy,
-    runAlertKeys,
-  ]);
-  useEffect(() => {
     const keyboard = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -1132,7 +1130,7 @@ export default function App() {
     const ok = await chat.send({
       text,
       attachments,
-      references,
+      references: projectDraftReferences(references, chat.projectId),
       approvalMode: isWorkflowDraftRequest ? "confirm" : approval,
       onSessionCreated,
       isDraftActive: draftApproval ? () => visibleDraft.current.key === draftKey &&
@@ -2477,8 +2475,9 @@ export default function App() {
         ) : null}
         {chat.activeId ? (
           <MessageHistory
-            key={chat.activeId}
+            key={`${chat.activeId}:${chat.openRevision || 0}`}
             messages={messages}
+            messageOffset={messageBase}
             scroll={scroll}
             follow={follow}
             loading={!chat.session && !chat.error}
@@ -2489,18 +2488,18 @@ export default function App() {
             renderMessage={(message, index) =>
                 isProposalTimeout(message, messages[index - 1]) ? null : confirmationCaption(message, messages[index - 1]) ? (
                   <div
-                    key={index}
+                    key={messageBase + index}
                     className="confirmation-note"
-                    data-message-index={index}
+                    data-message-index={messageBase + index}
                   >
                     <HarnessIcon name="check" size={14} aria-hidden="true" />
                     {confirmationCaption(message, messages[index - 1])}
                   </div>
                 ) : (
                   <article
-                    key={index}
+                    key={messageBase + index}
                     className={`message ${message.role}`}
-                    data-message-index={index}
+                    data-message-index={messageBase + index}
                   >
                     {message.role === "assistant" ? (
                       <AssistantTurn

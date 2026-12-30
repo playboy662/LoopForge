@@ -40,7 +40,7 @@ func TestBusinessModuleRouting(t *testing.T) {
 		if id == "draft" {
 			status = "draft"
 		}
-		if err := st.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, Status: status, ProjectID: p.ID, SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{n}}); err != nil {
+		if err := st.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, Status: status, ProjectID: p.ID, SandboxProfileID: privateHTTPNativeSandbox(t, st, p.ID), Nodes: []domain.WorkflowNode{n}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -69,15 +69,20 @@ func TestBusinessModuleRouting(t *testing.T) {
 	}
 	d := &deps{repo: st}
 	issue := domain.Issue{ID: "sample", ProjectID: p.ID, Title: "wms入库"}
-	plan, err := planIssueDispatch(d, dispatchRequest{}, issue, user.ID)
-	if err != nil || plan.workflowID != "product" || len(plan.repositories) != 2 || plan.execution.ProductTarget.ProductRepositoryID != "web" {
-		t.Fatalf("plan %v %+v", err, plan)
-	}
-	for _, text := range []string{"WMS 运输", "awms2", "无匹配"} {
-		issue.Title = text
-		if _, err := planIssueDispatch(d, dispatchRequest{}, issue, user.ID); err == nil {
-			t.Fatalf("unconfirmed %s", text)
+	for _, text := range []string{"wms入库", "WMS 运输", "awms2", "无匹配"} {
+		unselected := issue
+		unselected.Title = text
+		unselected.WorkflowID = "explicit"
+		unselected.RepositoryIDs = []string{"api"}
+		plan, err := planIssueDispatch(d, dispatchRequest{}, unselected, user.ID)
+		if err != nil || plan.execution.BusinessModule != "" || len(plan.repositories) != 1 || plan.workflowID != "explicit" {
+			t.Fatalf("optional module changed explicit scope for %q: %v %+v", text, err, plan)
 		}
+	}
+	issue.BusinessModule = "WMS"
+	plan, err := planIssueDispatch(d, dispatchRequest{}, issue, user.ID)
+	if err != nil || plan.workflowID != "product" || len(plan.repositories) != 2 || plan.execution.BusinessModule != "WMS" {
+		t.Fatalf("plan %v %+v", err, plan)
 	}
 	issue.BusinessModule = "WMS"
 	issue.RepositoryIDs = []string{"web"}
@@ -85,7 +90,11 @@ func TestBusinessModuleRouting(t *testing.T) {
 	if err != nil || plan.workflowID != "explicit" || len(plan.repositories) != 1 {
 		t.Fatalf("explicit %v", err)
 	}
-	for _, id := range []string{"draft", "unsafe"} {
+	// A module cannot rewrite or prohibit an ordinary configured script.
+	if plan, err := planIssueDispatch(d, dispatchRequest{WorkflowID: "unsafe"}, issue, user.ID); err != nil || plan.workflowID != "unsafe" {
+		t.Fatalf("configured script rejected: %v", err)
+	}
+	for _, id := range []string{"draft"} {
 		if _, err := planIssueDispatch(d, dispatchRequest{WorkflowID: id}, issue, user.ID); err == nil {
 			t.Fatal(id)
 		}
@@ -151,7 +160,7 @@ func TestBusinessModuleChatAndBot(t *testing.T) {
 }
 
 func TestBusinessModuleDispatchSnapshot(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	f.e.ConfigureExecution("", "", 0, false)
 	setTestDispatchRepository(t, f.s, "platform")
 	p, _ := f.s.Project("platform")
@@ -164,7 +173,7 @@ func TestBusinessModuleDispatchSnapshot(t *testing.T) {
 	if err := f.s.PutProject(p); err != nil {
 		t.Fatal(err)
 	}
-	i := domain.Issue{ID: "module-demo", ProjectID: p.ID, Title: "入库", AssigneeUserID: f.user.ID, WorkflowID: wf.ID, Status: "todo"}
+	i := domain.Issue{ID: "module-demo", ProjectID: p.ID, Title: "入库", BusinessModule: "WMS", AssigneeUserID: f.user.ID, WorkflowID: wf.ID, Status: "todo"}
 	if err := f.s.PutIssue(i); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +182,30 @@ func TestBusinessModuleDispatchSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, ok := f.s.RunState(task.RunID)
-	if !ok || run.ExecutionContext.ProductTarget == nil || run.ExecutionContext.ProductTarget.ProductDir != "docs/wms" || len(run.RepositoryContexts()) != 1 || !strings.Contains(run.Input, `"selectedModule":"WMS"`) || run.WorkflowSnapshot.Nodes[0].Type != "approval" {
-		t.Fatal("dispatch lost target, approval or prompt context")
+	if !ok || run.ExecutionContext.BusinessModule != "WMS" || len(run.RepositoryContexts()) != 1 || !strings.Contains(run.Input, `"selectedModule":"WMS"`) || run.WorkflowSnapshot.Nodes[0].Type != "approval" {
+		t.Fatal("dispatch lost scope, approval or prompt context")
+	}
+}
+
+func TestBusinessModuleOptionalDeliveryFields(t *testing.T) {
+	module := domain.BusinessModule{Name: "Review", WorkflowID: "review"}
+	if err := domain.ValidateBusinessModules([]domain.BusinessModule{module}); err != nil {
+		t.Fatal(err)
+	}
+	issue := domain.Issue{RepositoryIDs: []string{"selected-repository"}, BusinessModule: module.Name}
+	if err := applyBusinessModule(&issue, &module); err != nil || issue.RepositoryIDs[0] != "selected-repository" {
+		t.Fatal("empty module scope changed selected repositories", err)
+	}
+	if err := applyBusinessModule(&domain.Issue{}, &module); err != nil {
+		t.Fatal("workspace-only module rejected", err)
+	}
+	module.ProductDir = "../outside"
+	if domain.ValidateBusinessModules([]domain.BusinessModule{module}) == nil {
+		t.Fatal("unsafe configured path accepted")
+	}
+	module.ProductDir = "docs/review"
+	module.ProductRepositoryID = "foreign"
+	if domain.ValidateBusinessModules([]domain.BusinessModule{module}) == nil {
+		t.Fatal("unbound configured product repository accepted")
 	}
 }

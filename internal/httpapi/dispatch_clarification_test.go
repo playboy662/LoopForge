@@ -76,17 +76,17 @@ func TestIssueRunInputCarriesConversationClarification(t *testing.T) {
 }
 
 func TestConversationClarificationReachesDownstreamNodes(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
 	setTestDispatchRepository(t, st, "platform")
-	role := domain.AgentDefinition{ID: "conversation-clarification-reader", Name: "Reader", ExecutorID: "mock", Prompt: "Work on the requirement."}
+	role := domain.AgentDefinition{ID: "conversation-clarification-reader", ProjectID: "platform", Name: "Reader", ExecutorID: "mock", Prompt: "Work on the requirement."}
 	if err := st.PutAgent(role); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "conversation-clarification", Name: "Conversation clarification", SandboxProfileID: repo.TestNativeSandboxID,
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "conversation-clarification", Name: "Conversation clarification", SandboxProfileID: repo.TestNativeSandboxID,
 		Nodes: []domain.WorkflowNode{
 			{ID: "clarify", Name: "Clarify", Type: "agent", AgentID: role.ID, ExecutorID: role.ExecutorID},
 			{ID: "design", Name: "Design", Type: "agent", AgentID: role.ID, ExecutorID: role.ExecutorID},
@@ -121,17 +121,17 @@ func TestConversationClarificationReachesDownstreamNodes(t *testing.T) {
 }
 
 func TestDispatchedClarificationReachesRunnerAndRetry(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
 	setTestDispatchRepository(t, st, "platform")
-	role := domain.AgentDefinition{ID: "clarification-reader", Name: "Clarification reader", ExecutorID: "mock", Prompt: "Review the requirement."}
+	role := domain.AgentDefinition{ID: "clarification-reader", ProjectID: "platform", Name: "Clarification reader", ExecutorID: "mock", Prompt: "Review the requirement."}
 	if err := st.PutAgent(role); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "clarification-demo", Name: "Clarification demo", SandboxProfileID: repo.TestNativeSandboxID,
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "clarification-demo", Name: "Clarification demo", SandboxProfileID: repo.TestNativeSandboxID,
 		Nodes: []domain.WorkflowNode{{ID: "review", Name: "Review", Type: "agent", AgentID: role.ID, ExecutorID: role.ExecutorID}}}
 	if err := st.PutWorkflow(wf); err != nil {
 		t.Fatal(err)

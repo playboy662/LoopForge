@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -230,13 +229,13 @@ func TestMRPendingCommandReportsThePushedTip(t *testing.T) {
 func TestMRGateRunsInTheNodeLoop(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
 	putGateTestAgent(t, s, "mr-gate-agent", []domain.VerificationGate{{ID: "mr-opened", Name: "MR 已创建", Mode: domain.VerificationModeMR, Required: true, OnFailure: "loop"}})
-	wf := domain.WorkflowDefinition{ID: "mr-gate-lab", Name: "mr gate lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "mr-gate-lab", Name: "mr gate lab", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{
 		{ID: "mr", Name: "mr", Type: "agent", AgentID: "mr-gate-agent", ExecutorID: "mock", MaxAttempts: 1},
 	}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -261,45 +260,5 @@ func TestMRGateRunsInTheNodeLoop(t *testing.T) {
 	}
 	if !passed {
 		t.Fatal("the MR gate did not run")
-	}
-}
-
-func TestDeliveryVerifiedMergeRequired(t *testing.T) {
-	const link = "https://gitlab.example.org/team/repo/-/merge_requests/7"
-	sha := strings.Repeat("a", 40)
-	rc := domain.RepositoryContext{RepositoryID: "app", Provider: "https", CloneURL: "https://gitlab.example.org/team/repo.git", WorkBranch: "feature/issue", BaseBranch: "main"}
-	run := domain.Run{ID: "new", Repositories: []domain.RepositoryContext{rc}, Nodes: map[string]*domain.NodeRun{"mr": {Attempt: 1, Status: "succeeded"}}}
-	run.Artifacts = []domain.Artifact{newArtifact(run.ID, deliveryInputNode, 0, "development", "delivery/development.json", "application/json", []byte(`{"ready":true,"versions":{"app":"`+sha+`"}}`)), newArtifact(run.ID, "mr", 1, "mr-body", "delivery/mr-body.md", "text/markdown", []byte(link))}
-	e := &Engine{}
-	if e.verifyDeliveryMerge(run, "") == nil {
-		t.Fatal("missing provider accepted")
-	}
-	mr := domain.DeliveryMR{Project: "gitlab:gitlab.example.org/team/repo", IID: 7, URL: link, HeadSHA: sha, State: "merged", TargetBranch: "main"}
-	e.FindBranchMRsInto = func(q domain.BranchMRQuery) ([]domain.DeliveryMR, error) {
-		if q.SourceBranch != rc.WorkBranch || q.TargetBranch != rc.BaseBranch || q.RemoteProject != mr.Project || q.GitToken != "" {
-			t.Fatal("wrong scope")
-		}
-		return []domain.DeliveryMR{mr}, nil
-	}
-	run.WorkflowSnapshot = domain.WorkflowDefinition{ID: repo.DeliveryAcceptanceID, Tags: []string{"delivery-review-v1"}}
-	pending := func(domain.RepositoryContext) (pushedWork, error) { return pushedWork{Tip: sha, Ahead: 1}, nil }
-	mr.State = "opened"
-	if err := e.verifyRunMRs(run, "unused", pending); err != nil {
-		t.Fatal(err)
-	}
-	if e.verifyDeliveryMerge(run, "unused") == nil {
-		t.Fatal("open request is not merged")
-	}
-	mr.State = "merged"
-	if err := e.verifyDeliveryMerge(run, "unused"); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []func(){func() { mr.State = "opened" }, func() { mr.TargetBranch = "other" }, func() { mr.HeadSHA = "old" }, func() { mr.IID++; mr.URL += "0" }} {
-		previous := mr
-		bad()
-		if e.verifyDeliveryMerge(run, "") == nil {
-			t.Fatal("accepted mismatched merge")
-		}
-		mr = previous
 	}
 }

@@ -3,7 +3,7 @@ let refreshObsPending=null;
 function showDirectRunButton(onFlow){
   const btn=$('#runButton');
   if(!btn)return;
-  btn.style.display=onFlow&&isPreviewHost()?'':'none';
+  btn.style.display=onFlow&&isPreviewHost()&&runnableWorkflowOptions().some(w=>w.id===state.workflow?.id)?'':'none';
 }
 function isPreviewHost(){
   const host=String((typeof location!=='undefined'&&location.hostname)||'').toLowerCase();

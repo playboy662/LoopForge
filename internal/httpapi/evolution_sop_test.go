@@ -628,7 +628,7 @@ func TestEvolutionSOPSharedAgentIsolation(t *testing.T) {
 
 	// Create a second SOP sharing the exact same agent.
 	wfB := domain.WorkflowDefinition{
-		ID: "evo-wf-b", Name: "另一条共享角色 SOP", ProjectID: "evo-p", SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "evo-wf-b", Name: "另一条共享角色 SOP", ProjectID: "evo-p", SandboxProfileID: env.wf.SandboxProfileID,
 		Nodes: []domain.WorkflowNode{{ID: "code", Name: "开发", Type: "agent", AgentID: env.agent.ID, ExecutorID: "mock", MaxAttempts: 1}},
 	}
 	if err := env.store.PutWorkflow(wfB); err != nil {
@@ -693,7 +693,7 @@ func TestEvolutionSOPDetectionSkipsDisabledWorkflowsHeadOfLine(t *testing.T) {
 	now := time.Now().UTC()
 
 	disabledWF := domain.WorkflowDefinition{
-		ID: "wf-disabled", Name: "未启用检测 SOP", ProjectID: "evo-p", SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "wf-disabled", Name: "未启用检测 SOP", ProjectID: "evo-p", SandboxProfileID: env.wf.SandboxProfileID,
 		Nodes: []domain.WorkflowNode{{ID: "code", Name: "开发", Type: "agent", AgentID: env.agent.ID, ExecutorID: "mock", MaxAttempts: 1}},
 	}
 	if err := env.store.PutWorkflow(disabledWF); err != nil {
@@ -732,7 +732,7 @@ func TestEvolutionProjectLevelSOPDetectionSkipsExplicitlyDisabledSOP(t *testing.
 	now := time.Now().UTC()
 
 	disabledWF := domain.WorkflowDefinition{
-		ID: "wf-proj-disabled", Name: "显式关闭 SOP", ProjectID: "evo-p", SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "wf-proj-disabled", Name: "显式关闭 SOP", ProjectID: "evo-p", SandboxProfileID: env.wf.SandboxProfileID,
 		Nodes: []domain.WorkflowNode{{ID: "code", Name: "开发", Type: "agent", AgentID: env.agent.ID, ExecutorID: "mock", MaxAttempts: 1}},
 	}
 	if err := env.store.PutWorkflow(disabledWF); err != nil {

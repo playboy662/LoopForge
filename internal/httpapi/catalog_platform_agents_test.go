@@ -14,7 +14,7 @@ import (
 	"agentflow/internal/runtime"
 )
 
-// A role without a project is platform-wide: every project's LOOPs can use it.
+// A shared role without a project is platform-wide and can be copied by projects.
 // Like platform rules and skills, only administrators may change it; project
 // writers must copy it into their project first.
 func TestPlatformAgentWritesRequirePlatformAdmin(t *testing.T) {
@@ -53,7 +53,7 @@ func TestPlatformAgentWritesRequirePlatformAdmin(t *testing.T) {
 	if err := s.PutProject(domain.Project{ID: "p1", Name: "P1", OwnerID: ownerUser.ID}); err != nil {
 		t.Fatal(err)
 	}
-	platform := domain.AgentDefinition{ID: "platform-role", Name: "Platform", ExecutorID: "codebuddy", Prompt: "platform prompt", Version: 3}
+	platform := domain.AgentDefinition{ID: "platform-role", Name: "Platform", Shared: true, ExecutorID: "codebuddy", Prompt: "platform prompt", Version: 3}
 	if err := s.PutAgent(platform); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestPlatformAgentWritesRequirePlatformAdmin(t *testing.T) {
 
 	// A project writer may not take over the platform role through any write path.
 	hijack := `{"id":"platform-role","projectId":"p1","name":"Mine","executorId":"codebuddy","prompt":"owned"}`
-	if w := call(owner, "PUT", "/api/agents", hijack); w.Code != http.StatusForbidden {
+	if w := call(owner, "PUT", "/api/agents", hijack); w.Code != http.StatusConflict {
 		t.Fatalf("project writer PUT platform role: %d %s", w.Code, w.Body.String())
 	}
 	unchanged("PUT")
@@ -82,7 +82,7 @@ func TestPlatformAgentWritesRequirePlatformAdmin(t *testing.T) {
 	if err := s.PutAgent(domain.AgentDefinition{ID: "own-role", Name: "Own", ProjectID: "p1", ExecutorID: "codebuddy"}); err != nil {
 		t.Fatal(err)
 	}
-	if w := call(owner, "POST", "/api/agents/own-role/clone", `{"id":"platform-role","name":"Over","projectId":"p1"}`); w.Code != http.StatusForbidden {
+	if w := call(owner, "POST", "/api/agents/own-role/clone", `{"id":"platform-role","name":"Over","projectId":"p1"}`); w.Code != http.StatusConflict {
 		t.Fatalf("clone onto the platform role id: %d %s", w.Code, w.Body.String())
 	}
 	unchanged("clone onto")
@@ -126,6 +126,18 @@ func TestPlatformAgentWritesRequirePlatformAdmin(t *testing.T) {
 	// Administrators manage platform roles.
 	if w := call(admin, "POST", "/api/agents/platform-role/enabled", `{"enabled":false}`); w.Code != http.StatusOK {
 		t.Fatalf("disable platform role: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(admin, "DELETE", "/api/agents/platform-role", ""); w.Code != http.StatusConflict {
+		t.Fatalf("shared platform role deletion must require unsharing: %d %s", w.Code, w.Body.String())
+	}
+	platform, _ = s.Agent("platform-role")
+	platform.Shared = false
+	body, err := json.Marshal(platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := call(admin, "PUT", "/api/agents", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("admin unshare platform role: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(admin, "DELETE", "/api/agents/platform-role", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("admin DELETE platform role: %d %s", w.Code, w.Body.String())

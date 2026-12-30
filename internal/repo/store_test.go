@@ -64,7 +64,7 @@ func TestPutWorkflowKeepsExistingProjectID(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "gslb-fix", Name: "Fix", ProjectID: "gslb", SandboxProfileID: "test-native"}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "gslb-fix", Name: "Fix", ProjectID: "gslb", AutoSelectSandbox: true}); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ := s.Workflow("gslb-fix")
@@ -362,10 +362,11 @@ func TestCatalogRefGenericAndIssueBindings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Retained generic references remain protected even though new bindings require a private copy.
 	wf := domain.WorkflowDefinition{ID: "ref-template", Name: "Template", Revision: 4, AutoSelectSandbox: true}
 	must(s.PutGenericTemplate(GenericTemplate{Workflow: wf}))
 	p := domain.Project{ID: "ref-p", Name: "Project", WorkflowID: wf.ID}
-	must(s.PutProject(p))
+	must(upsert(s.DB, "projects", map[string]any{"id": p.ID, "name": p.Name, "payload": mustJSON(p)}))
 	blocked := func(source string) {
 		t.Helper()
 		if _, err := s.SetWorkflowDisabled(wf.ID, true); err == nil || !strings.Contains(err.Error(), source) {
@@ -379,10 +380,10 @@ func TestCatalogRefGenericAndIssueBindings(t *testing.T) {
 	p, _ = s.Project(p.ID)
 	p.WorkflowID = ""
 	p.SOPPlaybooks = []domain.SOPPlaybook{{ID: "combo", Bindings: []domain.IssueSOPBinding{{WorkflowID: wf.ID}}}}
-	must(s.PutProject(p))
+	must(upsert(s.DB, "projects", map[string]any{"id": p.ID, "name": p.Name, "payload": mustJSON(p)}))
 	blocked("组合")
 	p.SOPPlaybooks = nil
-	must(s.PutProject(p))
+	must(upsert(s.DB, "projects", map[string]any{"id": p.ID, "name": p.Name, "payload": mustJSON(p)}))
 	rule := domain.RuleDefinition{ID: "ref-global", Name: "Global", Global: true, WorkflowIDs: []string{wf.ID}}
 	must(s.PutRule(rule))
 	blocked("全局")
@@ -394,8 +395,12 @@ func TestCatalogRefGenericAndIssueBindings(t *testing.T) {
 	must(s.PutWorkflow(parent))
 	blocked("子 LOOP")
 	must(s.DeleteWorkflow(parent.ID))
-	issue := domain.Issue{ID: "ref-issue", ProjectID: p.ID, Title: "private", SOPBindings: []domain.IssueSOPBinding{{WorkflowID: wf.ID}}}
+	issue := domain.Issue{ID: "ref-issue", ProjectID: p.ID, Title: "private"}
 	must(s.PutIssue(issue))
+	issue, _ = s.Issue(issue.ID)
+	issue.SOPBindings = []domain.IssueSOPBinding{{WorkflowID: wf.ID}}
+	issue.WorkflowID = wf.ID // Historical records contain the normalized default as well.
+	must(s.DB.Table("issues").Where("id = ?", issue.ID).Update("payload", mustJSON(issue)).Error)
 	_, err = s.SetWorkflowDisabled(wf.ID, true)
 	must(err)
 	issue.Title = "updated"
@@ -405,17 +410,21 @@ func TestCatalogRefGenericAndIssueBindings(t *testing.T) {
 	if _, err := s.SetAgentDisabled("issue-role", true); err == nil || !strings.Contains(err.Error(), "需求负责人") {
 		t.Fatalf("issue must still protect its assignee: %v", err)
 	}
-	issue.ID = "new-binding"
+	private := domain.WorkflowDefinition{ID: "ref-private", Name: "Private", ProjectID: p.ID, AutoSelectSandbox: true, Disabled: true}
+	must(s.PutWorkflow(private))
+	issue.ID, issue.WorkflowID = "new-binding", private.ID
+	issue.SOPBindings = []domain.IssueSOPBinding{{WorkflowID: private.ID}}
 	if err := s.PutIssue(issue); err == nil || !strings.Contains(err.Error(), "禁用") {
 		t.Fatalf("new issue binding: %v", err)
 	}
-	p.WorkflowID = wf.ID
+	p.WorkflowID = private.ID
 	if err := s.PutProject(p); err == nil || !strings.Contains(err.Error(), "禁用") {
 		t.Fatalf("new project binding: %v", err)
 	}
 	_, err = s.SetWorkflowDisabled(wf.ID, false)
 	must(err)
-	must(s.PutProject(p))
+	p.WorkflowID = wf.ID
+	must(upsert(s.DB, "projects", map[string]any{"id": p.ID, "name": p.Name, "payload": mustJSON(p)}))
 }
 
 func TestCatalogRefConcurrentBindOrDisable(t *testing.T) {

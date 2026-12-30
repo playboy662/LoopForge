@@ -66,7 +66,7 @@ const ctx = {
   URL,
   console,
   state:{projectFilter:"agentflow",currentUser:{id:1},projectAdminDetailId:null,projectAdminTab:"basic",projectDraft:null,projectDraftFor:"",projectDraftBase:null,projectIdentSeed:"ab12",
-    data:{projects,repositories,issues,users,workflows:[{id:"wf",name:"Backend",generic:true}],businessDomains:[]}},
+    data:{projects,repositories,issues,users,workflows:[{id:"wf",name:"Backend",generic:true},{id:"private-wf",name:"Private",projectId:"fresh-project"}],businessDomains:[]}},
   lfT:zh=>zh,
   escapeHTML:s=>String(s??"").replace(/[&<>'"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[c])),
   safeColor:v=>/^#[0-9a-f]{3,8}$/i.test(String(v||""))?v:"#74829a",
@@ -237,7 +237,8 @@ same(draft.members.map(m=>m.role),["member","member","member","member"],"missing
 }
 const edit=ctx.projectAdminFormHTML(draft,{creating:false,custom:false,repos:repositories.slice(0,2),saved:projects[0]});
 assert.equal((edit.match(/data-pa-panel="/g)||[]).length,5);
-assert.match(edit,/data-pa-panel="modules"[^]*WMS 入库[^]*TMS 运输[^]*跨模块/);
+assert.doesNotMatch(edit,/data-bm-demo|bm-samples|试用示例|示例使用模拟仓库/);
+assert.match(edit,/data-pa-panel="modules"[^]*预览不会保存配置、创建需求或启动 LOOP[^]*data-bm-text[^]*data-bm-preview/);
 assert.equal(ctx.projectDraftDirty({...draft,businessModules:[{name:"WMS"}]},draft),true);
 assert.match(edit,/name="id" value="agentflow" required readonly/);
 assert.match(edit,/修改 Key/);
@@ -299,7 +300,7 @@ assert.equal(ctx.projectDraftDirty({...draft,tapdClear:true},base),true);
   // Only the name is needed: id/key come from the draft, owner falls back to the current user.
   const g=ctx.generateProjectIdentity("Fresh Project",projects,"");
   ctx.state.projectDraft={...ctx.blankProjectDraft(),name:"Fresh Project",...g};
-  await ctx.saveProjectAdmin({preventDefault(){},currentTarget:f({id:g.id,key:g.key,name:"Fresh Project",workflowId:"wf",color:"#536dfe",description:""})});
+  await ctx.saveProjectAdmin({preventDefault(){},currentTarget:f({id:g.id,key:g.key,name:"Fresh Project",workflowId:"",color:"#536dfe",description:""})});
   assert.equal(requests.length,1,notices.join("; "));
   assert.equal(requests[0].method,"POST");
   assert.equal(requests[0].body.id,"fresh-project");

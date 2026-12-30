@@ -73,6 +73,45 @@ vi.mock("mermaid", () => ({
 import App from "../src/App.jsx";
 
 describe("App", () => {
+  test("project draft restoration never writes references from the previous slot", async () => {
+    const previous = { ...chat };
+    const drafts = Object.fromEntries(["p1", "p2", ""].map((projectId, i) => [projectId, {
+      text: `正文${i + 1}`,
+      attachments: [],
+      references: [
+        ...(projectId ? [{ type: "issue", id: `issue-${projectId}`, name: `需求${projectId}`, projectId }] : []),
+        { type: "repository", id: `repo-${projectId || "none"}`, name: `仓库${projectId || "none"}`, projectId },
+      ],
+    }]));
+    const key = (id) => `agentflow.native-chat.draft.u1.new:${id}`;
+    for (const [id, value] of Object.entries(drafts)) localStorage.setItem(key(id), JSON.stringify(value));
+    let view;
+    try {
+      Object.assign(chat, { activeId: null, session: null, projectId: "p1" });
+      view = render(<App />);
+      for (const id of ["p1", "p2", "", "p1", "", "p2"]) {
+        chat.projectId = id;
+        view.rerender(<App />);
+        await waitFor(() => expect(screen.getByRole("textbox", { name: "消息" })).toHaveValue(drafts[id].text));
+        for (const reference of drafts[id].references) {
+          expect(screen.getByRole("button", { name: `移除引用 ${reference.name}` })).toBeInTheDocument();
+        }
+        for (const [slot, draft] of Object.entries(drafts)) {
+          expect(JSON.parse(localStorage.getItem(key(slot))).references).toEqual(draft.references);
+          expect(JSON.parse(localStorage.getItem(key(slot))).text).toEqual(draft.text);
+        }
+      }
+      view.unmount();
+      view = render(<App />);
+      expect(screen.getByRole("textbox", { name: "消息" })).toHaveValue(drafts.p2.text);
+      await userEvent.setup().click(screen.getByRole("button", { name: "发送消息" }));
+      expect(chat.send).toHaveBeenLastCalledWith(expect.objectContaining({ text: drafts.p2.text, references: drafts.p2.references }));
+    } finally {
+      view?.unmount();
+      Object.assign(chat, previous);
+    }
+  });
+
   test("only platform administrators see diagnostics on saved, live and stopped replies", () => {
     const original = { ...chat };
     const createdAt = "2026-11-13T08:29:00.000Z";
@@ -240,6 +279,8 @@ describe("App", () => {
       expect(rows()[0].dataset.messageIndex).toBe("45");
       const scroller = view.container.querySelector(".message-scroll");
       Object.defineProperty(scroller, "scrollHeight", { value: 2000 });
+      // jsdom has no layout; this scroll represents a visible reader.
+      Object.defineProperty(scroller, "clientHeight", { value: 600 });
       fireEvent.scroll(scroller, { target: { scrollTop: 100 } });
       open("long", [...messages, { role: "assistant", content: "New reply" }]);
       view.rerender(<App />);

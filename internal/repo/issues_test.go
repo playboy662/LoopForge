@@ -25,6 +25,11 @@ func TestPutIssueDefaultsWorkflowWithoutOverwritingExplicitSelection(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
+	for _, id := range []string{requirementWorkflowID, issueFixWorkflowID} {
+		if err := s.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, ProjectID: "platform", AutoSelectSandbox: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := s.PutIssue(domain.Issue{ID: "gf-1", ProjectID: "platform", Source: "gongfeng", Title: "bug", WorkflowID: requirementWorkflowID}); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +48,7 @@ func TestPutIssueDefaultsWorkflowWithoutOverwritingExplicitSelection(t *testing.
 		t.Fatalf("tapd: %+v", tapd)
 	}
 	local, _ := s.Issue("local-1")
-	if local.WorkflowID != requirementWorkflowID {
+	if local.WorkflowID != "" {
 		t.Fatalf("local: %+v", local)
 	}
 }
@@ -80,7 +85,7 @@ func TestPutIssueUsesProjectDefaultRequirementWorkflow(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	const projectSOP = "igtm-requirement-dev"
 	for _, id := range []string{projectSOP, "custom-flow"} {
-		if err := s.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, AutoSelectSandbox: true}); err != nil {
+		if err := s.PutWorkflow(domain.WorkflowDefinition{ID: id, Name: id, ProjectID: "igtm", AutoSelectSandbox: true, Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -115,7 +120,7 @@ func TestPutIssueUsesProjectDefaultRequirementWorkflow(t *testing.T) {
 	if err := s.PutProject(domain.Project{ID: "gslb", Key: "GSLB", Name: "GSLB"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "gslb-issue-fix", ProjectID: "gslb", Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}, Name: "GSLB Issue", SandboxProfileID: "test-native"}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "gslb-issue-fix", ProjectID: "gslb", Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}, Name: "GSLB Issue", AutoSelectSandbox: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutIssue(domain.Issue{ID: "bug-gslb", ProjectID: "gslb", Source: "gongfeng", Title: "bug"}); err != nil {
@@ -133,15 +138,15 @@ func TestPutIssueUsesProjectDefaultRequirementWorkflow(t *testing.T) {
 		t.Fatalf("explicit workflow was overwritten: %+v", req)
 	}
 
-	// Project without a configured LOOP falls back to the production default.
+	// A missing production default must not be invented for an unconfigured project.
 	if err := s.PutProject(domain.Project{ID: "bare", Key: "BARE", Name: "bare"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutIssue(domain.Issue{ID: "req-4", ProjectID: "bare", Source: "tapd", Title: "story"}); err != nil {
 		t.Fatal(err)
 	}
-	if req, _ := s.Issue("req-4"); req.WorkflowID != requirementWorkflowID {
-		t.Fatalf("bare project requirement should fall back to %q, got %+v", requirementWorkflowID, req)
+	if req, _ := s.Issue("req-4"); req.WorkflowID != "" {
+		t.Fatalf("bare project requirement should remain unbound, got %+v", req)
 	}
 }
 
@@ -151,16 +156,32 @@ func TestPutIssueBindsGenericProjectDefaultForRequirementsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	if err := s.PutGenericTemplate(GenericTemplate{Workflow: domain.WorkflowDefinition{ID: GenericBackendDeliveryWorkflowID, Name: "Generic", AutoSelectSandbox: true}}); err != nil {
+	if err := s.PutGenericTemplate(GenericTemplate{Workflow: domain.WorkflowDefinition{ID: GenericBackendDeliveryWorkflowID, Name: "Generic", AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutProject(domain.Project{ID: "newproj", Key: "NEW", Name: "new", WorkflowID: GenericBackendDeliveryWorkflowID}); err != nil {
+	if err := s.PutProject(domain.Project{ID: "newproj", Key: "NEW", Name: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := s.CopyCatalog(CatalogCopyRequest{ProjectID: "newproj", RequestID: "default-copy-request", Items: []CatalogCopyItem{{Kind: "workflows", ID: GenericBackendDeliveryWorkflowID, TargetID: "newproj-default"}}}, func(_ string, shared bool) bool { return shared })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultID := copied.Items[0].TargetID
+	if _, err := s.SetWorkflowDisabled(defaultID, false); err != nil {
+		t.Fatal(err)
+	}
+	ready, _ := s.Workflow(defaultID)
+	ready.Status = "published"
+	if err := s.PutWorkflow(ready); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutProject(domain.Project{ID: "newproj", Key: "NEW", Name: "new", WorkflowID: defaultID}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutIssue(domain.Issue{ID: "req-np", ProjectID: "newproj", Source: "tapd", Title: "story"}); err != nil {
 		t.Fatal(err)
 	}
-	if req, _ := s.Issue("req-np"); req.WorkflowID != GenericBackendDeliveryWorkflowID {
+	if req, _ := s.Issue("req-np"); req.WorkflowID != defaultID {
 		t.Fatalf("requirement should use generic project default, got %+v", req)
 	}
 	if err := s.PutIssue(domain.Issue{ID: "bug-np", ProjectID: "newproj", Source: "gongfeng", Title: "bug"}); err != nil {
@@ -170,7 +191,7 @@ func TestPutIssueBindsGenericProjectDefaultForRequirementsOnly(t *testing.T) {
 		t.Fatalf("gongfeng issue inherited requirement default, got %+v", bug)
 	}
 	// 项目专属缺陷 LOOP 仍然优先于项目通用默认。
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "newproj-issue-fix", ProjectID: "newproj", Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}, Name: "Newproj fix", SandboxProfileID: "test-native"}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "newproj-issue-fix", ProjectID: "newproj", Status: "published", Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}, Name: "Newproj fix", AutoSelectSandbox: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutIssue(domain.Issue{ID: "bug-np-2", ProjectID: "newproj", Source: "gongfeng", Title: "bug 2"}); err != nil {

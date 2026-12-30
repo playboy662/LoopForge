@@ -16,7 +16,6 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
 	"agentflow/internal/preview"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -179,6 +178,12 @@ func (e *Engine) requireRunnerSandboxVersion(runnerID string, profile domain.San
 
 func (e *Engine) runnerSandboxSpec(run domain.Run) (*domain.RunnerSandboxSpec, error) {
 	runnerID := e.defaultExecutionRunner(run)
+	if err := e.requireWorkflowInputRunner(run.WorkflowSnapshot, runnerID); err != nil {
+		return nil, err
+	}
+	if err := e.requireWorkspaceDeliveryRunner(run.ExecutionContext.DeliveryMode, runnerID); err != nil {
+		return nil, err
+	}
 	if runnerID != "" && run.UsesConversationWorkspace() && len(run.RepositoryContexts()) > 0 {
 		runner, ok := e.repo.Runner(runnerID)
 		if !ok || !runner.SupportsConversationSOPWorkspace() {
@@ -228,6 +233,9 @@ func (e *Engine) runnerSandboxSpec(run domain.Run) (*domain.RunnerSandboxSpec, e
 // task-scoped invocation. The run's repository travels with the task so the
 // sandbox/workspace is created on that machine.
 func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run domain.Run, generation int, node domain.WorkflowNode, sb *runEnvironment, workspace string, ex domain.ExecutorDefinition, agent domain.AgentDefinition, assets domain.AgentAssetBundle, prompt, invocationID string, options runtime.InvocationOptions, sink runtime.EventSink) (string, error) {
+	if err := e.requireWorkspaceDeliveryRunner(run.ExecutionContext.DeliveryMode, runnerID); err != nil {
+		return "", err
+	}
 	if err := e.requireRunnerRepositoryCapabilities(runnerID, run.RepositoryContexts()); err != nil {
 		return "", err
 	}
@@ -235,6 +243,9 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		return "", err
 	}
 	runner, _ := e.repo.Runner(runnerID)
+	if options.Prototype != nil && !runner.SupportsPrototype() {
+		return "", fmt.Errorf("离线原型需要执行机器升级至 %s 或更新版本", domain.RunnerVersionPrototype)
+	}
 	authMode := sopRunnerAuthMode(run.ExecutionContext, runner, ex.Kind)
 	projectShare := runner.OwnerUserID > 0 && runner.OwnerUserID != run.ExecutionContext.ResponsibleUserID
 	if run.ExecutionContext.IsEvolutionReplay() && authMode != domain.RuntimeAuthPersonal {
@@ -252,6 +263,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		NodeID:                        node.ID,
 		InvocationID:                  invocationID,
 		CodexMCPPolicy:                options.CodexMCPPolicy,
+		Prototype:                     options.Prototype,
 		Language:                      run.ExecutionContext.Language,
 		ResumeSessionID:               resumeSessionID,
 		Executor:                      ex,
@@ -261,7 +273,6 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		HumanContext:                  run.HumanContext,
 		CredentialSource:              authMode,
 		GateResultPath:                options.GateResultPath,
-		ReviewDraftKind:               options.ReviewDraftKind,
 		DisableBrowser:                options.DisableBrowser || run.ExecutionContext.IsEvolutionReplay(),
 		RepositoryPreparationFallback: allowRepositoryPreparationFallback(run, node),
 	}
@@ -330,9 +341,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		reported.requireFreshOutputs(invocation)
 		invocation.RecoverOutputs = invocation.RepositoryPreview == nil && normalizeExecutionScope(node.ExecutionScope) != domain.ExecutionScopeRepositories
 	}
-	if err := e.bindDeliveryVerification(run, runnerID, invocation); err != nil {
-		return "", err
-	}
+
 	if options.CodexMCPPolicy == nil {
 		invocation.MCPCallServers = e.resolveRunScriptMCPAssets(run).MCPServers
 	}
@@ -381,11 +390,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 	if err != nil {
 		return "", err
 	}
-	if invocation.DeliveryVerification != nil && final.Status == domain.RunnerTaskSuccess {
-		if final.Outputs == nil || final.Outputs.VerifiedDeliverySHA == "" || final.Outputs.FileBlobs["delivery/results.json"].SHA256 != final.Outputs.VerifiedDeliverySHA {
-			return "", errors.New("Runner 未返回本次实测报告或摘要已改变")
-		}
-	}
+
 	if reported != nil {
 		reported.absorb(final.Outputs)
 		e.recordWorkspaceFacts(run.ID, final.Outputs)
@@ -556,6 +561,9 @@ func shellSingleQuote(value string) string {
 // the first node; subsequent shared-layout nodes reuse the same checkout and
 // its workspace-local Git index flags.
 func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run domain.Run, generation int, nodeID, invocationID, workspace, language, script, artifactDirectory string, artifacts []domain.ArtifactContract, sb *runEnvironment, gitToken, gitUserName, gitUserEmail string, assets domain.AgentAssetBundle, sink runtime.EventSink) (string, error) {
+	if err := e.requireWorkspaceDeliveryRunner(run.ExecutionContext.DeliveryMode, runnerID); err != nil {
+		return "", err
+	}
 	if err := e.requireRunnerRepositoryCapabilities(runnerID, run.RepositoryContexts()); err != nil {
 		return "", err
 	}
@@ -571,9 +579,7 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 	bindRunnerRepositories(invocation, run, gitUserName, gitUserEmail)
 	e.markHTTPDelivery(invocation, run)
 	reported := sb.reportedOutputs(nodeID)
-	if reviewNode(run.WorkflowSnapshot, nodeID).ReviewKind != "" && (reported == nil || !reported.transfer) {
-		return "", fmt.Errorf("请升级 Runner 后重新收取原件")
-	}
+
 	e.setRunnerArtifactInputs(run, nodeID, invocation, reported)
 	if reported != nil {
 		invocation.Artifacts = nil
@@ -585,16 +591,10 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 			}
 		}
 		reported.requireFreshOutputs(invocation)
-		if reviewNode(run.WorkflowSnapshot, nodeID).ReviewKind != "" {
-			if err := e.bindReviewRetry(run, nodeID, runnerID, workspace, invocation); err != nil {
-				return "", err
-			}
-		}
-		invocation.RecoverOutputs = !managedDelivery(run.WorkflowSnapshot) && strings.TrimSpace(artifactDirectory) == ""
+
+		invocation.RecoverOutputs = strings.TrimSpace(artifactDirectory) == ""
 	}
-	if err := e.bindDeliveryVerification(run, runnerID, invocation); err != nil {
-		return "", err
-	}
+
 	task := domain.RunnerTask{
 		ID:          fmt.Sprintf("rt-%d-%s-script", time.Now().UnixNano(), safeRunnerPath(nodeID)),
 		RunnerID:    runnerID,
@@ -640,14 +640,7 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 		return "", err
 	}
 	if reported != nil {
-		if v := invocation.DeliveryVerification; v != nil && final.Status == domain.RunnerTaskSuccess && (v.Receipt == "" || final.Outputs == nil || final.Outputs.VerifiedDeliverySHA != v.Receipt) {
-			return "", errors.New("验收环境回执不匹配")
-		}
-		if invocation.ReviewAttempt > 0 && final.Status == domain.RunnerTaskSuccess {
-			if err := e.verifyReviewUpload(ctx, task, final, generation); err != nil {
-				return "", err
-			}
-		}
+
 		reported.absorb(final.Outputs)
 		e.recordWorkspaceFacts(run.ID, final.Outputs)
 	}
@@ -866,11 +859,6 @@ func (e *Engine) dispatchWorkspaceCommand(ctx context.Context, runnerID, runID s
 		if prepare {
 			task.Invocation = e.gateCommandInvocation(run, nodeID)
 			task.ProjectCredentialIDs = run.WorkflowSnapshot.ProjectCredentialIDs
-		} else if managedDelivery(run.WorkflowSnapshot) && nodeID == "mr" && run.WorkflowSnapshot.ID == repo.DeliveryAcceptanceID && os.Getenv("LOOPFORGE_APPROVED_GITLAB_TARGET") != "" {
-			task.Invocation = &domain.RunnerInvocation{RunID: runID, NodeID: nodeID, LoopProjectID: run.ExecutionContext.ProjectID, ReportOutputs: true, ArtifactTransfer: true}
-			if err := e.bindDeliveryVerification(run, runnerID, task.Invocation); err != nil {
-				return "", err
-			}
 		}
 	} else if !prepare {
 		return "", fmt.Errorf("无法核验运行工作区")
@@ -891,9 +879,7 @@ func (e *Engine) dispatchWorkspaceCommand(ctx context.Context, runnerID, runID s
 	}
 	switch final.Status {
 	case domain.RunnerTaskSuccess:
-		if task.Invocation != nil && task.Invocation.DeliveryVerification != nil && (final.Outputs == nil || final.Outputs.VerifiedDeliverySHA != task.Invocation.DeliveryVerification.Receipt) {
-			return "", errors.New("验收服务已失效")
-		}
+
 		if gateSink != nil {
 			gateSink(domain.TelemetryEvent{Category: "process", Name: "process.finished", Phase: "finish", Message: "门禁在执行器上执行完成"})
 		}
@@ -913,14 +899,22 @@ func (e *Engine) dispatchWorkspaceCommand(ctx context.Context, runnerID, runID s
 }
 
 func (e *Engine) markHTTPDelivery(inv *domain.RunnerInvocation, run domain.Run) {
-	if run.IsWorkspace() || run.ExecutionContext.IsEvolutionReplay() || len(inv.Repositories) == 0 || !e.requiresGitDelivery(run.WorkflowSnapshot) {
+	if len(inv.Repositories) == 0 {
+		return
+	}
+	targets, err := e.gitDeliveryNodeRepositories(run, inv.NodeID)
+	if err != nil {
+		for i := range inv.Repositories {
+			inv.Repositories[i].RequireHTTPDelivery = true
+			inv.Repositories[i].GitDeliveryError = "无法核实已审 Git 写入范围，未执行本节点"
+		}
 		return
 	}
 	for i, r := range inv.Repositories {
 		if _, ok := gitwork.GitHTTPRemoteEndpoint(r.CloneURL); !ok {
 			continue
 		}
-		for _, rc := range run.RepositoryContexts() {
+		for _, rc := range targets {
 			if rc.RepositoryID == r.RepositoryID && rc.WorkspaceDir == r.Dir && !rc.ReadOnly && !rc.AlignOnly {
 				inv.Repositories[i].RequireHTTPDelivery = true
 				break
@@ -1193,82 +1187,6 @@ func restoreRunnerArtifacts(sandboxWorkspace string, contracts []domain.Artifact
 		}
 	}
 	return nil
-}
-
-// A retained package is allowed only for a direct retry of the failed transfer.
-// The pack script still reconstructs the envelope from the working originals.
-func (e *Engine) bindReviewRetry(run domain.Run, nodeID, runnerID, workspace string, inv *domain.RunnerInvocation) error {
-	n := run.Nodes[nodeID]
-	rel := reviewPackagePath(run.ID, reviewNode(run.WorkflowSnapshot, nodeID).ReviewKind)
-	if n == nil || n.Attempt <= 0 || len(inv.OutputFiles) != 1 || inv.OutputFiles[0] != rel {
-		return errors.New("无法确认送审轮次")
-	}
-	inv.ReviewAttempt, inv.ReviewRework = n.Attempt, n.ReworkCount
-	if n.ReviewRetryTask == "" {
-		return nil
-	}
-	prior, ok := e.repo.RunnerTask(n.ReviewRetryTask)
-	p := prior.Invocation
-	if !ok || prior.ID != n.ReviewRetryTask ||
-		prior.RunID != run.ID || prior.NodeID != nodeID || prior.Workspace != workspace || prior.RunnerID != runnerID || prior.Status != domain.RunnerTaskSuccess || prior.Provider != "terminal" ||
-		p == nil || !p.ArtifactTransfer || p.RunID != run.ID || p.NodeID != nodeID ||
-		p.ReviewAttempt <= 0 || p.ReviewAttempt >= n.Attempt || p.ReviewRework != n.ReworkCount ||
-		len(p.OutputFiles) != 1 || p.OutputFiles[0] != rel || prior.Outputs == nil || prior.Outputs.FileErrors[rel] == "" {
-		return errors.New("无法核实上一次回传的任务和轮次")
-	}
-	b := prior.Outputs.ReviewUpload
-	if b == nil || b.ID != domain.RunnerOutputBlobID(prior.ID, rel) || len(b.SHA256) != 64 || b.Size <= 0 || b.Size > domain.MaxSOPArtifactBytes {
-		return errors.New("缺少上一次回传的完整凭据")
-	}
-	inv.RetainedOutputSHA256 = map[string]string{rel: b.SHA256}
-	return nil
-}
-
-// The PUT may have committed even if the runner did not receive the response.
-// readReviewBatch checks the stored bytes again before the revision-fenced commit.
-func (e *Engine) verifyReviewUpload(ctx context.Context, task, final domain.RunnerTask, generation int) error {
-	inv := task.Invocation
-	rel := inv.OutputFiles[0]
-	out := final.Outputs
-	if task.ID != final.ID || task.RunID != final.RunID || task.NodeID != final.NodeID || task.RunnerID != final.RunnerID || final.Workspace != task.Workspace ||
-		final.Invocation == nil || final.Invocation.ReviewAttempt != inv.ReviewAttempt || final.Invocation.ReviewRework != inv.ReviewRework || out == nil {
-		return errors.New("无法确认送审任务来源")
-	}
-	if out.ReviewUpload == nil {
-		if inv.RetainedOutputSHA256[rel] != "" {
-			return errors.New("无法核实送审重试原件")
-		}
-		return nil
-	}
-	want := *out.ReviewUpload
-	if want.ID != domain.RunnerOutputBlobID(task.ID, rel) || want.Size <= 0 || want.Size > domain.MaxSOPArtifactBytes || len(want.SHA256) != 64 ||
-		(inv.RetainedOutputSHA256[rel] != "" && inv.RetainedOutputSHA256[rel] != want.SHA256) {
-		return errors.New("送审回包与当前任务不匹配")
-	}
-	if b, ok := out.FileBlobs[rel]; ok {
-		if b != want {
-			return errors.New("送审内容与已归档版本冲突")
-		}
-		return nil
-	}
-	if out.FileErrors[rel] == "" {
-		return errors.New("缺少送审回传结果")
-	}
-	stored, err := e.repo.ArtifactBlob(ctx, task.RunID, want.ID)
-	if err == nil {
-		if stored != want {
-			return errors.New("送审回执与原件不一致")
-		}
-		out.FileBlobs = map[string]domain.ArtifactBlob{rel: stored}
-		delete(out.FileErrors, rel)
-		return nil
-	}
-	return e.updateRunErr(task.RunID, func(r *domain.Run) {
-		n := r.Nodes[task.NodeID]
-		if shouldCommitNodeOutcome(*r, n, generation, inv.ReviewAttempt, false) && n.ReworkCount == inv.ReviewRework {
-			n.ReviewRetryTask = task.ID
-		}
-	})
 }
 
 // A receipt is scoped to a single interrupted node. Feed it through the

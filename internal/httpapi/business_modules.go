@@ -43,8 +43,8 @@ func validateModuleBindings(st *repo.Store, p domain.Project) error {
 	return nil
 }
 
-// Check the actual graph, including nested LOOPs. The engine repeats the
-// check on its snapshot so a changed script cannot inherit an earlier pass.
+// Check visibility, publication and enabled state of the actual graph.
+// Commands and artifact destinations belong to the published definition.
 func checkModuleWorkflow(st *repo.Store, pid, id string, seen map[string]bool) error {
 	if seen[id] {
 		return nil
@@ -61,9 +61,6 @@ func checkModuleWorkflow(st *repo.Store, pid, id string, seen map[string]bool) e
 		}
 	}
 	for _, n := range wf.Nodes {
-		if err := n.CheckModuleScript(); err != nil {
-			return err
-		}
 		if n.Type == "sop" {
 			if err := checkModuleWorkflow(st, pid, n.SOPWorkflowID, seen); err != nil {
 				return err
@@ -125,10 +122,7 @@ func (h *projectsHandlers) previewBusinessModules(c *gin.Context) {
 	c.JSON(200, gin.H{"matches": matches, "demo": in.Demo, "warnings": warnings, "needsConfirmation": len(matches) != 1 || len(warnings) > 0})
 }
 
-func resolveBusinessModule(p domain.Project, i domain.Issue, clarification string) (*domain.BusinessModule, error) {
-	if len(p.BusinessModules) == 0 {
-		return nil, nil
-	}
+func resolveBusinessModule(p domain.Project, i domain.Issue) (*domain.BusinessModule, error) {
 	if i.BusinessModule != "" {
 		for _, m := range p.BusinessModules {
 			if m.Name == i.BusinessModule {
@@ -137,14 +131,9 @@ func resolveBusinessModule(p domain.Project, i domain.Issue, clarification strin
 		}
 		return nil, fmt.Errorf("原业务模块已失效，请在需求中重新选择")
 	}
-	matches := domain.MatchBusinessModules(p.BusinessModules, strings.Join([]string{i.Title, i.Description, i.Clarification.Summary, clarification}, "\n"))
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("未匹配业务模块，请编辑需求并明确选择模块、LOOP 和仓库")
-	}
-	if len(matches) > 1 {
-		return nil, fmt.Errorf("命中多个业务模块，请编辑需求选择主模块或拆分后再派发")
-	}
-	return &matches[0].Module, nil
+	// Keyword matches are preview/context only. A project module is an
+	// optional explicit binding, never an implicit dispatch gate.
+	return nil, nil
 }
 
 // Apply defaults only to missing fields. Existing scopes must not silently
@@ -154,15 +143,15 @@ func applyBusinessModule(i *domain.Issue, m *domain.BusinessModule) error {
 		return nil
 	}
 	ids := i.EffectiveRepositoryIDs()
-	if len(ids) == 0 {
+	if len(ids) == 0 && len(m.RepositoryIDs) > 0 {
 		i.RepositoryIDs = slices.Clone(m.RepositoryIDs)
 		i.RepositoryID = m.RepositoryIDs[0]
 	} else {
-		if !slices.Contains(ids, m.ProductRepositoryID) {
+		if m.ProductRepositoryID != "" && !slices.Contains(ids, m.ProductRepositoryID) {
 			return fmt.Errorf("需求未选中模块产品交付仓，请确认仓库后再派发")
 		}
 		for _, id := range ids {
-			if !slices.Contains(m.RepositoryIDs, id) {
+			if len(m.RepositoryIDs) > 0 && !slices.Contains(m.RepositoryIDs, id) {
 				return fmt.Errorf("需求含模块外仓库，请确认业务模块及关联仓库")
 			}
 		}

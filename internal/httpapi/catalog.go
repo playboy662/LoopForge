@@ -379,7 +379,12 @@ func (h *catalogHandlers) agents(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		agents := h.repo.Agents()
 		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
-		agents = visibleCatalog(agents, allowedProjects, func(v domain.AgentDefinition) string { return v.ProjectID })
+		agents = visibleCatalog(agents, allowedProjects, func(v domain.AgentDefinition) string {
+			if v.Shared {
+				return ""
+			}
+			return v.ProjectID
+		})
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			agents = filterAgentsForProject(agents, projectID)
 		}
@@ -400,6 +405,12 @@ func (h *catalogHandlers) agents(c *gin.Context) {
 		var v domain.AgentDefinition
 		if decode(c, &v) && v.ID != "" {
 			v.ID, v.ProjectID = strings.TrimSpace(v.ID), strings.TrimSpace(v.ProjectID)
+			owner, allowed := h.catalogWriteIdentity(c, "agents", v.ID, v.ProjectID, v.Shared)
+			if !allowed {
+				return
+			}
+			v.ProjectID = owner
+			_, storedShared, _ := h.catalogStoredIdentity("agents", v.ID)
 			if existing, ok := h.repo.Agent(v.ID); ok {
 				// A role without a project is platform-wide: every project can
 				// use it, so only administrators may change it, as for rules
@@ -418,11 +429,11 @@ func (h *catalogHandlers) agents(c *gin.Context) {
 				c.JSON(http.StatusBadRequest, map[string]string{"error": lang.Text("角色", "Role ") + err.Error()})
 				return
 			}
-			if v.ProjectID == "" {
+			if v.ProjectID == "" && !v.Shared && !storedShared {
 				c.JSON(http.StatusBadRequest, map[string]string{"error": lang.Text("角色需要 projectId", "Role requires projectId.")})
 				return
 			}
-			if _, ok := h.repo.Project(v.ProjectID); !ok {
+			if _, ok := h.repo.Project(v.ProjectID); !ok && !v.Shared && !storedShared {
 				c.JSON(http.StatusNotFound, map[string]string{"error": "project not found"})
 				return
 			}
@@ -454,7 +465,11 @@ func (h *catalogHandlers) agents(c *gin.Context) {
 			if v.Version == 0 {
 				v.Version = 1
 			}
-			if err := h.repo.PutAgentWithSharing(v); err != nil {
+			save := h.repo.PutAgentWithSharing
+			if hadExisting && existing.Shared {
+				save = h.repo.PutAgent
+			}
+			if err := save(v); err != nil {
 				respond(c, err)
 				return
 			}
@@ -527,7 +542,10 @@ func (h *catalogHandlers) agent(c *gin.Context) {
 		c.JSON(404, map[string]string{"error": "agent not found"})
 		return
 	}
-	if (c.Request.Method == http.MethodGet || c.FullPath() == "/api/agents/:id/clone") && !h.requireProjectReader(c, current.ProjectID) {
+	if (c.Request.Method == http.MethodGet || c.FullPath() == "/api/agents/:id/clone") && !current.Shared && !h.requireProjectReader(c, current.ProjectID) {
+		return
+	}
+	if current.Shared && c.Request.Method != http.MethodGet && c.Request.Method != http.MethodDelete && c.FullPath() != "/api/agents/:id/clone" && !h.requirePlatformAdmin(c) {
 		return
 	}
 	if c.Request.Method != http.MethodGet && c.FullPath() != "/api/agents/:id/clone" && !h.requireAgentWriter(c, current) {
@@ -598,88 +616,7 @@ func (h *catalogHandlers) agent(c *gin.Context) {
 		}
 		c.JSON(200, stored)
 	case "/api/agents/:id/clone":
-		var req struct {
-			ID        string `json:"id"`
-			Name      string `json:"name"`
-			ProjectID string `json:"projectId"`
-		}
-		if !decode(c, &req) {
-			return
-		}
-		if req.ID == "" || req.Name == "" {
-			c.JSON(400, map[string]string{"error": "id and name are required"})
-			return
-		}
-		if _, exists := h.repo.Agent(req.ID); !exists {
-			if err := domain.ValidateResourceID(req.ID); err != nil {
-				c.JSON(http.StatusBadRequest, map[string]string{"error": "角色" + err.Error()})
-				return
-			}
-		}
-		v := current
-		targetProject := strings.TrimSpace(req.ProjectID)
-		if _, ok := h.repo.Project(targetProject); !ok {
-			c.JSON(http.StatusNotFound, map[string]string{"error": "project not found"})
-			return
-		}
-		if !h.requireProjectWriter(c, targetProject) {
-			return
-		}
-		if taken, exists := h.repo.Agent(req.ID); exists && !h.requireAgentWriter(c, taken) {
-			return
-		}
-		userID := int64(0)
-		if user, ok := h.requestUser(c.Request, true); ok {
-			userID = user.ID
-		}
-		sourceWritable := h.projectWriterAllowed(c, v.ProjectID, userID)
-		if !v.Shared && !sourceWritable {
-			project, ok := h.repo.Project(v.ProjectID)
-			if !ok || userID <= 0 || !slices.ContainsFunc(project.Members, func(member domain.ProjectMember) bool {
-				return member.UserID == userID
-			}) {
-				c.JSON(http.StatusForbidden, gin.H{"error": "无权复制源项目中未共享的角色"})
-				return
-			}
-		}
-		if err := h.repo.ValidateAgentAssetsEnabled(v, domain.AgentDefinition{}, v.ProjectID); err != nil {
-			c.JSON(409, gin.H{"error": err.Error()})
-			return
-		}
-		if v.Shared && sourceWritable {
-			if err := h.shareAgentAssets(v); err != nil {
-				respond(c, err)
-				return
-			}
-		}
-		mcpServers, err := h.cloneAgentMCPServers(v.MCPServers, targetProject, userID, func(projectID string) bool {
-			_, exists := h.repo.Project(projectID)
-			return exists && h.projectWriterAllowed(c, projectID, userID)
-		})
-		if err != nil {
-			if errors.Is(err, errPersonalMCPCloneRequiresLogin) {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-			} else {
-				respondMCPWriteError(c, err)
-			}
-			return
-		}
-		v.ID, v.Name = req.ID, req.Name
-		if v.ProjectID != targetProject {
-			v.ExecutionRunnerID = ""
-		}
-		v.ProjectID = targetProject
-		v.MCPServers = mcpServers
-		v.Shared = false
-		v.Disabled = false
-		v.Version = 1
-		v.UpdatedAt = time.Time{}
-		if err := h.repo.PutAgent(v); err != nil {
-			respond(c, err)
-			return
-		}
-		stored, _ := h.repo.Agent(v.ID)
-		c.JSON(201, stored)
+		h.copySingleCatalog(c, "agents", id)
 	case "/api/agents/:id/enabled":
 		lang := locale.Request(c.Request)
 		var req struct {
@@ -788,8 +725,9 @@ func (h *catalogHandlers) cloneAgentMCPServers(ids []string, projectID string, u
 }
 
 // normalizeGlobalRule keeps workflow bindings only while the rule is global.
-// Each id must be a LOOP this project can run: its own, a shared LOOP, or a
-// generic template. Turning the switch off drops the bindings.
+// New targets must be enabled project-private copies, or enabled shared
+// originals for a shared rule. The transactional repository check enforces
+// that scope; retained historical bindings remain repairable.
 func normalizeGlobalRule(st *repo.Store, v *domain.RuleDefinition, existing domain.RuleDefinition) error {
 	if v == nil {
 		return nil
@@ -842,7 +780,11 @@ func (h *catalogHandlers) assetEnabled(kind string) gin.HandlerFunc {
 			c.JSON(404, gin.H{"error": "资产不存在"})
 			return
 		}
-		if !h.requireAssetWriter(c, project, global) {
+		_, shared, _ := h.catalogStoredIdentity(kind, id)
+		if shared && !h.requirePlatformAdmin(c) {
+			return
+		}
+		if !shared && !h.requireAssetWriter(c, project, global) {
 			return
 		}
 		setAssetEnabled(c, h.repo, kind, id, project, "", 0)
@@ -873,7 +815,12 @@ func (h *catalogHandlers) rules(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		items := h.repo.Rules()
 		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
-		items = visibleCatalog(items, allowedProjects, func(v domain.RuleDefinition) string { return v.ProjectID })
+		items = visibleCatalog(items, allowedProjects, func(v domain.RuleDefinition) string {
+			if v.Shared {
+				return ""
+			}
+			return v.ProjectID
+		})
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			items = filterOwnedByProject(items, projectID, func(item domain.RuleDefinition) string { return item.ProjectID })
 		}
@@ -891,11 +838,17 @@ func (h *catalogHandlers) rules(c *gin.Context) {
 		var v domain.RuleDefinition
 		if decode(c, &v) {
 			v.ID, v.ProjectID = strings.TrimSpace(v.ID), strings.TrimSpace(v.ProjectID)
-			if v.ID == "" || v.Name == "" || v.ProjectID == "" {
+			owner, allowed := h.catalogWriteIdentity(c, "rules", v.ID, v.ProjectID, v.Shared)
+			if !allowed {
+				return
+			}
+			v.ProjectID = owner
+			_, storedShared, _ := h.catalogStoredIdentity("rules", v.ID)
+			if v.ID == "" || v.Name == "" || v.ProjectID == "" && !v.Shared && !storedShared {
 				c.JSON(400, map[string]string{"error": "id, name and projectId are required"})
 				return
 			}
-			if _, ok := h.repo.Project(v.ProjectID); !ok {
+			if _, ok := h.repo.Project(v.ProjectID); !ok && !v.Shared && !storedShared {
 				c.JSON(404, map[string]string{"error": "project not found"})
 				return
 			}
@@ -931,7 +884,12 @@ func (h *catalogHandlers) skills(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		items := h.repo.Skills()
 		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
-		items = visibleCatalog(items, allowedProjects, func(v domain.SkillDefinition) string { return v.ProjectID })
+		items = visibleCatalog(items, allowedProjects, func(v domain.SkillDefinition) string {
+			if v.Shared {
+				return ""
+			}
+			return v.ProjectID
+		})
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			if c.Query("includeShared") == "true" {
 				items = filterProjectCatalog(items, projectID, func(item domain.SkillDefinition) (string, bool) { return item.ProjectID, item.Shared })
@@ -953,11 +911,17 @@ func (h *catalogHandlers) skills(c *gin.Context) {
 		var v domain.SkillDefinition
 		if decodeSkillDefinition(c, &v) {
 			v.ID, v.ProjectID = strings.TrimSpace(v.ID), strings.TrimSpace(v.ProjectID)
-			if v.ID == "" || v.Name == "" || v.ProjectID == "" {
+			owner, allowed := h.catalogWriteIdentity(c, "skills", v.ID, v.ProjectID, v.Shared)
+			if !allowed {
+				return
+			}
+			v.ProjectID = owner
+			_, storedShared, _ := h.catalogStoredIdentity("skills", v.ID)
+			if v.ID == "" || v.Name == "" || v.ProjectID == "" && !v.Shared && !storedShared {
 				c.JSON(400, map[string]string{"error": "id, name and projectId are required"})
 				return
 			}
-			if _, ok := h.repo.Project(v.ProjectID); !ok {
+			if _, ok := h.repo.Project(v.ProjectID); !ok && !v.Shared && !storedShared {
 				c.JSON(404, map[string]string{"error": "project not found"})
 				return
 			}
@@ -1142,7 +1106,12 @@ func (h *catalogHandlers) sandboxes(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		items := h.repo.Sandboxes()
 		allowedProjects, _ := h.visibleProjectIDSet(c.Request)
-		items = visibleCatalog(items, allowedProjects, func(v domain.SandboxProfile) string { return v.ProjectID })
+		items = visibleCatalog(items, allowedProjects, func(v domain.SandboxProfile) string {
+			if v.Shared {
+				return ""
+			}
+			return v.ProjectID
+		})
 		if projectID := strings.TrimSpace(c.Query("projectId")); projectID != "" {
 			items = filterProjectCatalog(items, projectID, func(item domain.SandboxProfile) (string, bool) { return item.ProjectID, item.Shared })
 		}
@@ -1160,6 +1129,11 @@ func (h *catalogHandlers) sandboxes(c *gin.Context) {
 		var v domain.SandboxProfile
 		if decode(c, &v) {
 			v.ID, v.ProjectID = strings.TrimSpace(v.ID), strings.TrimSpace(v.ProjectID)
+			owner, allowed := h.catalogWriteIdentity(c, "sandboxes", v.ID, v.ProjectID, v.Shared)
+			if !allowed {
+				return
+			}
+			v.ProjectID = owner
 			reserved, err := h.repo.IsReservedSandboxID(v.ID)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -1171,9 +1145,11 @@ func (h *catalogHandlers) sandboxes(c *gin.Context) {
 				if v.ProjectID == "" {
 					v.ProjectID = existing.ProjectID
 				}
-			} else if err := h.validateEnvironmentAsset(v.ID, v.Name, v.ProjectID, "沙箱"); err != nil {
-				respond(c, err)
-				return
+			} else if !v.Shared {
+				if err := h.validateEnvironmentAsset(v.ID, v.Name, v.ProjectID, "沙箱"); err != nil {
+					respond(c, err)
+					return
+				}
 			}
 			if exists && existing.ProjectID != "" && existing.ProjectID != v.ProjectID {
 				c.JSON(http.StatusConflict, map[string]string{"error": lang.Text("沙箱标识已被其他项目使用", "This sandbox ID is already used by another project.")})
@@ -1380,6 +1356,11 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 	if c.Request.Method == http.MethodPut {
 		var v domain.WorkflowDefinition
 		if decode(c, &v) && v.ID != "" {
+			owner, allowed := h.catalogWriteIdentity(c, "workflows", v.ID, v.ProjectID, v.Shared)
+			if !allowed {
+				return
+			}
+			v.ProjectID = owner
 			v.Sharing = nil
 			needsNotificationAccess := len(v.Notifications) > 0
 			for _, node := range v.Nodes {
@@ -1439,6 +1420,10 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 					c.JSON(http.StatusBadRequest, gin.H{"error": "前端预览使用了不支持的 CLI：" + id})
 					return
 				}
+			}
+			if err := domain.ValidateWorkflowRepository(v); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
 			}
 			if err := domain.ValidateWorkflowPreparation(v); err != nil {
 				c.JSON(400, gin.H{"error": err.Error()})
@@ -1557,6 +1542,20 @@ func (h *catalogHandlers) requireWorkflowSandbox(c *gin.Context, wf domain.Workf
 	}
 	profile, exists := h.repo.Sandbox(wf.SandboxProfileID)
 	if !exists {
+		// An installed, disabled draft may keep its own embedded recipe while
+		// being edited. This does not install a shared sandbox or make that
+		// recipe executable; project copies still resolve real private assets.
+		if template, ok := h.repo.GenericTemplateByWorkflow(wf.ID); ok &&
+			template.Workflow.Disabled && wf.Status == "draft" &&
+			template.Workflow.SandboxProfileID == wf.SandboxProfileID {
+			for _, embedded := range template.Sandboxes {
+				if embedded.ID == wf.SandboxProfileID && embedded.ProjectID == "" && !embedded.Shared && domain.ValidateSandboxAssets(embedded) == nil {
+					return embedded, true
+				}
+			}
+		}
+	}
+	if !exists {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": "sandbox profile not found"})
 		return domain.SandboxProfile{}, false
 	}
@@ -1581,7 +1580,10 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		c.JSON(404, map[string]string{"error": "workflow not found"})
 		return
 	}
-	if (c.Request.Method == http.MethodGet || c.FullPath() == "/api/workflows/:id/clone") && !h.requireProjectReader(c, v.ProjectID) {
+	if (c.Request.Method == http.MethodGet || c.FullPath() == "/api/workflows/:id/clone") && !v.Shared && !h.requireProjectReader(c, v.ProjectID) {
+		return
+	}
+	if v.Shared && c.Request.Method != http.MethodGet && c.Request.Method != http.MethodDelete && c.FullPath() != "/api/workflows/:id/clone" && !h.requirePlatformAdmin(c) {
 		return
 	}
 	if c.Request.Method != http.MethodGet && c.FullPath() != "/api/workflows/:id/enabled" && workflowHasNotifications(v) && !h.notifications.access(c, v.ProjectID, true) {
@@ -1760,89 +1762,10 @@ func (h *catalogHandlers) workflow(c *gin.Context) {
 		}
 		c.JSON(200, stored)
 	case "/api/workflows/:id/clone":
-		lang := locale.Request(c.Request)
-		var req struct {
-			ID                string `json:"id"`
-			Name              string `json:"name"`
-			Owner             string `json:"owner"`
-			ProjectID         string `json:"projectId"`
-			SandboxProfileID  string `json:"sandboxProfileId"`
-			AutoSelectSandbox bool   `json:"autoSelectSandbox"`
-		}
-		if !decode(c, &req) {
-			return
-		}
-		if req.ID == "" || req.Name == "" {
-			c.JSON(400, map[string]string{"error": "id and name are required"})
-			return
-		}
-		// A generic template id is reserved: no clone, whether its source is a
-		// regular LOOP or the template itself, may occupy it, otherwise the
-		// store row would shadow the built-in catalog entry.
-		if _, taken := h.repo.GenericTemplateByWorkflow(req.ID); taken {
-			c.JSON(http.StatusConflict, map[string]string{"error": lang.Text("该 ID 与平台通用模板冲突，请换一个 ID", "This ID conflicts with a built-in platform template. Choose a different ID.")})
-			return
-		}
-		req.ProjectID = strings.TrimSpace(req.ProjectID)
-		if req.ProjectID == "" {
-			req.ProjectID = strings.TrimSpace(v.ProjectID)
-		}
-		taken, _ := h.repo.Workflow(req.ID)
-		if !h.requireProjectWriter(c, req.ProjectID, taken.ProjectID) {
-			return
-		}
-		if req.AutoSelectSandbox {
-			v.AutoSelectSandbox, v.SandboxProfileID = true, ""
-		} else if req.SandboxProfileID != "" {
-			profile, ok := h.repo.Sandbox(req.SandboxProfileID)
-			if !ok || !domain.CatalogVisible(profile.ProjectID, profile.Shared, req.ProjectID) {
-				c.JSON(http.StatusBadRequest, map[string]string{"error": lang.Text("所选运行沙箱已不可用，请刷新后重新选择。", "The selected sandbox is no longer available. Refresh and pick another one.")})
-				return
-			}
-			v.AutoSelectSandbox, v.SandboxProfileID = false, profile.ID
-		} else if v.Generic && !v.AutoSelectSandbox {
-			v.SandboxProfileID = h.genericTemplateSandbox(v.SandboxProfileID, req.ProjectID)
-		}
-		if v.Generic {
-			v.Disabled = false
-			stored, err := h.adoptGenericWorkflow(v, req.ID, req.Name, req.Owner, req.ProjectID, locale.Request(c.Request))
-			if err != nil {
-				respond(c, err)
-				return
-			}
-			c.JSON(http.StatusCreated, stored)
-			return
-		}
-		if repo.IsProjectTestingStage(v) {
-			c.JSON(400, gin.H{"error": "请复制 00 完整交付，不能单独复制内部测试阶段"})
-			return
-		}
-		save := h.repo.PutWorkflow
-		if repo.IsFullDelivery(v) {
-			source := v.ProjectID
-			save = func(w domain.WorkflowDefinition) error { return h.repo.CopyDeliveryWorkflow(w, source) }
-		}
-		v.ID, v.Name, v.Owner = req.ID, req.Name, req.Owner
-		if v.ProjectID != req.ProjectID {
-			for i := range v.Nodes {
-				v.Nodes[i].ExecutionRunnerID = ""
-			}
-		}
-		v.ProjectID = req.ProjectID
-		v.Shared = false
-		v.Disabled = false
-		v.ProjectCredentialIDs = nil
-		v.Status, v.Version, v.Revision = "draft", 1, 0
-		v.CreatedAt, v.UpdatedAt = time.Time{}, time.Time{}
-		if err := save(v); err != nil {
-			respond(c, err)
-			return
-		}
-		stored, _ := h.repo.Workflow(v.ID)
-		c.JSON(201, stored)
+		h.copySingleCatalog(c, "workflows", id)
 	case "/api/workflows/:id/enabled":
 		lang := locale.Request(c.Request)
-		if v.Generic {
+		if v.Generic || v.Shared {
 			if !h.requirePlatformAdmin(c) {
 				return
 			}
@@ -1980,6 +1903,11 @@ func (h *catalogHandlers) validateWorkflowEnabledSelections(v, previous domain.W
 				)
 			}
 			if ok {
+				if v.Shared && !v.Generic {
+					if err := h.repo.ValidateSharedCatalogAsset("agents", agentID); err != nil {
+						return err
+					}
+				}
 				if err := h.repo.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, v.ProjectID); err != nil {
 					return fmt.Errorf("步骤「%s」引用的%w", stepName, err)
 				}
@@ -1998,6 +1926,12 @@ func (h *catalogHandlers) validateWorkflowEnabledSelections(v, previous domain.W
 				)
 			}
 			if ok {
+				if v.Shared && !v.Generic {
+					if err := h.repo.ValidateSharedCatalogAsset("workflows", childID); err != nil {
+						return err
+					}
+					continue
+				}
 				if err := engine.ValidateWorkflowEnabledForProject(h.repo, child, v.ProjectID, lang); err != nil {
 					return err
 				}

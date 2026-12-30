@@ -17,7 +17,7 @@ import (
 
 func TestSOPWorkBranchNamingAcrossRepositories(t *testing.T) {
 	t.Setenv("AGENTFLOW_SCHEDULER_ENABLED", "false")
-	store, err := repo.OpenTest()
+	store, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ printf '{"type":"result","result":"{\\"branch\\":\\"%s\\"}"}\n' "$name"
 	}
 
 	workflow := requestJSON[domain.WorkflowDefinition](t, api, http.MethodPut, "/api/workflows", domain.WorkflowDefinition{
-		ID: "branch-naming", Name: "Branch naming", ProjectID: "platform", SandboxProfileID: repo.DefaultSandboxProfileID,
+		ID: "branch-naming", Name: "Branch naming", ProjectID: "platform", SandboxProfileID: privateHTTPNativeSandbox(t, store, "platform"),
 		Nodes: []domain.WorkflowNode{{ID: "check", Name: "Check", Type: "script", ScriptLanguage: "shell", Script: "true"}},
 	}, http.StatusOK)
 	issue := domain.Issue{

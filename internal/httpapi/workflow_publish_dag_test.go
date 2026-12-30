@@ -14,7 +14,7 @@ import (
 )
 
 func TestWorkflowPublishRejectsInvalidDAG(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

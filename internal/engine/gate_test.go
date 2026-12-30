@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -50,7 +49,7 @@ func TestGateExecutionScopeIsExplicit(t *testing.T) {
 			t.Fatalf("git %v: %v: %s", args, err, output)
 		}
 	}
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +58,7 @@ func TestGateExecutionScopeIsExplicit(t *testing.T) {
 		{ID: "plan", Name: "plan", Mode: "command", Required: true, ExecutionScope: domain.ExecutionScopeRun, Commands: []string{`test -f fix-plan.md && test ! -e .git`}},
 		{ID: "git", Name: "git", Mode: "command", Required: true, ExecutionScope: domain.ExecutionScopeRepositories, Commands: []string{`git rev-parse --is-inside-work-tree`}},
 	})
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "explicit-gate-scope", Name: "explicit gate scope", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{
@@ -117,7 +116,7 @@ func TestRunScopedGitGateDoesNotEnterCheckout(t *testing.T) {
 			t.Fatalf("git %v: %v: %s", args, err, output)
 		}
 	}
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +126,7 @@ func TestRunScopedGitGateDoesNotEnterCheckout(t *testing.T) {
 		ExecutionScope: domain.ExecutionScopeRun,
 		Commands:       []string{`git rev-parse --is-inside-work-tree`},
 	}})
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "run-git-gate", Name: "run git gate", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "prepare", Name: "Prepare", Type: "script", ScriptLanguage: "shell", Script: "printf 'ok\\n' > note.md", MaxAttempts: 1},

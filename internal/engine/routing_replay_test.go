@@ -60,12 +60,12 @@ func TestConditionalRoutingReplayChecksOnlySelectedRoles(t *testing.T) {
 		{name: "legacy previously executed Large is selected", routes: "large large", status: "failed", legacy: true, wantLargeAttempt: 1, wantError: "没有保存原路由角色的配置"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			role := domain.AgentDefinition{ID: "large-router", Name: "Large router", ExecutorID: "mock",
+			role := domain.AgentDefinition{ProjectID: "platform", ID: "large-router", Name: "Large router", ExecutorID: "mock",
 				Verification: []domain.VerificationGate{{ID: "write", Name: "Write classification", Mode: "command", Required: true, ExecutionScope: domain.ExecutionScopeRun,
 					Commands: []string{`printf '{"size":"large"}' > classification.json`}}}}
 			if err := s.PutAgent(role); err != nil {

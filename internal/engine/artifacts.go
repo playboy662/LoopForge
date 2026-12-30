@@ -24,6 +24,12 @@ const maxArtifactBytes = 1 << 20
 // clock tick.
 var artifactSeq atomic.Uint64
 
+// Repository patches are instructions/summaries, not mounted input files.
+// Keep metadata projections aligned with both materialization paths.
+func artifactInputHasFile(artifact domain.Artifact) bool {
+	return artifact.Name != "repository-patch"
+}
+
 func materializeInputs(workspace string, wf domain.WorkflowDefinition, node domain.WorkflowNode, run domain.Run, open ...func(string) (io.ReadCloser, error)) (string, error) {
 	sources, selected, stale := selectArtifactInputs(wf, node, run)
 	if err := runtime.RemoveArtifactInputs(workspace, stale); err != nil {
@@ -31,7 +37,7 @@ func materializeInputs(workspace string, wf domain.WorkflowDefinition, node doma
 	}
 	var manifest strings.Builder
 	for _, artifact := range selected {
-		if artifact.Name == "repository-patch" {
+		if !artifactInputHasFile(artifact) {
 			if !sources[artifact.NodeID] {
 				continue
 			}
@@ -100,7 +106,18 @@ func (e *Engine) loadHandoffText(run *domain.Run, wf domain.WorkflowDefinition, 
 // artifactInputRelPath is where an upstream artifact is mounted for the
 // consuming node, relative to the run workspace.
 func artifactInputRelPath(run domain.Run, artifact domain.Artifact) string {
-	segments := []string{".agentflow", "inputs", safePathSegment(nodeControlKey(run, artifact.NodeID))}
+	for _, input := range run.WorkflowSnapshot.Inputs {
+		if artifact.NodeID == domain.WorkflowInputNode(input.Name) {
+			// Configured identifiers may be Unicode or differ only in punctuation.
+			// Preserve their full identity instead of collapsing them through the
+			// historical ASCII path sanitizer. Scripts receive the resolved path.
+			group := sha256.Sum256([]byte(nodeControlKey(run, artifact.NodeID)))
+			name := sha256.Sum256([]byte(artifact.Name))
+			return fmt.Sprintf(".agentflow/inputs/input-%x/file-%x%s", group, name, extensionFor(artifact.MediaType))
+		}
+	}
+	key := nodeControlKey(run, artifact.NodeID)
+	segments := []string{".agentflow", "inputs", safePathSegment(key)}
 	if artifact.RepositoryDir != "" {
 		segments = append(segments, safePathSegment(artifact.RepositoryDir))
 	}
@@ -296,9 +313,7 @@ func (e *Engine) freezeAvailableArtifacts(runID string, node domain.WorkflowNode
 	if !ok || !shouldCommitNodeOutcome(current, current.Nodes[node.ID], generation, attempt, false) {
 		return nil
 	}
-	if managedDelivery(current.WorkflowSnapshot) {
-		return nil
-	}
+	
 	recovered := recoverNodeOutputs(outputs, workspace, current.Repository.LocalPath, node)
 	if len(recovered) > 0 {
 		e.observe(runID, node.ID, domain.TelemetryEvent{Category: "artifact", Name: "artifact.recovered", Phase: "progress", Message: "失败路径收回交付物：" + strings.Join(recovered, "；")})
@@ -420,9 +435,7 @@ func collectArtifactsMode(outputs nodeOutputs, run domain.Run, node domain.Workf
 			out = append(out, artifact)
 		}
 	}
-	if managedDelivery(run.WorkflowSnapshot) {
-		return out, nil
-	}
+	
 	patchTargets := run.RepositoryContexts()
 	if len(patchTargets) == 0 {
 		// Runs without any repository context still collect a workspace-root
@@ -554,6 +567,9 @@ func selectArtifactInputs(wf domain.WorkflowDefinition, node domain.WorkflowNode
 		}
 	}
 	prior := ancestors(wf, node.ID)
+	for _, input := range wf.Inputs {
+		direct[domain.WorkflowInputNode(input.Name)] = true
+	}
 	selected := latestInputArtifacts(currentNodeArtifacts(run), direct, prior)
 	paths := map[string]bool{}
 	for _, artifact := range selected {

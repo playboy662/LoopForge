@@ -150,7 +150,7 @@ func TestProjectSandboxCannotReplacePlatformDefault(t *testing.T) {
 }
 
 // The public catalog seed stored generic-docker without the shared flag; it is
-// still the platform fallback for conversation workspaces in every project.
+// remains a shared catalog original, available to copy rather than execute.
 func TestSeededGenericDockerSandboxIsSharedForConversations(t *testing.T) {
 	s, err := OpenTest()
 	if err != nil {
@@ -165,15 +165,15 @@ func TestSeededGenericDockerSandboxIsSharedForConversations(t *testing.T) {
 	if !ok || !profile.Shared {
 		t.Fatalf("seeded generic-docker is not shared: %+v", profile)
 	}
-	if got, err := s.ResolveConversationSandbox("any-project", ""); err != nil || got.ID != GenericDockerSandboxID {
-		t.Fatalf("default conversation sandbox = %+v, %v", got, err)
+	if _, err := s.ResolveConversationSandbox("any-project", ""); err == nil {
+		t.Fatal("new conversation borrowed the shared default")
 	}
 	found := false
 	for _, candidate := range s.ConversationSandboxes("any-project") {
 		found = found || candidate.ID == GenericDockerSandboxID
 	}
-	if !found {
-		t.Fatal("generic-docker missing from the project's conversation sandboxes")
+	if found {
+		t.Fatal("generic-docker offered as a private conversation sandbox")
 	}
 }
 
@@ -198,7 +198,7 @@ func TestConversationSandboxAcceptsDockerNativeAndBoundLocal(t *testing.T) {
 	if err := s.DB.Table("sandboxes").Create(map[string]any{"id": "cs-legacy", "name": "Legacy", "payload": `{"id":"cs-legacy","name":"Legacy","projectId":"p","driver":"local","runnerId":"runner-1"}`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	for id, ok := range map[string]bool{"cs-native": true, "cs-bwrap": true, GenericDockerSandboxID: true, "cs-legacy": true, "cs-other": false} {
+	for id, ok := range map[string]bool{"cs-native": true, "cs-bwrap": true, GenericDockerSandboxID: false, "cs-legacy": true, "cs-other": false} {
 		if _, err := s.ConversationSandbox("p", id); (err == nil) != ok {
 			t.Fatalf("ConversationSandbox(%s) err=%v, want ok=%v", id, err, ok)
 		}

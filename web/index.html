@@ -429,7 +429,7 @@
           </div>
           <p class="eyebrow">生产流程</p><h1>LOOP 流程</h1><p class="sop-explainer"><b>LOOP</b> 是可复用的 AI 协作流程，由 Agent、脚本和人工审批节点组成：输入一条需求，按步骤产出文档、代码或 MR。</p><p>「本项目」的 LOOP 只在当前项目里用；共享后，其他项目可以在「团队共享」里选用；「内置」LOOP 由平台提供，复制到本项目后即可运行和修改。</p>
         </div>
-        <div class="heading-actions"><button id="refreshSOPs" class="button ghost" type="button">↻ 刷新</button><button id="newSOP" class="button primary" type="button">＋ 新建 LOOP</button></div>
+        <div class="heading-actions"><button id="installDualRepo" class="button ghost" type="button" hidden>安装双仓交付</button><button id="refreshSOPs" class="button ghost" type="button">↻ 刷新</button><button id="newSOP" class="button primary" type="button">＋ 新建 LOOP</button></div>
       </div>
       <div class="sop-page">
         <div id="sopOverview" class="sop-overview"></div>
@@ -542,10 +542,25 @@
               </label>
               <div id="workflowBrowserVerificationHint" class="flow-field-hint">开启后为 LOOP 中的 Agent 准备 Chromium 和 Playwright MCP。</div>
             </div>
+            <div class="flow-field-wrap">
+              <label for="workflowRepositoryPolicy" class="flow-field-label">仓库策略</label>
+              <select id="workflowRepositoryPolicy" class="select"><option value="">平台默认</option><option value="required">必须绑定仓库</option><option value="optional">仓库可选</option><option value="none">无仓执行</option></select>
+              <label class="flow-field-label">只读仓库 <input id="workflowRepositoryReadOnly" type="checkbox" role="switch"></label>
+              <label class="flow-field-label">依赖限本项目私有流程 <input id="workflowPrivateDependencies" type="checkbox" role="switch"></label>
+            </div>
+            <div class="flow-field-wrap">
+              <label class="flow-field-label">通过已保存的需求派发 <input id="workflowRequiresIssue" type="checkbox" role="switch"></label>
+              <label for="workflowExecutionSummary" class="flow-field-label">执行范围说明</label>
+              <input id="workflowExecutionSummary" class="input" placeholder="在确认卡中显示的范围说明">
+            </div>
             <div id="workflowProjectCredentials" class="flow-field-wrap" hidden>
               <div class="flow-field-label">项目凭据</div>
               <div class="project-credential-choices" data-workflow-credential-list role="group" aria-label="项目凭据"></div>
               <div class="flow-field-hint">选中的凭据会作为环境变量注入本 LOOP 的沙箱进程。</div>
+            </div>
+            <div class="flow-field-wrap">
+              <div class="flow-field-label">流程原件输入 <button id="workflowInputAdd" type="button" class="btn ghost">添加输入组</button></div>
+              <div id="workflowInputEditor"></div>
             </div>
             <div class="flow-form-row two-col">
               <div class="flow-field-wrap">

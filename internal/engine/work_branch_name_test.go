@@ -52,7 +52,7 @@ func TestSOPWorkBranchNamingRetriesAnExistingRemoteName(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf := domain.WorkflowDefinition{
-		ID: "branch-probe", Name: "Branch probe", SandboxProfileID: repo.DefaultSandboxProfileID,
+		ID: "branch-probe", Name: "Branch probe", ProjectID: "platform", SandboxProfileID: privateNativeTestSandbox(t, store, "platform"),
 		Nodes: []domain.WorkflowNode{{ID: "check", Name: "Check", Type: "script", Script: "true"}},
 	}
 	if err := store.PutWorkflow(wf); err != nil {
@@ -122,7 +122,7 @@ func TestSOPWorkBranchNamingStartsLeaseAfterGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	workflow := domain.WorkflowDefinition{
-		ID: "branch-lease", Name: "Branch lease", SandboxProfileID: repo.TestNativeSandboxID,
+		ID: "branch-lease", Name: "Branch lease", ProjectID: "platform", SandboxProfileID: privateNativeTestSandbox(t, store, "platform"),
 		Nodes: []domain.WorkflowNode{{ID: "check", Name: "Check", Type: "script", ScriptLanguage: "shell", Script: "true"}},
 	}
 	if err := store.PutWorkflow(workflow); err != nil {

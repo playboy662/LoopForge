@@ -20,12 +20,12 @@ import (
 
 func TestRunStreamDeliversLiveSnapshots(t *testing.T) {
 	dir := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	wf := domain.WorkflowDefinition{ID: "live", Name: "Live", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "work", Name: "Work", Type: "command", Command: "printf live", MaxAttempts: 1}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "live", Name: "Live", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "work", Name: "Work", Type: "command", Command: "printf live", MaxAttempts: 1}}}
 	if err := s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}

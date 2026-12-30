@@ -20,8 +20,8 @@ const { project, user, apiMock, writeMock, mockState } = vi.hoisted(() => {
       id: 1, loginName: "tester", chineseName: "测试",
       gitHubCredentialConfigured: false, codeBuddyApiKeyConfigured: false,
       ...mockState.savedCredentials,
-    } : { ...user, gitHttpCredentialsConfigured: Boolean(mockState.httpCredentials.length) }];
-  if (path === "/api/projects") return [project];
+    } : { ...user, ...mockState.actor, gitHttpCredentialsConfigured: Boolean(mockState.httpCredentials.length) }];
+  if (path === "/api/projects") return mockState.projects || [project];
   if (path === "/api/repositories") return [];
   if (path === "/api/users/1/git-http-credentials") return mockState.httpCredentials;
   if (path === "/api/git-http-hosts") return mockState.httpAuthorizations;
@@ -42,7 +42,7 @@ const { project, user, apiMock, writeMock, mockState } = vi.hoisted(() => {
   });
   const mockState = { failClone: false, unconfigured: false, httpCredentials: [], httpAuthorizations: [], savedCredentials: {}, emptyCatalog: false };
   const writeMock = vi.fn(async (path, body) => {
-    if (path === "/api/projects") return { ...project, ...body };
+    if (path === "/api/projects") return mockState.projectResponse || { ...project, ...body };
     if (path.includes("/clone")) {
       if (mockState.failClone) throw new Error("clone unavailable");
       return { id: "generic-backend-delivery-p1", name: "后端交付 LOOP" };
@@ -67,7 +67,7 @@ vi.mock("../src/api.js", async (original) => ({
 import QuickAccessWizard, {
   HarnessSelect,
   HarnessSwitch,
-  parseGitLabRepo,
+  parseGongfengRepo,
   sharedModelNames,
 } from "../src/QuickAccessWizard.jsx";
 
@@ -78,19 +78,16 @@ describe("QuickAccessWizard", () => {
     expect(sharedModelNames(undefined)).toBe("");
   });
 
-  test("accepts only configured GitLab URLs with a group and no embedded credentials", () => {
-    const hosts = ["http://10.0.0.1:8080", "git.company.test:8443"];
-    for (const value of ["git@gitlab.com:g/r", "ssh://git@gitlab.com/g/r", "github:acme/app",
-      "https://github.com/acme/app", "https://unknown.test/g/r", "http://git.company.test:8443/g/r",
-      "https://gitlab.com/team", "https://gitlab.com/a/../b/c", "https://user@gitlab.com/g/r",
-      "https://gitlab.com/g/r/-/tree/main", "https://gitlab.com/g/r?token=x", "https://gitlab.com/g/%2f",
-      "http://10.0.0.1:8081/g/r", "http://gitlab.com/g/r"]) {
-      expect(parseGitLabRepo(value, hosts)).toBeNull();
-    }
-    expect(parseGitLabRepo("git clone http://10.0.0.1:8080/g/sub/app.git", hosts))
-      .toMatchObject({provider:"http", host:hosts[0], name:"app", cloneUrl:"http://10.0.0.1:8080/g/sub/app.git"});
-    expect(parseGitLabRepo("https://git.company.test:8443/g/r.git", hosts))
-      .toMatchObject({provider:"https", host:hosts[1], cloneUrl:"https://git.company.test:8443/g/r.git"});
+  test("preserves the official Git provider parsers without granting access", () => {
+    expect(parseGongfengRepo("git@gitlab.com:g/r.git")).toMatchObject({provider:"ssh",host:"gitlab.com:22"});
+    expect(parseGongfengRepo("ssh://git@gitlab.com:2222/g/r.git")).toMatchObject({provider:"ssh",host:"gitlab.com:2222"});
+    expect(parseGongfengRepo("github:acme/app")).toMatchObject({provider:"github",cloneUrl:"https://github.com/acme/app.git"});
+    expect(parseGongfengRepo("git clone http://10.0.0.1:8080/g/sub/app.git"))
+      .toMatchObject({provider:"http",host:"http://10.0.0.1:8080",name:"app"});
+    expect(parseGongfengRepo("https://git.company.test:8443/g/r.git"))
+      .toMatchObject({provider:"https",host:"git.company.test:8443"});
+    for(const value of ["invalid", "ssh://git:secret@gitlab.com/g/r", "https://user:secret@host.test/g/r", "https://host.test/g/r?token=x"])
+      expect(parseGongfengRepo(value)).toBeNull();
   });
 
   test("select and switch controls respond to keyboard and pointer input", async () => {
@@ -141,23 +138,26 @@ describe("QuickAccessWizard", () => {
 
     expect(await screen.findByText("快速接入已完成")).toBeInTheDocument();
     const roles = screen.getByText("默认角色与流程").closest("section");
-    expect(within(roles).getAllByText("默认角色")).toHaveLength(7);
-    expect(within(roles).getByText("交付汇总")).toBeInTheDocument();
+    expect(within(roles).queryAllByText("默认角色")).toHaveLength(0);
+    expect(within(roles).getByText("通用后端交付 LOOP")).toBeInTheDocument();
     expect(completed).toHaveBeenCalledWith("p1");
   });
 
-  test.each(["retained", "manual", "new", "stage"])("uses the advertised catalog and respects %s bindings", async (mode) => {
+  test.each(["retained", "manual", "new", "stage", "clear"])("uses private defaults and respects %s bindings", async (mode) => {
     const action = userEvent.setup();
-    const full = { id: "generic-full-delivery", generic: true, name: "00 完整交付", status: "published",
-      nodes: [{ id: "one", name: "01 产品", type: "sop" }] };
-    const testing = { ...full, id: full.id + "-testing", name: "04 测试与缺陷", nodes: [{id: "test", type: "agent", name: "仅测试"}] };
+    const full = { id: "private-full", projectId: "p1", name: "本项目完整交付", status: "published",
+      nodes: [{ id: "one", name: "本项目阶段", type: "sop" }] };
+    const testing = { ...full, id: "private-testing", name: "本项目测试", nodes: [{id: "test", type: "agent", name: "仅测试"}] };
     mockState.catalog = [
-      testing,
+      testing, full,
+      { ...full, id: "builtin", generic: true, name: "内置原件" },
+      { ...full, id: "shared", shared: true, name: "共享原件" },
+      { ...full, id: "foreign", projectId: "p2", name: "外项目私有" },
       { ...full, id: "inactive", name: "已停用", disabled: true },
+      { ...full, id: "draft", name: "未发布草稿", status: "draft" },
       { ...full, id: "archive", name: "已归档", status: "archived" },
-      { id: "other", projectId: "p1", name: "其他流程", status: "published" }, full,
     ];
-    mockState.retired = { id: project.workflowId, generic: true, name: "原项目绑定" };
+    mockState.retired = { id: project.workflowId, generic: true, disabled: true, status: "archived", name: "原项目绑定" };
     writeMock.mockClear();
     try {
       render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1" />);
@@ -169,23 +169,143 @@ describe("QuickAccessWizard", () => {
       }
       await action.click(screen.getByRole("button", { name: "下一步" }));
       const select = await screen.findByRole("combobox", { name: "默认交付 LOOP" });
-      await waitFor(() => expect(select).toHaveTextContent(mode === "new" ? full.name : "原项目绑定"));
+      await waitFor(() => expect(select).toHaveTextContent(mode === "new" ? "暂不绑定" : "原项目绑定"));
       await action.click(select);
       const list = within(screen.getByRole("listbox"));
-      expect(list.queryByText(/已停用|已归档|原项目绑定/)).toBeNull();
-      if (mode === "stage") await action.click(list.getByText(testing.name));
+      expect(list.getByText("内置原件")).toBeVisible();
+      expect(list.getByText("共享原件")).toBeVisible();
+      expect(list.queryByText(/外项目私有|未发布草稿|已停用|已归档/)).toBeNull();
+      if (mode === "new") {
+        expect(list.queryByText(full.name)).toBeNull();
+        await action.keyboard("{Escape}");
+      } else if (mode === "stage") await action.click(list.getByText(testing.name));
       else if (mode === "manual") await action.click(list.getByText(full.name));
+      else if (mode === "clear") await action.click(list.getByText("暂不绑定"));
       else await action.keyboard("{Escape}");
-      if (mode !== "retained") expect(screen.getByText(mode === "stage" ? "仅测试" : "01 产品")).toBeVisible();
       await action.click(screen.getByRole("button", { name: "完成接入" }));
       expect(await screen.findByText("快速接入已完成")).toBeVisible();
+      if (mode !== "new" && mode !== "clear") {
+        expect(screen.getByText(/当前流程「/)).toBeVisible();
+        const summary = screen.getByText("默认角色与流程").closest("section");
+        expect(within(summary).getByText("默认流程")).toBeVisible();
+        expect(within(summary).queryByText("原配置")).not.toBeInTheDocument();
+      }
       if (mode === "retained") expect(writeMock).not.toHaveBeenCalled();
-      else expect(writeMock.mock.calls.map(([path, body]) => [path, body.workflowId])).toEqual([["/api/projects", mode === "stage" ? testing.id : full.id]]);
+      else {
+        const id = mode === "stage" ? testing.id : mode === "manual" ? full.id : "";
+        expect(writeMock.mock.calls.map(([path, body]) => [path, body.workflowId])).toEqual([["/api/projects", id]]);
+      }
+      expect(writeMock.mock.calls.some(([path]) => /clone|publish|agents|sandboxes|workflows/.test(path))).toBe(false);
     } finally {
       delete mockState.catalog;
       delete mockState.retired;
       writeMock.mockClear();
     }
+  });
+
+  test.each(["shared", "generic", "copy-failure"])("explicitly copies a selected %s definition through the normal API", async mode => {
+    const action=userEvent.setup();
+    mockState.catalog=[{id:"visible-source",name:"公开选择",status:"published",[mode==="generic"?"generic":"shared"]:true,projectId:"another"}];
+    mockState.failClone=mode==="copy-failure";
+    writeMock.mockClear();
+    try {
+      render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1"/>);
+      await action.click(await screen.findByRole("button",{name:"下一步"}));
+      await action.click(screen.getByRole("button",{name:"下一步"}));
+      await action.click(screen.getByRole("combobox",{name:"默认交付 LOOP"}));
+      await action.click(within(screen.getByRole("listbox")).getByText("公开选择"));
+      await action.click(screen.getByRole("button",{name:"完成接入"}));
+      expect(writeMock).toHaveBeenCalledWith("/api/workflows/visible-source/clone",expect.objectContaining({projectId:"p1",name:"公开选择"}));
+      if(mode==="copy-failure"){
+        expect(await screen.findByRole("alert")).toHaveTextContent("clone unavailable");
+        expect(writeMock.mock.calls.some(([url])=>url==="/api/projects")).toBe(false);
+        expect(writeMock.mock.calls.some(([url])=>url==="/api/workflows"||url==="/api/agents")).toBe(false);
+      }else{
+        expect(await screen.findByText("快速接入已完成")).toBeVisible();
+        expect(writeMock).toHaveBeenCalledWith("/api/workflows/generic-backend-delivery-p1/publish",{});
+        expect(writeMock).toHaveBeenCalledWith("/api/projects",expect.objectContaining({workflowId:"generic-backend-delivery-p1"}),"PUT");
+      }
+    } finally { delete mockState.catalog;mockState.failClone=false;writeMock.mockClear(); }
+  });
+
+  test.each(["member", "complex"])("keeps %s defaults read-only before a write", async (mode) => {
+    const action = userEvent.setup();
+    const selected = { id: "private-live", projectId: "p1", name: "私有流程", status: "published" };
+    mockState.catalog = [selected];
+    mockState.projects = [{ ...project, workflowId: selected.id,
+      ...(mode === "member" ? { ownerId: 2, members: [{ userId: 1 }] } : {
+        sopBindings: [{ workflowId: selected.id, order: 1 }, { workflowId: "other", order: 2 }],
+      }),
+    }];
+    const openView = vi.fn();
+    writeMock.mockClear();
+    try {
+      render(<QuickAccessWizard open user={user} projects={mockState.projects} projectId="p1" onOpenView={openView} />);
+      await screen.findByRole("dialog");
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      expect(await screen.findByRole("combobox", { name: "默认交付 LOOP" })).toBeDisabled();
+      if (mode === "complex") {
+        await action.click(screen.getByRole("button", { name: "在项目配置中调整" }));
+        expect(openView).toHaveBeenCalledWith("projects");
+      } else {
+        await action.click(screen.getByRole("button", { name: "完成接入" }));
+        expect(await screen.findByText(/当前流程「/)).toBeVisible();
+        expect(screen.queryByText(/已保存流程/)).not.toBeInTheDocument();
+      }
+      expect(writeMock).not.toHaveBeenCalled();
+    } finally {
+      delete mockState.projects; delete mockState.catalog;
+    }
+  });
+
+  test.each(["legacy-clear", "book-clear", "book-change", "admin-change"])("saves the authoritative default and preserves other chains: %s", async (mode) => {
+    const action = userEvent.setup();
+    const old = { workflowId: project.workflowId, id: "old", order: 1, assigneeUserId: 1 };
+    const other = { id: "other-book", name: "其他链", bindings: [{ workflowId: "other", order: 1 }] };
+    mockState.projects = [{ ...project,
+      ...(mode.startsWith("legacy") ? { sopBindings: [old] } : { sopPlaybooks: [{ id: "default", default: true, bindings: [old] }, other] }),
+      ...(mode === "admin-change" ? { ownerId: 2, members: [{ userId: 1 }] } : {}),
+    }];
+    mockState.catalog = [{ id: "private-live", projectId: "p1", name: "私有流程", status: "published" }];
+    const before = JSON.stringify(mockState.projects);
+    if (mode === "admin-change") mockState.actor = { isPlatformAdmin: true };
+    writeMock.mockClear();
+    try {
+      render(<QuickAccessWizard open user={mode === "admin-change" ? { ...user, isPlatformAdmin: true } : user} projects={mockState.projects} projectId="p1" />);
+      await screen.findByRole("dialog");
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(await screen.findByRole("combobox", { name: "默认交付 LOOP" }));
+      const id = mode.endsWith("clear") ? "" : "private-live";
+      await action.click(within(screen.getByRole("listbox")).getByText(id ? "私有流程" : "暂不绑定"));
+      await action.click(screen.getByRole("button", { name: "完成接入" }));
+      expect(await screen.findByText("快速接入已完成")).toBeVisible();
+      const body = writeMock.mock.calls.find(([url]) => url === "/api/projects")[1];
+      expect(body.workflowId).toBe(id);
+      expect(mode.startsWith("legacy") ? body.sopBindings[0].workflowId : body.sopPlaybooks[0].bindings[0].workflowId).toBe(id);
+      if (!mode.startsWith("legacy")) expect(body.sopPlaybooks[1]).toEqual(other);
+      expect(JSON.stringify(mockState.projects)).toBe(before);
+    } finally {
+      delete mockState.projects; delete mockState.catalog; delete mockState.actor;
+    }
+  });
+
+  test("does not claim a default was saved when the response keeps another value", async () => {
+    const action = userEvent.setup();
+    mockState.catalog = [{ id: "private-live", projectId: "p1", name: "私有流程", status: "published" }];
+    mockState.projectResponse = project;
+    try {
+      render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1" />);
+      await screen.findByRole("dialog");
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(screen.getByRole("button", { name: "下一步" }));
+      await action.click(await screen.findByRole("combobox", { name: "默认交付 LOOP" }));
+      await action.click(within(screen.getByRole("listbox")).getByText("私有流程"));
+      await action.click(screen.getByRole("button", { name: "完成接入" }));
+      expect(await screen.findByText(/默认流程未更新/)).toBeVisible();
+      expect(screen.queryByText("快速接入已完成")).not.toBeInTheDocument();
+    } finally { delete mockState.catalog; delete mockState.projectResponse; }
   });
 
   test("renders English steps without inventing a workflow when the catalog is empty", async () => {
@@ -207,7 +327,7 @@ describe("QuickAccessWizard", () => {
       };
 
       expect(screen.getByText("Step 1 of 3")).toBeInTheDocument();
-      expect(screen.getByText("GitLab HTTP repository access")).toBeVisible();
+      expect(screen.getByText("Git repository access")).toBeVisible();
       expectEnglishCopy();
 
       await action.click(screen.getByRole("button", { name: "Next" }));
@@ -215,16 +335,16 @@ describe("QuickAccessWizard", () => {
       expect(screen.getByText(project.name)).toBeVisible();
       await action.type(screen.getByPlaceholderText("https://gitlab.com/group/repo.git"), "invalid");
       await action.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByRole("alert")).toHaveTextContent("Enter a GitLab HTTP(S) clone URL.");
+      expect(screen.getByRole("alert")).toHaveTextContent("Enter a valid Git repository URL.");
       await action.click(screen.getByRole("switch", { name: "Add or link a repository" }));
       expectEnglishCopy();
 
       await action.click(screen.getByRole("button", { name: "Next" }));
       expect(screen.getByText("Step 3 of 3")).toBeInTheDocument();
-      expect(screen.getByRole("combobox", { name: "Default delivery LOOP" })).toHaveTextContent("not listed");
+      expect(screen.getByRole("combobox", { name: "Default delivery LOOP" })).toHaveTextContent("Existing binding");
       expect(screen.queryByText("Requirements clarification")).toBeNull();
       await action.click(screen.getByRole("button", { name: "Finish setup" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("choose another LOOP");
+      expect(await screen.findByText("Quick setup complete")).toBeVisible();
       expectEnglishCopy();
       expect(writeMock).not.toHaveBeenCalled();
     } finally {
@@ -243,9 +363,9 @@ describe("QuickAccessWizard", () => {
       render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1" />);
       await action.click(screen.getByRole("button", {name:"下一步"}));
       const address = screen.getByPlaceholderText("https://gitlab.com/group/repo.git");
-      await action.type(address, "git@gitlab.com:g/r.git");
+      await action.type(address, "not-a-repository");
       await action.click(screen.getByRole("button", {name:"下一步"}));
-      expect(screen.getByRole("alert")).toHaveTextContent("请输入 GitLab");
+      expect(screen.getByRole("alert")).toHaveTextContent("请输入有效的 Git");
       await action.clear(address);
       await action.type(address, host + "/team/repo.git");
       await action.click(screen.getByRole("button", {name:"下一步"}));
@@ -266,7 +386,7 @@ describe("QuickAccessWizard", () => {
       const address = await screen.findByPlaceholderText("https://gitlab.com/group/repo.git");
       await userAction.type(address, `${host}/team/repo.git`);
       await userAction.click(screen.getByRole("button", { name: "下一步" }));
-      expect(await screen.findByText(/GitLab HTTP 已配置/)).toBeVisible();
+      expect(await screen.findByText(/Git HTTP 已配置/)).toBeVisible();
 
       mockState.httpAuthorizations = [];
       await act(async () => {
@@ -276,7 +396,7 @@ describe("QuickAccessWizard", () => {
           data: { type: "agentflow-credentials-changed" },
         }));
       });
-      expect(await screen.findByText(/GitLab HTTP 未配置/)).toBeVisible();
+      expect(await screen.findByText(/Git HTTP 未配置/)).toBeVisible();
     } finally {
       mockState.httpCredentials = [];
       mockState.httpAuthorizations = [];
@@ -308,7 +428,7 @@ describe("QuickAccessWizard", () => {
       const next = screen.getByRole("button", { name: "下一步" });
       await waitFor(() => expect(next).toBeEnabled());
       await userAction.click(next);
-      expect(screen.getByRole("alert")).toHaveTextContent("请先添加一个 GitLab 访问令牌或执行器。");
+      expect(screen.getByRole("alert")).toHaveTextContent("请先添加一个 Git 凭据或执行器。");
 
       await userAction.click(screen.getByRole("button", { name: "执行器配置", exact: true }));
       expect(post).toHaveBeenCalledWith(
@@ -342,7 +462,7 @@ describe("QuickAccessWizard", () => {
     }
   });
 
-  test("ignores legacy flags, returns to quick setup and refreshes only GitLab token metadata", async () => {
+  test("refreshes the official credential providers when returning to quick setup", async () => {
     mockState.unconfigured = true;
     mockState.savedCredentials = {gitHubCredentialConfigured:true, gitSshKeyConfigured:true, gitTokenOAuth:true};
     mockState.httpCredentials = [{host:"github.com",platform:"github"}, {host:"git.test",platform:"other"},
@@ -356,15 +476,14 @@ describe("QuickAccessWizard", () => {
     apiMock.mockClear();
     try {
       render(<QuickAccessWizard open user={{id:1}} projects={[project]} projectId="p1" />);
-      expect(document.querySelector(".qa-body")).not.toHaveTextContent(/GitHub|PAT|SSH/);
-      await action.click(screen.getByRole("button",{name:"下一步"}));
-      expect(screen.getByRole("alert")).toHaveTextContent("GitLab 访问令牌");
-      await action.click(screen.getByText("配置 GitLab 访问令牌"));
+      expect(document.querySelector(".qa-body")).toHaveTextContent(/GitHub/);
+      await action.click(await screen.findByText("管理 Git 访问凭据"));
       expect(post).toHaveBeenCalledWith({type:"agentflow-chat-open-view",view:"settings",credential:"gitHttpCredentials",returnToQuickAccess:true},location.origin);
       mockState.httpCredentials = [{host:"git.corp.test:8443",platform:"gitlab"}];
       await act(async () => window.dispatchEvent(new MessageEvent("message",{origin:location.origin,source:parent,data:{type:"agentflow-chat-resume-quick-access"}})));
-      expect(await screen.findByText("管理 GitLab 访问令牌")).toBeVisible();
-      expect(apiMock.mock.calls.some(([url])=>/github|gongfeng|git-ssh|git-token/.test(url))).toBe(false);
+      expect(await screen.findByText("管理 Git 访问凭据")).toBeVisible();
+      expect(apiMock.mock.calls.some(([url])=>url==="/api/auth/gongfeng")).toBe(true);
+      expect(apiMock.mock.calls.some(([url])=>url==="/api/users/1/git-ssh-keys")).toBe(true);
     } finally {
       parentWindow.mockRestore();post.mockRestore();frame.remove();
       mockState.unconfigured=false;mockState.savedCredentials={};mockState.httpCredentials=[];
@@ -394,7 +513,7 @@ describe("QuickAccessWizard", () => {
     mockState.unconfigured = false;
   });
 
-  test("creates a project, binds a parsed repository, and previews roles", async () => {
+  test("creates an unbound project and binds only the requested repository", async () => {
     mockState.failClone = true;
     const userAction = userEvent.setup();
     render(
@@ -423,14 +542,10 @@ describe("QuickAccessWizard", () => {
     await userAction.click(screen.getByRole("button", { name: "下一步" }));
     await screen.findByText("默认角色与 LOOP", { selector: "h3" });
     await userAction.click(screen.getByRole("tab", { name: /默认角色/ }));
-    expect(screen.getByText("需求定型")).toBeInTheDocument();
+    expect(screen.queryByText("需求定型")).toBeNull();
     await userAction.click(screen.getByRole("button", { name: "完成接入" }));
     expect(await screen.findByText("快速接入已完成")).toBeInTheDocument();
-    expect(writeMock).toHaveBeenCalledWith(
-      "/api/sandboxes",
-      expect.objectContaining({ driver: "native" }),
-      "PUT",
-    );
+    expect(writeMock.mock.calls.some(([url]) => /sandboxes|agents|workflows|clone|publish/.test(url))).toBe(false);
     expect(writeMock).toHaveBeenCalledWith(
       "/api/repositories",
       expect.objectContaining({
@@ -440,8 +555,7 @@ describe("QuickAccessWizard", () => {
       }),
     );
     const roleWrites = writeMock.mock.calls.filter(([path]) => path === "/api/agents");
-    expect(roleWrites).toHaveLength(7);
-    for (const [, role] of roleWrites) expect(role.executorId).toBeFalsy();
+    expect(roleWrites).toHaveLength(0);
     mockState.failClone = false;
   });
 });
@@ -518,7 +632,7 @@ describe("QuickAccessWizard repository permission (#122)", () => {
     await action.click(screen.getByRole("button", {name:"下一步"}));
     await action.click(screen.getByRole("button", {name:"完成接入"}));
     expect(await screen.findByText("快速接入已完成")).toBeInTheDocument();
-    expect(writeMock).toHaveBeenCalledWith("/api/projects", expect.objectContaining({id:"new-workspace", defaultRepositoryId:""}), "PUT");
+    expect(writeMock).toHaveBeenCalledWith("/api/projects", expect.objectContaining({id:"new-workspace", workflowId:"", defaultRepositoryId:""}), "POST");
     apiMock.mockReset();
   });
 

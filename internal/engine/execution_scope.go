@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
@@ -113,41 +112,42 @@ func bindExecutionTarget(command string, target executionTarget) string {
 
 // bindScriptContext exposes the requirement key and feedback to script nodes.
 func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) string {
-	if managedDelivery(run.WorkflowSnapshot) {
-		files := map[string]string{}
-		for _, a := range currentNodeArtifacts(run) {
-			if reviewInputPath(a.Path) {
-				files[a.Path] = a.SHA256
+	if len(run.ExecutionContext.WorkflowInputs) > 0 {
+		inputs := map[string][]map[string]any{}
+		for _, binding := range run.ExecutionContext.WorkflowInputs {
+			for _, file := range binding.Files {
+				artifact := domain.Artifact{NodeID: domain.WorkflowInputNode(binding.Name), Name: file.As, MediaType: file.MediaType}
+				inputs[binding.Name] = append(inputs[binding.Name], map[string]any{"name": file.As, "path": artifactInputRelPath(run, artifact), "outputPath": file.Path, "sha256": file.SHA256, "size": file.Size, "sourceRunId": binding.RunID, "sourceArtifactId": file.SourceID, "sourceWorkflowId": binding.WorkflowID, "sourceRevision": binding.Revision, "sourceAttempt": file.Attempt, "reviewDigest": binding.ReviewDigest})
 			}
 		}
-		raw, _ := json.Marshal(files)
-		command = "export AGENTFLOW_REVIEW_FILES=" + shellSingleQuote(string(raw)) + "\n" + command
+		raw, _ := json.Marshal(inputs)
+		command = "export AGENTFLOW_INPUTS_JSON=" + shellSingleQuote(string(raw)) + "\n" + command
 	}
-	if run.WorkflowID == repo.DeliveryArchitectureID || run.WorkflowID == repo.DeliveryAcceptanceID {
-		requirement, approved := false, false
-		for _, a := range run.Artifacts {
-			if a.NodeID == deliveryInputNode {
-				requirement = requirement || a.Name == "requirement.md"
-				approved = approved || a.Name == "approved.json"
+	// Describe the same current upstream artifacts that are mounted for this
+	// node. Scripts can consume declared IDs without guessing input paths or
+	// loading bodies from another run. This does not expose unrelated nodes.
+	if node := reviewNode(run.WorkflowSnapshot, nodeID); node.ID != "" {
+		_, selected, _ := selectArtifactInputs(run.WorkflowSnapshot, node, run)
+		artifacts := make([]map[string]any, 0, len(selected))
+		for _, file := range selected {
+			if !artifactInputHasFile(file) {
+				continue
 			}
+			artifacts = append(artifacts, map[string]any{"id": file.ID, "nodeId": file.NodeID, "name": file.Name, "path": artifactInputRelPath(run, file), "outputPath": file.Path, "mediaType": file.MediaType, "sha256": file.SHA256, "size": file.Size, "attempt": file.Attempt})
 		}
-		if run.ExecutionContext.ParentRunID == "" && requirement && !approved {
-			command = "export AGENTFLOW_CONFIRMED_REQUIREMENT=1\n" + command
-		} else {
-			command = "unset AGENTFLOW_CONFIRMED_REQUIREMENT\n" + command
-		}
+		raw, _ := json.Marshal(artifacts)
+		command = "export AGENTFLOW_ARTIFACTS_JSON=" + shellSingleQuote(string(raw)) + "\n" + command
 	}
+	// The mode is frozen by repository admission, independently of template
+	// provenance. Export it only when it agrees with the actual workspace.
+	if isWorkspaceDelivery(run) || run.ExecutionContext.DeliveryMode == gitDeliveryMode && len(run.RepositoryContexts()) > 0 {
+		command = "export AGENTFLOW_DELIVERY_MODE=" + shellSingleQuote(run.ExecutionContext.DeliveryMode) + "\nexport AGENTFLOW_WORKSPACE_OWNER=" + shellSingleQuote(workspaceRunID(run)) + "\n" + command
+	}
+
 	command = "export AGENTFLOW_RUN_ID=" + shellSingleQuote(run.ID) + "\nexport AGENTFLOW_NODE_ID=" + shellSingleQuote(nodeID) + "\n" + command
 	if node := run.Nodes[nodeID]; node != nil {
 		feedback := node.Feedback
-		if nodeID == "receive" && managedDelivery(run.WorkflowSnapshot) && run.WorkflowSnapshot.ID == repo.DeliveryAcceptanceID {
-			// The frozen 05 receive script interprets any node feedback as rejection.
-			gate := run.Nodes["accept"]
-			if gate == nil || gate.Attempt <= 0 || node.RejectedGateAttempt != gate.Attempt || node.ReworkCount == 0 {
-				command = "export AGENTFLOW_RETRY_FEEDBACK=" + shellSingleQuote(feedback) + "\n" + command
-				feedback = ""
-			}
-		}
+
 		command = "export AGENTFLOW_NODE_FEEDBACK=" + shellSingleQuote(feedback) + "\n" + command
 	}
 	context := run.ExecutionContext

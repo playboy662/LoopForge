@@ -215,7 +215,7 @@ func TestApprovalNodeDesignatedRolesDecide(t *testing.T) {
 func TestWorkflowSaveValidatesApprovers(t *testing.T) {
 	f := newApproverFixture(t)
 	workflow := func(node domain.WorkflowNode) domain.WorkflowDefinition {
-		return domain.WorkflowDefinition{ID: "approver-loop", Name: "Approvers", ProjectID: "approver-project", SandboxProfileID: repo.DefaultSandboxProfileID,
+		return domain.WorkflowDefinition{ID: "approver-loop", Name: "Approvers", ProjectID: "approver-project", SandboxProfileID: privateHTTPNativeSandbox(t, f.store, "approver-project"),
 			Nodes: []domain.WorkflowNode{node}}
 	}
 	missing := requestJSONAuthed[map[string]any](t, f.api, f.owner, http.MethodPut, "/api/workflows",
@@ -410,8 +410,8 @@ func TestCatalogAssetReferencesAndRecovery(t *testing.T) {
 	p, _ := s.Project("approver-project")
 	p.Members[1].Role = "viewer"
 	must(s.PutProject(p))
-	rule := domain.RuleDefinition{ID: "ref-rule", Name: "rule", ProjectID: p.ID, Shared: true}
-	skill := domain.SkillDefinition{ID: "ref-skill", Name: "skill", ProjectID: p.ID, Shared: true}
+	rule := domain.RuleDefinition{ID: "ref-rule", Name: "rule", ProjectID: p.ID}
+	skill := domain.SkillDefinition{ID: "ref-skill", Name: "skill", ProjectID: p.ID}
 	box := domain.SandboxProfile{ID: "ref-box", Name: "box", ProjectID: p.ID, Driver: domain.SandboxDriverNative}
 	server := domain.MCPServerDefinition{ID: "ref-mcp", Name: "mcp", Scope: "project", ProjectID: p.ID, Transport: "stdio", Command: "mock", Environment: map[string]string{"VALUE": "fixture"}}
 	must(s.PutRule(rule))

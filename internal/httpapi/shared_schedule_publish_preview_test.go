@@ -66,7 +66,7 @@ func TestPublishSharedSchedulePreviewListsTransitiveAutoSharesAndBlockers(t *tes
 			{Type: "skill", ID: "skill-already"},
 		},
 	}
-	if err := s.PutScheduleJob(jobAuto); err != nil {
+	if err := putHistoricalHTTPPayload(s, "schedule_jobs", jobAuto.ID, jobAuto.Name, jobAuto); err != nil {
 		t.Fatal(err)
 	}
 
@@ -79,27 +79,34 @@ func TestPublishSharedSchedulePreviewListsTransitiveAutoSharesAndBlockers(t *tes
 	if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil {
 		t.Fatal(err)
 	}
-	if !preview.CanPublish || len(preview.Blockers) != 0 {
-		t.Fatalf("expected canPublish=true with 0 blockers, got %+v", preview)
+	if preview.CanPublish || len(preview.Blockers) == 0 {
+		t.Fatalf("private dependency silently shared: %+v", preview)
 	}
-	autoKeys := map[string]string{}
-	for _, a := range preview.AutoShared {
-		autoKeys[a.Type+"/"+a.ID] = a.Via
-	}
-	for _, want := range []string{"sop/wf-auto", "agent/role-priv", "rule/rule-priv", "skill/skill-from-role"} {
-		if _, ok := autoKeys[want]; !ok {
-			t.Fatalf("expected %s in autoShared, got %+v", want, preview.AutoShared)
-		}
-	}
-	if len(preview.AlreadyShared) != 1 || preview.AlreadyShared[0].ID != "skill-already" {
-		t.Fatalf("expected skill-already in alreadyShared, got %+v", preview.AlreadyShared)
-	}
-	// Verify preview is strictly read-only: private assets remain unshared.
 	if ag, _ := s.Agent("role-priv"); ag.Shared {
-		t.Fatal("publish-preview must not mutate agent Shared state")
+		t.Fatal("preview changed private role")
 	}
-	if r, _ := s.Rule("rule-priv"); r.Shared {
-		t.Fatal("publish-preview must not mutate rule Shared state")
+	if rule, _ := s.Rule("rule-priv"); rule.Shared {
+		t.Fatal("preview changed private rule")
+	}
+	rule, _ := s.Rule("rule-priv")
+	rule.Shared = true
+	if err := s.PutRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	skill, _ := s.Skill("skill-from-role")
+	skill.Shared = true
+	if err := s.PutSkill(skill); err != nil {
+		t.Fatal(err)
+	}
+	role, _ := s.Agent("role-priv")
+	role.Shared = true
+	if err := s.PutAgent(role); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/schedule-jobs/job-pub-auto/publish-preview", nil))
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || !preview.CanPublish || len(preview.Blockers) != 0 {
+		t.Fatalf("explicitly shared dependencies not recognized: %s", w.Body.String())
 	}
 
 	// Case 2: Unshared sandbox + unsupported issue reference reported upfront as blockers.
@@ -111,7 +118,7 @@ func TestPublishSharedSchedulePreviewListsTransitiveAutoSharesAndBlockers(t *tes
 			{Type: "issue", ID: "iss-1"},
 		},
 	}
-	if err := s.PutScheduleJob(jobBlocked); err != nil {
+	if err := putHistoricalHTTPPayload(s, "schedule_jobs", jobBlocked.ID, jobBlocked.Name, jobBlocked); err != nil {
 		t.Fatal(err)
 	}
 	wb := httptest.NewRecorder()

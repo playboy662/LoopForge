@@ -249,7 +249,7 @@ func TestUnansweredStartProposalHandsTheTurnBack(t *testing.T) {
 
 func TestSOPDraftsNeedAProposalUnlessTheUserAskedForTheSOP(t *testing.T) {
 	h, u := workbenchFixture(t)
-	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{ID: "delivery", Name: "交付流水线", ProjectID: "workbench", Status: "published"}); err != nil {
+	if err := h.repo.PutWorkflow(domain.WorkflowDefinition{ID: "delivery", Name: "交付流水线", ProjectID: "workbench", Status: "published", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench")}); err != nil {
 		t.Fatal(err)
 	}
 	session := &AgentToolSession{ProjectID: "workbench", UserID: u.ID, ChatOwnerID: u.ID, ChatSessionID: "sop"}

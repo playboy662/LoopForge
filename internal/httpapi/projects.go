@@ -115,13 +115,10 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 			c.JSON(400, map[string]string{"error": err.Error()})
 			return
 		}
-		// Only choose a default on creation. Before the explicit catalog
-		// upgrade, older installations still have their original template.
+		// Preserve the original backend default only when project access permits
+		// it. Custom delivery definitions are selected through the project field.
 		if isNew && strings.TrimSpace(v.WorkflowID) == "" {
-			v.WorkflowID = repo.GenericBackendDeliveryWorkflowID
-			if _, installed := h.repo.GenericWorkflowByID(repo.GenericFullDeliveryWorkflowID); installed {
-				v.WorkflowID = repo.GenericFullDeliveryWorkflowID
-			}
+			v.WorkflowID = h.repo.AvailableDefaultWorkflowID(v.ID, repo.GenericBackendDeliveryWorkflowID)
 		}
 		if err := h.validateProjectEnabledWorkflows(v, existing, exists); err != nil {
 			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -193,12 +190,6 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 		writeProject := h.repo.PutProject
 		if isNew {
 			writeProject = h.repo.CreateProject
-		}
-		before, after := projectWorkflowIDSet(existing), projectWorkflowIDSet(v)
-		addedFull := after[repo.GenericFullDeliveryWorkflowID] && !before[repo.GenericFullDeliveryWorkflowID]
-		addedTesting := after[repo.DeliveryTestingTemplateID] && !before[repo.DeliveryTestingTemplateID]
-		if addedFull || addedTesting {
-			writeProject = func(project domain.Project) error { return h.repo.BindDeliveryProject(project, isNew, addedFull) }
 		}
 		if err := writeProject(v); err != nil {
 			respond(c, err)
@@ -275,6 +266,14 @@ func projectWorkflowIDSet(p domain.Project) map[string]bool {
 }
 
 func (h *projectsHandlers) validateProjectEnabledWorkflows(v, existing domain.Project, exists bool) error {
+	// Keep historical defaults editable and removable, but a newly selected
+	// default must already be usable by the issue dispatcher.
+	if id := strings.TrimSpace(v.WorkflowID); id != "" && (!exists || id != strings.TrimSpace(existing.WorkflowID)) {
+		wf, ok := h.repo.Workflow(id)
+		if !ok || wf.Status != "published" || h.repo.AvailableDefaultWorkflowID(v.ID, id) != id {
+			return HTTPError{Status: http.StatusBadRequest, Message: "项目默认流程必须为本项目已发布且启用的私有流程"}
+		}
+	}
 	var prev map[string]bool
 	if exists {
 		prev = projectWorkflowIDSet(existing)

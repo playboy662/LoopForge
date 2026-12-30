@@ -41,7 +41,7 @@ func TestSharedScheduleSubscriptionUsesPinnedVersionAndTargetOwner(t *testing.T)
 		t.Fatal(err)
 	}
 	source := domain.ScheduleJob{ID: "publish-source", ProjectID: "workbench", Name: "巡检", SkipDispatch: true, AssistantPrompt: "Source prompt", IntervalSec: 3600, TimeoutMinutes: 90, AssistantModel: "glm-5.3-flash-ioa", OwnerUserID: sourceOwner.ID}
-	privateSkill := domain.SkillDefinition{ID: "private-source-skill", Name: "Private source skill", ProjectID: source.ProjectID}
+	privateSkill := domain.SkillDefinition{ID: "private-source-skill", Name: "Private source skill", ProjectID: source.ProjectID, Content: "# Source skill"}
 	if err := st.PutSkill(privateSkill); err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +81,11 @@ func TestSharedScheduleSubscriptionUsesPinnedVersionAndTargetOwner(t *testing.T)
 	delete(binding, "references")
 	requestJSONAuthed[map[string]any](t, server, sourceOwner, http.MethodPost, "/api/schedule-jobs", binding, 403)
 	requestJSONAuthed[map[string]any](t, server, viewer, http.MethodPost, "/api/schedule-jobs", binding, 403)
+	requestJSONAuthed[map[string]any](t, server, owner, http.MethodPost, "/api/schedule-jobs", binding, 400)
+	copyPrivateScheduleAsset(t, st, "skills", privateSkill.ID, "subscriber", "subscription-skill")
+	privateRefs := []domain.AssistantReference{{Type: "skill", ID: "subscription-skill"}}
 	subscribed := requestJSONAuthed[domain.ScheduleJob](t, server, owner, http.MethodPost, "/api/schedule-jobs", binding, 200)
-	if subscribed.AssistantPrompt != "" || subscribed.OwnerUserID != owner.ID || subscribed.IntervalSec != 3600 || subscribed.TimeoutMinutes != 90 || subscribed.SharedTaskVersion != 1 || subscribed.ParameterValues["days"] != "5" || !sameScheduleReferenceIDs(subscribed.References, v1.References) {
+	if subscribed.AssistantPrompt != "" || subscribed.OwnerUserID != owner.ID || subscribed.IntervalSec != 3600 || subscribed.TimeoutMinutes != 90 || subscribed.SharedTaskVersion != 1 || subscribed.ParameterValues["days"] != "5" || !sameScheduleReferenceIDs(subscribed.References, privateRefs) {
 		t.Fatalf("invalid binding %+v", subscribed)
 	}
 	clientIDBinding := map[string]any{"id": "client-sub-id", "projectId": "subscriber", "skipDispatch": true, "sharedTaskId": v1.ID, "sharedTaskVersion": 1, "parameterValues": map[string]string{"days": "5"}, "enabled": true}
@@ -118,7 +121,12 @@ func TestSharedScheduleSubscriptionUsesPinnedVersionAndTargetOwner(t *testing.T)
 	jobs := requestJSONAuthed[[]domain.ScheduleJob](t, server, viewer, http.MethodGet, "/api/schedule-jobs", nil, 200)
 	visible := false
 	for _, job := range jobs {
-		visible = visible || job.ID == subscribed.ID
+		if job.ID == subscribed.ID {
+			visible = true
+			if !sameScheduleReferenceIDs(job.References, privateRefs) || job.References[0].ProjectID != "subscriber" {
+				t.Fatalf("subscription list returned source references: %+v", job.References)
+			}
+		}
 	}
 	if !visible {
 		t.Fatal("project viewer cannot read subscription")
@@ -173,6 +181,28 @@ func TestSharedScheduleSubscriptionUsesPinnedVersionAndTargetOwner(t *testing.T)
 	if actorID != owner.ID || !strings.Contains(generated, "new: pay / 8") {
 		t.Fatalf("wrong upgraded execution %d %s", actorID, generated)
 	}
+	// A permitted editor runs with their own identity, never the request's
+	// forged identity or the project's stored Owner identity.
+	if err := st.PutUser(domain.User{LoginName: "subscription-editor", CodeBuddyAPIKey: "editor-key"}); err != nil {
+		t.Fatal(err)
+	}
+	editor, _ := st.UserByLoginName("subscription-editor")
+	project, _ := st.Project("subscriber")
+	project.Members = append(project.Members, domain.ProjectMember{UserID: editor.ID, Role: "member"})
+	if err := st.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	binding["runAsUserId"] = sourceOwner.ID
+	edited := requestJSONAuthed[domain.ScheduleJob](t, server, editor, http.MethodPut, "/api/schedule-jobs", binding, 200)
+	if edited.OwnerUserID != owner.ID || edited.RunAsUserID != editor.ID {
+		t.Fatalf("saved identity mismatch: %+v", edited)
+	}
+	if _, err := svc.RunNow(edited.ID); err != nil {
+		t.Fatal(err)
+	}
+	if actorID != editor.ID {
+		t.Fatalf("expected saving editor %d, got %d", editor.ID, actorID)
+	}
 	// A subscription must never fall back to a publisher's or a previous owner's key.
 	owner.CodeBuddyAPIKey = ""
 	if _, err := st.UpdateUserCredentials(owner.ID, repo.UserCredentialUpdate{CodeBuddyAPIKeyClear: true}); err != nil {
@@ -197,5 +227,123 @@ func TestSharedScheduleSubscriptionUsesPinnedVersionAndTargetOwner(t *testing.T)
 	}
 	if _, err := st.SharedScheduleVersion(v1.ID, 1); err != nil {
 		t.Fatal("deleting subscription deleted shared version")
+	}
+}
+
+func TestSharedScheduleSubscriptionsKeepExactPrivateCopies(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	t.Setenv("AGENTFLOW_SESSION_SECRET", "shared-copy-subscriptions")
+	for _, tc := range []struct{ kind, typ string }{{"skills", "skill"}, {"agents", "agent"}, {"workflows", "sop"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			h, owner := workbenchFixture(t)
+			s := h.repo
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			must(s.PutProject(domain.Project{ID: "copy-target", Name: "Target", OwnerID: owner.ID}))
+			sourceID := "source-" + tc.typ
+			var share func() error
+			switch tc.kind {
+			case "skills":
+				v := domain.SkillDefinition{ID: sourceID, Name: "Skill", ProjectID: "workbench", Content: "# Skill"}
+				must(s.PutSkill(v))
+				share = func() error { v.Shared = true; return s.PutSkill(v) }
+			case "agents":
+				v := domain.AgentDefinition{ID: sourceID, Name: "Role", ProjectID: "workbench"}
+				must(s.PutAgent(v))
+				share = func() error { v.Shared = true; return s.PutAgent(v) }
+			case "workflows":
+				v := domain.WorkflowDefinition{ID: sourceID, Name: "LOOP", ProjectID: "workbench", AutoSelectSandbox: true, Nodes: []domain.WorkflowNode{{ID: "review", Type: "approval"}}}
+				must(s.PutWorkflow(v))
+				share = func() error { v, _ = s.Workflow(v.ID); v.Shared = true; return s.PutWorkflow(v) }
+			}
+			job := domain.ScheduleJob{ID: "source-job", Name: "Inspect", ProjectID: "workbench", SkipDispatch: true, AssistantPrompt: "Inspect", References: []domain.AssistantReference{{Type: tc.typ, ID: sourceID}}}
+			must(s.PutScheduleJob(job))
+			must(share())
+			v, err := s.PublishSharedSchedule(job.ID, job.ProjectID, domain.SharedScheduleVersion{Name: "Inspect", Prompt: "Inspect"}, 0)
+			must(err)
+			before, _ := json.Marshal(v)
+			server := New(s, engine.New(s, runtime.NewManager(t.TempDir())), tracker.NewService(), "", "")
+			binding := map[string]any{"id": "target-job", "projectId": "copy-target", "skipDispatch": true, "sharedTaskId": v.ID, "sharedTaskVersion": v.Version, "enabled": true}
+			requestJSONAuthed[map[string]any](t, server, owner, http.MethodPost, "/api/schedule-jobs", binding, 400)
+			if _, exists := s.ScheduleJob("target-job"); exists {
+				t.Fatal("failed binding created a partial subscription")
+			}
+			copyPrivateScheduleAsset(t, s, tc.kind, sourceID, "copy-target", "first-copy")
+			// Disabled copies cannot make the one usable copy ambiguous.
+			// Explicit history: current copying reuses first-copy across requests.
+			var prior struct{ Payload []byte }
+			must(s.DB.Table(tc.kind).Select("payload").Where("id = ?", "first-copy").Take(&prior).Error)
+			var duplicate map[string]any
+			must(json.Unmarshal(prior.Payload, &duplicate))
+			duplicate["id"], duplicate["disabled"] = "second-copy", true
+			rawDuplicate, err := json.Marshal(duplicate)
+			must(err)
+			must(s.DB.Table(tc.kind).Create(map[string]any{"id": "second-copy", "name": duplicate["name"], "payload": rawDuplicate}).Error)
+			saved := requestJSONAuthed[domain.ScheduleJob](t, server, owner, http.MethodPost, "/api/schedule-jobs", binding, 200)
+			want := []domain.AssistantReference{{Type: tc.typ, ID: "first-copy"}}
+			assertRefs := func(refs []domain.AssistantReference) {
+				t.Helper()
+				if !sameScheduleReferenceIDs(refs, want) || refs[0].ProjectID != "copy-target" {
+					t.Fatalf("source or foreign references: %+v", refs)
+				}
+			}
+			assertRefs(saved.References)
+			jobs := requestJSONAuthed[[]domain.ScheduleJob](t, server, owner, http.MethodGet, "/api/schedule-jobs", nil, 200)
+			found := false
+			for _, got := range jobs {
+				if got.ID == saved.ID {
+					found = true
+					assertRefs(got.References)
+				}
+			}
+			if !found {
+				t.Fatal("saved subscription missing from list")
+			}
+			switch tc.kind {
+			case "agents":
+				_, err = s.SetAgentDisabled("second-copy", false)
+			case "workflows":
+				_, err = s.SetWorkflowDisabled("second-copy", false)
+			default:
+				err = s.SetAssetDisabled(tc.kind, "second-copy", "copy-target", "", 0, false)
+			}
+			must(err)
+			binding["id"] = "ambiguous-job"
+			requestJSONAuthed[map[string]any](t, server, owner, http.MethodPost, "/api/schedule-jobs", binding, 400)
+			if _, exists := s.ScheduleJob("ambiguous-job"); exists {
+				t.Fatal("ambiguous binding was persisted")
+			}
+			binding["id"] = saved.ID
+			saved = requestJSONAuthed[domain.ScheduleJob](t, server, owner, http.MethodPut, "/api/schedule-jobs", binding, 200)
+			assertRefs(saved.References)
+			// Normal disabling is protected by the subscription reference. A
+			// malformed historical row must still fail closed at run time.
+			var row struct{ Payload []byte }
+			must(s.DB.Table(tc.kind).Select("payload").Where("id = ?", "first-copy").Take(&row).Error)
+			var fields map[string]json.RawMessage
+			must(json.Unmarshal(row.Payload, &fields))
+			fields["disabled"] = json.RawMessage("true")
+			raw, err := json.Marshal(fields)
+			must(err)
+			must(s.DB.Table(tc.kind).Where("id = ?", "first-copy").Update("payload", raw).Error)
+			requestJSONAuthed[map[string]any](t, server, owner, http.MethodPut, "/api/schedule-jobs", binding, 400)
+			pinned, _ := s.ScheduleJob(saved.ID)
+			if !sameScheduleReferenceIDs(pinned.References, want) {
+				t.Fatal("disabled pin silently switched to another copy")
+			}
+			if _, err := h.prepareScheduleJob(pinned); err == nil {
+				t.Fatal("disabled pin was executed")
+			}
+			after, err := s.SharedScheduleVersion(v.ID, v.Version)
+			must(err)
+			afterJSON, _ := json.Marshal(after)
+			if string(before) != string(afterJSON) {
+				t.Fatal("binding changed the shared version")
+			}
+		})
 	}
 }

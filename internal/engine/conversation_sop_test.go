@@ -52,7 +52,8 @@ func testSOPReusesConversationCheckout(t *testing.T, docker bool) {
 	if err := st.PutProject(domain.Project{ID: projectID, Name: "Test"}); err != nil {
 		t.Fatal(err)
 	}
-	sopSandbox := repo.TestNativeSandboxID
+	nativeSandbox := privateNativeTestSandbox(t, st, projectID)
+	sopSandbox := nativeSandbox
 	if docker {
 		sopSandbox = "conversation-sop-docker"
 		if err := st.PutSandbox(domain.SandboxProfile{ID: sopSandbox, Name: "LOOP Docker", ProjectID: projectID,
@@ -80,7 +81,7 @@ exec /usr/bin/git "$@"
 	}
 	owner, err := en.StartConversationWorkspace("Prepare a fix", domain.TelemetryContext{
 		ProjectID: projectID, ExecutionPinned: true,
-	}, repo.TestNativeSandboxID)
+	}, nativeSandbox)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ exec /usr/bin/git "$@"
 	if err := os.WriteFile(filepath.Join(root, "handoff.txt"), []byte("conversation"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	child := domain.WorkflowDefinition{ID: "child-sop", Name: "Child LOOP", SandboxProfileID: sopSandbox,
+	child := domain.WorkflowDefinition{ID: "child-sop", Name: "Child LOOP", ProjectID: projectID, SandboxProfileID: sopSandbox,
 		Nodes: []domain.WorkflowNode{{ID: "verify", Name: "Verify", Type: "script", ScriptLanguage: "shell", Script: `
 test "$(cat handoff.txt)" = conversation &&
 test "$(cat code/checkout/local-commit.txt)" = unpushed &&
@@ -126,7 +127,7 @@ test "$(cat code/checkout/tracked.txt)" = unstaged &&
 test "$(git -C code/checkout diff --cached --name-only)" = staged.txt &&
 printf sop > result.txt`, MaxAttempts: 1}},
 	}
-	wf := domain.WorkflowDefinition{ID: "workspace-sop", Name: "LOOP", SandboxProfileID: sopSandbox,
+	wf := domain.WorkflowDefinition{ID: "workspace-sop", Name: "LOOP", ProjectID: projectID, SandboxProfileID: sopSandbox,
 		Nodes: []domain.WorkflowNode{{ID: "child", Name: "Child LOOP", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1}},
 	}
 	for _, workflow := range []domain.WorkflowDefinition{child, wf} {

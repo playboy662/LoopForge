@@ -34,7 +34,7 @@ func setTestDispatchRepository(t *testing.T, store *repo.Store, projectID string
 }
 
 func TestIssueDispatchRequiresRepository(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	f.e.ConfigureExecution("", "", 0, false)
 	d := &deps{repo: f.s, engine: f.e}
 	workflow := domain.WorkflowDefinition{
@@ -146,7 +146,7 @@ func TestIssueDispatchRequiresRepositoryRegardlessOfStepScope(t *testing.T) {
 			name = "conditional-repository"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := cvBNewHTTPFixture(t)
+			f := cvBNewPrivateHTTPFixture(t)
 			f.e.ConfigureExecution("", "", 0, false)
 			project, _ := f.s.Project("platform")
 			project.DefaultRepositoryID = ""

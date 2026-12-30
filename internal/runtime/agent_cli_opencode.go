@@ -104,6 +104,11 @@ func (s *dockerSandbox) openCodeVersion(ctx context.Context, command CommandSpec
 	return s.executorCLIVersion(ctx, command, cliPath, AgentCLIOpenCode)
 }
 func (s *dockerSandbox) executorCLIVersion(ctx context.Context, command CommandSpec, cliPath, provider string) string {
+	output, _ := s.executorCLIProbe(ctx, command, cliPath)
+	return cliVersionFromOutput(provider, output)
+}
+
+func (s *dockerSandbox) executorCLIProbe(ctx context.Context, command CommandSpec, cliPath string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, cliVersionTimeout)
 	defer cancel()
 	args := []string{"exec"}
@@ -121,21 +126,12 @@ func (s *dockerSandbox) executorCLIVersion(ctx context.Context, command CommandS
 	}
 	args = append(args, s.toolchainExecEnv()...)
 	args = append(args, s.name)
-	script, label := dockerOpenCodeVersion, "loopforge-opencode-version"
-	if provider == "codex" {
-		script, label = dockerCodexVersion, "loopforge-codex-version"
+	probe := CommandSpec{
+		Argv:       []string{"sh", "-c", dockerOpenCodeVersion, "loopforge-opencode-version", command.Argv[0]},
+		WorkingDir: command.WorkingDir,
 	}
-	probe := CommandSpec{Argv: []string{"sh", "-c", script, label, command.Argv[0]}, WorkingDir: command.WorkingDir}
 	args = append(args, dockerProcessArgv(probe)...)
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	if provider == "codex" {
-		out, err := codexProbeStdout(cmd)
-		if err != nil || ctx.Err() != nil {
-			return ""
-		}
-		return codexVersionFromStdout(out)
-	}
-	return cliVersionFromOutput(provider, runCLIVersionProbe(cmd))
+	return runCLIExecutableProbe(exec.CommandContext(ctx, "docker", args...))
 }
 
 const dockerVersionProbe = `set -eu

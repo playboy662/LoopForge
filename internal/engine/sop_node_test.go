@@ -21,16 +21,16 @@ import (
 
 func TestSOPChildReceivesParentHumanContext(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "context-child", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "review", Name: "Review", Type: "approval"}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "context-parent", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "confirm", Name: "Confirm", Type: "approval"},
@@ -95,7 +95,7 @@ func TestSOPChildReceivesParentHumanContext(t *testing.T) {
 
 func TestSOPNodeRunsChildAndHandsOffArtifacts(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestSOPNodeRunsChildAndHandsOffArtifacts(t *testing.T) {
 
 func TestSOPNodeArtifactWriteFailureKeepsSuccessfulChild(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestSOPNodeArtifactWriteFailureKeepsSuccessfulChild(t *testing.T) {
 
 func startSOPArtifactHandoff(t *testing.T, s *repo.Store) domain.Run {
 	t.Helper()
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "child-prd", Name: "Child PRD", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{
 			ID: "write", Name: "Write", Type: "script", ScriptLanguage: "shell",
@@ -162,7 +162,7 @@ func startSOPArtifactHandoff(t *testing.T, s *repo.Store) domain.Run {
 			ArtifactOutputs: []domain.ArtifactContract{{Name: "test-branch-merge", Path: "prd.md", Required: true}},
 		}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "req-flow", Name: "Requirement flow", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{
@@ -194,20 +194,20 @@ func startSOPArtifactHandoff(t *testing.T, s *repo.Store) domain.Run {
 // 子 LOOP 成功不能把整条需求标成已交付；父流程失败时需求仍要能重试。
 func TestSOPChildSuccessDoesNotDeliverParentIssue(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	issue := domain.Issue{ID: "issue-sop-child", ProjectID: "p", Title: "t", Status: "todo", Kind: "requirement"}
+	issue := domain.Issue{ID: "issue-sop-child", ProjectID: "platform", Title: "t", Status: "todo", Kind: "requirement"}
 	if err := s.PutIssue(issue); err != nil {
 		t.Fatal(err)
 	}
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "child-ok", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "ok", Name: "OK", Type: "script", ScriptLanguage: "shell", Script: "true", MaxAttempts: 1}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "parent-fails", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1},
@@ -241,17 +241,17 @@ func TestSOPChildSuccessDoesNotDeliverParentIssue(t *testing.T) {
 // 发布（Drain）打断父流程时子 LOOP 不能被取消；新 worker 接着等原来的子 LOOP，而不是重跑一遍。
 func TestSOPNodeReattachesChildAfterDrain(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	marker := filepath.Join(t.TempDir(), "go")
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "slow-child", Name: "Slow child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "wait", Name: "Wait", Type: "command", Command: "while [ ! -e " + marker + " ]; do sleep 0.05; done", MaxAttempts: 3}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "parent-drain", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 3}},
 	}
@@ -262,7 +262,9 @@ func TestSOPNodeReattachesChildAfterDrain(t *testing.T) {
 	}
 	root := t.TempDir()
 	a := New(s, runtime.NewManagerWithLimit(root, 2))
-	a.ConfigureExecution("worker-a", "shared-host", 2*time.Second, true)
+	// This checks drain recovery, not lease expiry. Keep the lease valid
+	// while parallel integration tests contend for the same machine.
+	a.ConfigureExecution("worker-a", "shared-host", time.Minute, true)
 	run, err := a.Start(parent.ID, "")
 	if err != nil {
 		t.Fatal(err)
@@ -346,17 +348,17 @@ func childRunsOf(s *repo.Store, parentID string) int {
 // 暂停父流程要连带暂停子 LOOP；子 LOOP 在父流程暂停期间跑完，父流程继续时直接用它的结果。
 func TestSOPNodePauseCascadesAndReusesFinishedChild(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	marker := filepath.Join(t.TempDir(), "go")
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "pause-child", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "wait", Name: "Wait", Type: "command", Command: "while [ ! -e " + marker + " ]; do sleep 0.05; done", MaxAttempts: 1}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "pause-parent", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1}},
 	}
@@ -409,21 +411,21 @@ func TestSOPNodePauseCascadesAndReusesFinishedChild(t *testing.T) {
 // 暂停期间 LOOP 节点改指向了另一条 LOOP 并刷新：继续时不能复用旧 LOOP 的子运行结果。
 func TestSOPNodeRepointedWhilePausedStartsNewChild(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	marker := filepath.Join(t.TempDir(), "go")
-	oldChild := domain.WorkflowDefinition{
+	oldChild := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "old-child", Name: "Old", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "wait", Name: "Wait", Type: "command", Command: "while [ ! -e " + marker + " ]; do sleep 0.05; done", MaxAttempts: 1}},
 	}
-	newChild := domain.WorkflowDefinition{
+	newChild := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "new-child", Name: "New", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "ok", Name: "OK", Type: "command", Command: "true", MaxAttempts: 1}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "repoint-parent", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: oldChild.ID, MaxAttempts: 1}},
 	}
@@ -495,17 +497,17 @@ func TestSOPNodeCancelPausedParentCancelsChild(t *testing.T) {
 
 func pauseParentThen(t *testing.T, cancelInstead bool) {
 	t.Helper()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	marker := filepath.Join(t.TempDir(), "go")
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "resume-child", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "wait", Name: "Wait", Type: "command", Command: "while [ ! -e " + marker + " ]; do sleep 0.05; done", MaxAttempts: 1}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "resume-parent", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1}},
 	}
@@ -557,17 +559,17 @@ func pauseParentThen(t *testing.T, cancelInstead bool) {
 // 子 LOOP 失败导致父流程失败；在子 LOOP 上重跑后，父流程要接上这次重跑继续，而不是停在失败或另起一个子 LOOP。
 func TestSOPChildRetryResumesFailedParent(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	marker := filepath.Join(t.TempDir(), "ok")
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "flaky-child", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "check", Name: "Check", Type: "command", Command: "test -e " + marker, MaxAttempts: 1}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "flaky-parent", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1},
@@ -629,11 +631,11 @@ func TestSOPChildRetryResumesFailedParent(t *testing.T) {
 func startPausedParentWithChild(t *testing.T, s *repo.Store, e *Engine, prefix string, before bool) (parentID, childID, marker string) {
 	t.Helper()
 	marker = filepath.Join(t.TempDir(), "go")
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: prefix + "-child", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "wait", Name: "Wait", Type: "command", Command: "while [ ! -e " + marker + " ]; do sleep 0.05; done", MaxAttempts: 1}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: prefix + "-parent", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1}},
 	}
@@ -669,7 +671,7 @@ func startPausedParentWithChild(t *testing.T, s *repo.Store, e *Engine, prefix s
 // 父流程暂停时子 LOOP 被单独取消：继续父流程应如实失败，而不是悄悄另起一个子 LOOP。
 func TestSOPNodeFollowsCancelledChildOnResume(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +695,7 @@ func TestSOPNodeFollowsCancelledChildOnResume(t *testing.T) {
 // 从更早的节点重跑暂停中的父流程：旧的子 LOOP 不再被引用，必须被取消，而不是留着占用工作区。
 func TestSOPRetryEarlierNodeCancelsLiveChild(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -717,16 +719,16 @@ func TestSOPRetryEarlierNodeCancelsLiveChild(t *testing.T) {
 // 子 LOOP 失败导致父流程失败；在子 LOOP 上「手动通过」失败节点后，父流程也要接着跑。
 func TestSOPChildPassResumesFailedParent(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "pass-child", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "check", Name: "Check", Type: "command", Command: "false", MaxAttempts: 1}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "pass-parent", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "sub", Name: "Sub", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1},
@@ -759,15 +761,23 @@ func TestSOPChildPassResumesFailedParent(t *testing.T) {
 
 func TestSOPNodeRejectsSelfReference(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	wf := domain.WorkflowDefinition{
+	wf := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "loop", Name: "Loop", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "self", Name: "Self", Type: "sop", SOPWorkflowID: "loop", MaxAttempts: 1}},
 	}
+	// Store a valid base first, then update it to exercise runtime cycle validation.
+	base := wf
+	base.Nodes = nil
+	if err := s.PutWorkflow(base); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := s.Workflow(wf.ID)
+	wf.Revision = stored.Revision
 	if err := s.PutWorkflow(wf); err != nil {
 		t.Fatal(err)
 	}

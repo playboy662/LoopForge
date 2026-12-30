@@ -66,10 +66,17 @@ func (limits *CodexToolLimits) UnmarshalJSON(raw []byte) error {
 }
 
 type WorkflowNode struct {
-	ReviewKind         string          `json:"reviewKind,omitempty"`
-	ReviewSource       string          `json:"reviewSource,omitempty"`
-	ReviewCleanup      string          `json:"reviewCleanup,omitempty"`
-	CodexReadOnlyTools CodexToolLimits `json:"codexReadOnlyTools,omitzero"`
+	// WorkspaceExecution replaces this node's executable payload only when
+	// repository policy admits a run without any repository binding.
+	WorkspaceExecution *WorkspaceExecution `json:"workspaceExecution,omitempty"`
+	// ReviewDocuments selects ordered producer originals for display. Omission
+	// uses the ordinary card; paths are resolved only from declared outputs.
+	ReviewDocuments []WorkflowArtifactRef `json:"reviewDocuments,omitempty"`
+	// ReviewEvidence participates in the approval digest and input binding,
+	// while remaining hidden from a reviewer who only has approval access.
+	ReviewEvidence     []WorkflowArtifactRef `json:"reviewEvidence,omitempty"`
+	ReviewSource       string                `json:"reviewSource,omitempty"`
+	CodexReadOnlyTools CodexToolLimits       `json:"codexReadOnlyTools,omitzero"`
 
 	KnowledgeRefs []KnowledgeRef `json:"knowledgeRefs,omitempty"`
 	// TaskPrompt is what an approval node asks its approver to check
@@ -78,6 +85,9 @@ type WorkflowNode struct {
 	TaskPrompt string `json:"taskPrompt,omitempty"`
 	// Approvers restricts who may decide an approval node.
 	Approvers *NodeApprovers `json:"approvers,omitempty"`
+	// RequireApprovers keeps a configured gate disabled until its project
+	// explicitly designates users or roles. Omission keeps ordinary approvals.
+	RequireApprovers bool `json:"requireApprovers,omitempty"`
 	// NodePrompt adds execution-specific instructions after the bound role
 	// prompt. Approval nodes keep using TaskPrompt for their human question.
 	NodePrompt   string             `json:"nodePrompt,omitempty"`
@@ -100,18 +110,25 @@ type WorkflowNode struct {
 	// SOPWorkflowID is the referenced workflow when Type is "sop".
 	SOPWorkflowID string `json:"sopWorkflowId,omitempty"`
 	// RunOnWorkspaceRebuild replays this script when restoring an already-used environment.
-	RunOnWorkspaceRebuild bool   `json:"runOnWorkspaceRebuild,omitempty"`
-	ScriptLanguage        string `json:"scriptLanguage,omitempty"` // shell, python
-	Script                string `json:"script,omitempty"`
+	RunOnWorkspaceRebuild bool `json:"runOnWorkspaceRebuild,omitempty"`
+	// RequireExecution forbids manually passing this script after failure or
+	// pause. Omission preserves the ordinary workflow recovery controls.
+	RequireExecution bool   `json:"requireExecution,omitempty"`
+	ScriptLanguage   string `json:"scriptLanguage,omitempty"` // shell, python
+	Script           string `json:"script,omitempty"`
 	// CredentialEnv requests platform-managed credentials as environment
 	// variables for script and verification commands.
 	CredentialEnv   map[string]string  `json:"credentialEnv,omitempty"`
 	ExecutionScope  string             `json:"executionScope,omitempty"` // run, repositories; empty = run
 	Command         string             `json:"command,omitempty"`        // legacy command-node payload
 	ArtifactOutputs []ArtifactContract `json:"artifactOutputs,omitempty"`
-	JoinRule        string             `json:"joinRule,omitempty"`
-	DefaultTarget   string             `json:"defaultTarget,omitempty"`
-	RejectTo        string             `json:"rejectTo,omitempty"`
+	GitWrite        *WorkflowGitWrite  `json:"gitWrite,omitempty"`
+	// PrototypeArtifact opts this agent node into isolated, offline interaction
+	// with one declared HTML output. Names and paths remain workflow data.
+	PrototypeArtifact string `json:"prototypeArtifact,omitempty"`
+	JoinRule          string `json:"joinRule,omitempty"`
+	DefaultTarget     string `json:"defaultTarget,omitempty"`
+	RejectTo          string `json:"rejectTo,omitempty"`
 	// RequireRejectReason makes a human rejection require explicit feedback.
 	RequireRejectReason bool `json:"requireRejectReason,omitempty"`
 	// RetainEnvironment keeps the live workspace until this approval is decided.
@@ -165,6 +182,122 @@ type ArtifactContract struct {
 	Path      string `json:"path"`
 	MediaType string `json:"mediaType,omitempty"`
 	Required  bool   `json:"required"`
+}
+
+// ReviewDocumentOutputs resolves a frozen template selection, never a caller
+// supplied path. Only unique outputs from dependency ancestors may be shown.
+func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]ArtifactContract, error) {
+	return reviewArtifactOutputs(wf, gate, gate.ReviewDocuments, true)
+}
+
+func ReviewEvidenceOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]ArtifactContract, error) {
+	return reviewArtifactOutputs(wf, gate, gate.ReviewEvidence, false)
+}
+
+func reviewArtifactOutputs(wf WorkflowDefinition, gate WorkflowNode, references []WorkflowArtifactRef, visible bool) ([]ArtifactContract, error) {
+	if len(references) == 0 {
+		return nil, nil
+	}
+	invalid := func() ([]ArtifactContract, error) {
+		return nil, fmt.Errorf("审核节点 %q 的展示原件必须引用上游节点唯一声明的文档输出", gate.ID)
+	}
+	if gate.Type != "approval" || gate.ReviewSource == "" || len(gate.ReviewDocuments)+len(gate.ReviewEvidence) > 32 || !visible && len(gate.ReviewDocuments) == 0 {
+		return invalid()
+	}
+	nodes := make(map[string]WorkflowNode, len(wf.Nodes))
+	for _, n := range wf.Nodes {
+		if _, exists := nodes[n.ID]; exists {
+			return invalid()
+		}
+		nodes[n.ID] = n
+	}
+	upstream := map[string]bool{gate.ID: true}
+	queue := []string{gate.ID}
+	for i := 0; i < len(queue); i++ {
+		for _, edge := range wf.Edges {
+			if edge.Target == queue[i] && !upstream[edge.Source] {
+				upstream[edge.Source] = true
+				queue = append(queue, edge.Source)
+			}
+		}
+	}
+	if !upstream[gate.ReviewSource] {
+		return invalid()
+	}
+	seen := map[WorkflowArtifactRef]bool{}
+	paths := map[string]bool{}
+	var outputs []ArtifactContract
+	for _, ref := range references {
+		n, ok := nodes[ref.NodeID]
+		if !ok || ref.NodeID == gate.ID || !upstream[ref.NodeID] || ref.Name == "" || seen[ref] || n.ExecutionScope == "repositories" {
+			return invalid()
+		}
+		seen[ref] = true
+		var matches []ArtifactContract
+		for _, output := range n.ArtifactOutputs {
+			if output.Name == ref.Name {
+				matches = append(matches, output)
+			}
+		}
+		if len(matches) != 1 {
+			return invalid()
+		}
+		output := matches[0]
+		if !visible {
+			for _, public := range gate.ReviewDocuments {
+				for _, declared := range nodes[public.NodeID].ArtifactOutputs {
+					if public == ref || declared.Name == public.Name && declared.Path == output.Path {
+						return invalid()
+					}
+				}
+			}
+		}
+		if !SafeWorkspaceRelPath(output.Path) || strings.ContainsAny(output.Path, ":\x00\r\n*?[") || len(output.Path) > 450 || paths[output.Path] ||
+			visible && !ReviewDocumentType(output.Path, output.MediaType) {
+			return invalid()
+		}
+		paths[output.Path] = true
+		for _, other := range n.ArtifactOutputs {
+			if other.Name != ref.Name && other.Path == output.Path {
+				return invalid()
+			}
+		}
+		outputs = append(outputs, output)
+	}
+	return outputs, nil
+}
+
+func ReviewDocumentType(path, media string) bool {
+	return strings.HasSuffix(path, ".md") && media == "text/markdown" ||
+		(strings.HasSuffix(path, ".sql") || strings.HasSuffix(path, ".txt")) && media == "text/plain" ||
+		strings.HasSuffix(path, ".html") && media == "text/html" ||
+		strings.HasSuffix(path, ".json") && media == "application/json"
+}
+
+func ValidateWorkflowReviewDocuments(wf WorkflowDefinition) error {
+	sources := map[string]bool{}
+	for _, node := range wf.Nodes {
+		if _, err := ReviewDocumentOutputs(wf, node); err != nil {
+			return err
+		}
+		if _, err := ReviewEvidenceOutputs(wf, node); err != nil {
+			return err
+		}
+		for _, hidden := range node.ReviewEvidence {
+			for _, visible := range node.ReviewDocuments {
+				if hidden == visible {
+					return fmt.Errorf("审核节点 %q 的同一原件不能同时作为展示文档和内部证据", node.ID)
+				}
+			}
+		}
+		if len(node.ReviewDocuments) > 0 {
+			if sources[node.ReviewSource] {
+				return fmt.Errorf("审核收件节点 %q 只能绑定一个原件审批，请为不同审批使用独立收件节点", node.ReviewSource)
+			}
+			sources[node.ReviewSource] = true
+		}
+	}
+	return nil
 }
 
 type WorkflowEdge struct {
@@ -226,6 +359,11 @@ type WorkflowSharing struct {
 }
 
 type WorkflowDefinition struct {
+	Inputs     []WorkflowInput    `json:"inputs,omitempty"`
+	CopyOrigin *CatalogCopyOrigin `json:"copyOrigin,omitempty"`
+	// BuiltinOrigin identifies an installed bundle or its private project copy.
+	// Catalog writes preserve this provenance; it is not an authorization grant.
+	BuiltinOrigin     *BuiltinOrigin        `json:"builtinOrigin,omitempty"`
 	GroupSOPHandoff   *GroupSOPHandoff      `json:"groupSopHandoff,omitempty"`
 	GroupCompletion   *GroupCompletion      `json:"groupCompletion,omitempty"`
 	GroupMembers      []string              `json:"groupMembers,omitempty"`
@@ -248,7 +386,15 @@ type WorkflowDefinition struct {
 	Owner             string                `json:"owner,omitempty"`
 	Tags              []string              `json:"tags,omitempty"`
 	Description       string                `json:"description"`
-	SandboxProfileID  string                `json:"sandboxProfileId"`
+	// RequiresIssue routes execution through a saved requirement and its
+	// confirmation/preflight path. ExecutionSummary is display text only.
+	RequiresIssue    bool   `json:"requiresIssue,omitempty"`
+	ExecutionSummary string `json:"executionSummary,omitempty"`
+	// Empty preserves the platform's existing repository behavior.
+	RepositoryPolicy                  string `json:"repositoryPolicy,omitempty"` // required, optional, none
+	RepositoryReadOnly                bool   `json:"repositoryReadOnly,omitempty"`
+	RequirePrivateProjectDependencies bool   `json:"requirePrivateProjectDependencies,omitempty"`
+	SandboxProfileID                  string `json:"sandboxProfileId"`
 	// AutoSelectSandbox resolves a sandbox for each new run in its target project.
 	AutoSelectSandbox bool `json:"autoSelectSandbox,omitempty"`
 	// BrowserVerification opts LOOP agents into preparing the built-in browser.
@@ -284,6 +430,12 @@ type WorkflowDefinition struct {
 	// RoutingRoleFingerprints records the role definitions of artifact-routing
 	// nodes when a Run starts or explicitly refreshes its SOP.
 	RoutingRoleFingerprints map[string]string `json:"routingRoleFingerprints,omitempty"`
+}
+
+type BuiltinOrigin struct {
+	Bundle string `json:"bundle"`
+	Source string `json:"source"`
+	Group  string `json:"group,omitempty"`
 }
 
 // UnmarshalJSON migrates the pre-workflow-sandbox shape while the legacy node

@@ -19,7 +19,7 @@ import (
 )
 
 func TestSOPPreflightChecksSelectedRunnerBeforeStarting(t *testing.T) {
-	store, err := repo.OpenTest()
+	store, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,17 +146,9 @@ func TestCodexSandboxPreflight(t *testing.T) {
 		return domain.RunnerWorkspaceResponse{Status: 200, Payload: []byte(payload)}, nil
 	}
 	for _, tc := range []struct{ data, reason string }{
-		{`{"version":"0.171.0"}`, "实测 0.171.0"}, {`{"version":"0.177.3"}`, "版本过低"}, {`{"version":"0.177.4"}`, ""}, {`{"version":"0.180.0"}`, ""},
-		{`{"version":"0.177.4-never-expose"}`, "版本未知"}, {`{"version":"0.190.0","missingImage":true}`, "镜像未就绪"}, {`{"version":"0.180.0"`, "版本未知"}, {"offline", "版本未知"}, {"{}", "版本未知"},
-		{`{"buildNeeded":true}`, ""}, {`{"missingImage":true}`, "镜像未就绪"}, {`{"buildNeeded":true,"missingImage":true}`, "版本未知"},
-		{`{"buildNeeded":true,"version":"0.180.0"}`, "版本未知"}, {`{"buildNeeded":false}`, "版本未知"},
-		{`{"buildNeeded":true,"buildNeeded":true}`, "版本未知"}, {`{"buildNeeded":"true"}`, "版本未知"},
-		{`{"buildNeeded":true`, "版本未知"}, {`{"installNeeded":true}`, ""},
-		{`{"installNeeded":true,"buildNeeded":true}`, "版本未知"}, {`{"installNeeded":false}`, "版本未知"},
-		{`{"installNeeded":true,"version":"0.180.0"}`, "版本未知"}, {`{"installNeeded":true,"missingImage":true}`, "版本未知"},
-		{`{"installNeeded":true,"installNeeded":true}`, "版本未知"}, {`{"InstallNeeded":true}`, "版本未知"},
-		{`{"installNeeded":true,"installNeeded":false,"version":"0.180.0"}`, "版本未知"},
-		{`{"version":"0.180.0","buildNeeded":true,"buildNeeded":null}`, "版本未知"},
+		{`{"version":"0.171.0"}`, ""}, {`{"version":"0.177.3"}`, ""}, {`{"version":"0.177.4"}`, ""}, {`{"version":"0.180.0"}`, ""},
+		{`{"version":"custom-never-expose"}`, ""}, {`{"executable":true}`, ""}, {`{"failure":"sandbox_cli_missing"}`, "未找到"},
+		{`{"version":"0.190.0","missingImage":true}`, "镜像未就绪"}, {`{"version":"0.180.0"`, "可执行"}, {"offline", "可执行"}, {"{}", "可执行"},
 	} {
 		payload = tc.data
 		prior := calls
@@ -164,19 +156,26 @@ func TestCodexSandboxPreflight(t *testing.T) {
 		if prior+1 != calls {
 			t.Fatalf("unprobed child: %v", err)
 		}
+		if strings.Contains(tc.data, `"missingImage":true`) {
+			check, checkErr := f.e.PreflightSOPRun(t.Context(), parent.ID, nil, ec)
+			if err != nil || checkErr != nil || !strings.Contains(strings.Join(check.Warnings, " "), "确认启动后") {
+				t.Fatalf("cold read preview: %+v, %v", check, checkErr)
+			}
+			continue
+		}
 		if tc.reason == "" {
 			if err != nil {
 				t.Fatal(err)
 			}
 			continue
 		}
-		if err == nil || !strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), "0.177.4") || strings.Contains(err.Error(), "never-expose") {
+		if err == nil || !strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), "0.177.4") || strings.Contains(err.Error(), "never-expose") {
 			t.Errorf("unexpected blocker: %v", err)
 		}
 	}
-	payload = `{"version":"0.171.0"}`
+	payload = `{"failure":"sandbox_cli_missing"}`
 	for _, target := range []domain.TelemetryContext{ec, f.ec} {
-		if _, err := f.e.StartWithRepositories(t.Context(), parent.ID, "", nil, target); err == nil || !strings.Contains(err.Error(), "实测 0.171.0") {
+		if _, err := f.e.StartWithRepositories(t.Context(), parent.ID, "", nil, target); err == nil || !strings.Contains(err.Error(), "未找到") {
 			t.Fatalf("start: %v", err)
 		}
 	}
@@ -184,7 +183,7 @@ func TestCodexSandboxPreflight(t *testing.T) {
 		t.Fatal("preflight persisted a run")
 	}
 	prior := calls
-	if _, err := f.e.StartConversationWorkspace("unrelated", ec, repo.GenericDockerSandboxID); err != nil {
+	if _, err := f.e.StartConversationWorkspace("unrelated", ec, f.wf.SandboxProfileID); err != nil {
 		t.Fatal(err)
 	}
 	other := child
@@ -230,8 +229,8 @@ func TestCodexSandboxPreflight(t *testing.T) {
 	if err := worker.preflightCodex(t.Context(), child, run.WorkflowSnapshot.SandboxSnapshot, inherited, nil); err == nil {
 		t.Fatal("unbound worker probe accepted")
 	}
-	payload = `{"version":"0.171.0"}`
-	if err := f.e.RetryContext(t.Context(), run.ID, "do", "", ""); err == nil || !strings.Contains(err.Error(), "实测 0.171.0") {
+	payload = `{"failure":"sandbox_cli_missing"}`
+	if err := f.e.RetryContext(t.Context(), run.ID, "do", "", ""); err == nil || !strings.Contains(err.Error(), "未找到") {
 		t.Fatalf("retry: %v", err)
 	}
 	if f.state(run.ID, "failed").Revision != before.Revision {

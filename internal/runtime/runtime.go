@@ -94,6 +94,7 @@ type ProviderCredential struct {
 }
 
 type InvocationOptions struct {
+	Prototype             *domain.PrototypeBinding
 	CodexMCPPolicy        *domain.CodexMCPPolicy
 	stdioBindings         map[string]map[string]string
 	projectEnvNames       []string
@@ -103,14 +104,14 @@ type InvocationOptions struct {
 	NodeID                string
 	ResumeSessionID       string
 	GateResultPath        string
-	ReviewDraftKind       string
 	Repositories          []domain.RepositoryContext
 	RunnerLogin           bool
 	CodexContextWindow    int64
 	// BrowserMCP is resolved on the executing host, never sent to a runner.
 	BrowserMCP *domain.MCPServerDefinition `json:"-"`
 	// Only the executing Runner can attach the task-local, isolated browser.
-	prototype *domain.MCPServerDefinition
+	prototype      *domain.MCPServerDefinition
+	prototypeToken string
 	// DisableBrowser skips automatic browser provisioning for this invocation.
 	DisableBrowser bool
 }

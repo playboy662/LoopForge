@@ -32,7 +32,7 @@ func TestConversationSOPDispatchUsesBoundWorkspace(t *testing.T) {
 				setTestDispatchRepository(t, h.repo, "workbench")
 			}
 			wf := domain.WorkflowDefinition{
-				ID: "handoff-sop", Name: "LOOP", ProjectID: "workbench", SandboxProfileID: repo.TestNativeSandboxID,
+				ID: "handoff-sop", Name: "LOOP", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench"),
 				Nodes: []domain.WorkflowNode{{ID: "check", Name: "Check", Type: "command", Command: "true"}},
 			}
 			if err := h.repo.PutWorkflow(wf); err != nil {

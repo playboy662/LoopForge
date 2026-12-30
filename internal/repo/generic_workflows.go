@@ -1,39 +1,6 @@
 package repo
 
-import (
-	"slices"
-
-	"agentflow/internal/domain"
-)
-
-const (
-	GenericFullDeliveryWorkflowID = "generic-full-delivery"
-	DeliveryProductID             = GenericFullDeliveryWorkflowID + "-product"
-	DeliveryArchitectureID        = GenericFullDeliveryWorkflowID + "-architecture"
-	DeliveryDevelopmentID         = GenericFullDeliveryWorkflowID + "-development"
-	DeliveryTestingTemplateID     = GenericFullDeliveryWorkflowID + "-testing"
-	DeliveryAcceptanceID          = GenericFullDeliveryWorkflowID + "-delivery"
-)
-
-func IsFullDelivery(w domain.WorkflowDefinition) bool {
-	return w.Generic && w.ID == GenericFullDeliveryWorkflowID || slices.Contains(w.Tags, "generic-source:"+GenericFullDeliveryWorkflowID)
-}
-
-func IsDeliveryStage(id string) bool {
-	switch id {
-	case DeliveryProductID, DeliveryArchitectureID, DeliveryDevelopmentID, DeliveryTestingTemplateID, DeliveryAcceptanceID:
-		return true
-	}
-	return false
-}
-
-func isLegacyDelivery(id string) bool {
-	switch id {
-	case GenericBackendDeliveryWorkflowID, GenericProductDeliveryWorkflowID, GenericFrontendDeliveryWorkflowID, issueFixWorkflowID:
-		return true
-	}
-	return false
-}
+import "agentflow/internal/domain"
 
 // GenericBackendDeliveryWorkflowID is the stable identifier of the platform
 // backend delivery LOOP stored in generic_templates.
@@ -110,10 +77,16 @@ const (
 // Workflow/Agent catalog lookups as a custom LOOP. The Generic flag on the
 // workflow payload is only a marker for listing and clone/edit policy.
 type GenericTemplate struct {
-	Workflow domain.WorkflowDefinition
-	Agents   []domain.AgentDefinition
-	Rules    []domain.RuleDefinition
-	Skills   []domain.SkillDefinition
+	// SkillFiles keeps the complete template-owned binary snapshot. Older
+	// templates omit it and retain their existing text-only copy behavior.
+	SkillFiles map[string][]SkillFileInput `json:",omitempty"`
+	Workflow   domain.WorkflowDefinition
+	Agents     []domain.AgentDefinition
+	Rules      []domain.RuleDefinition
+	Skills     []domain.SkillDefinition
+	// Sandboxes are template-owned recipes, copied with the same dependency
+	// closure as roles and skills rather than installed into a project by ID.
+	Sandboxes []domain.SandboxProfile `json:",omitempty"`
 	// VerdictGateSeedVersion is retained so stored blobs keep decoding.
 	VerdictGateSeedVersion int
 	// PlaybookSeedVersion is retained so stored blobs keep decoding.

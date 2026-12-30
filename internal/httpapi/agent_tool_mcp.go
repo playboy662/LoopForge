@@ -461,13 +461,6 @@ func (h *agentToolGateway) dispatch(ctx context.Context, session *AgentToolSessi
 			if !assistantPlatformToolAllowed(session.ExecMode, tool.UpstreamName) {
 				return "", fmt.Errorf("%s 不可在当前审批模式下直接调用：请把该操作连同完整参数放入 drafts（每轮 1 个，删除类需先自查引用并携带目标 id）供用户确认后执行", tool.UpstreamName)
 			}
-			if !session.sopDesigner() && (tool.UpstreamName == "issues_dispatch" || tool.UpstreamName == "runs_start" || tool.UpstreamName == "issues_save") {
-				input := assistantToolInput(assistantMCPCall{Server: "agentflow", Tool: tool.UpstreamName, Arguments: args})
-				body, _ := input.Body.(map[string]any)
-				if deliveryWorkflow(h.assistant().deliveryTarget(tool.UpstreamName, input.Path["id"], body)) {
-					return "", fmt.Errorf("请使用 submit_assistant_reply 提交交付范围确认卡，不能直接保存或执行")
-				}
-			}
 			ctx = withAssistantExecMode(ctx, session.ExecMode)
 		} else if !agentToolNameAllowed(session.Mode, "agentflow", tool.UpstreamName) {
 			return "", errAgentToolForbidden

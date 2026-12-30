@@ -122,14 +122,15 @@ function syncPreviewBuildGraph(){
 function flowReadOnly(wf=state.workflow){
   if(state.workflowViewOnly||!wf||wf.status==='archived')return true;
   if(catalogGeneric(wf))return !isPlatformAdmin();
-  return catalogForeign(wf.projectId)||!issueProjectWritable(wf.projectId);
+  if(catalogSharedAdmin(wf))return false;
+  return !!wf.shared||catalogForeign(wf.projectId)||!issueProjectWritable(wf.projectId);
 }
 function flowReadOnlyReason(wf=state.workflow){
   if(!wf)return '先选择或新建一条 LOOP';
   if(state.workflowViewOnly)return lfT('正在查看流程定义，只读','Viewing workflow definition (read-only)');
   if(wf.status==='archived')return lfT('请从已归档列表恢复此 LOOP','Restore this LOOP from the Archived list');
   if(catalogGeneric(wf))return lfT('通用模板为只读，请先「复制到本项目」再修改','Copy this built-in template to your project to edit it');
-  if(catalogForeign(wf.projectId))return lfT('这是其他项目的共享 LOOP，请先复制到本项目再改','Copy this shared LOOP to your project to edit it');
+  if(wf.shared||catalogForeign(wf.projectId))return lfT('共享 LOOP 请先复制到本项目再改','Copy this shared LOOP to your project to edit it');
   return lfT('此项目仅可查看','Read-only access to this project');
 }
 function flowStatusPill(wf){
@@ -150,7 +151,7 @@ function missingWorkflowRoles(workflow){
 function prepareWorkflowCopy(workflow,forceRefresh=false){
   replaceCatalogItem('workflow',workflow);
   const bindings=(workflow.nodes||[]).filter(node=>node.type==='agent'&&node.agentId&&!isPreviewBuildNode(node.id));
-  if(bindings.length&&(forceRefresh||missingWorkflowRoles(workflow).length))copiedWorkflowRoleChecks.set(workflow.id,{status:'loading'});
+  if(bindings.length&&(forceRefresh||missingWorkflowRoles(workflow).length)||adoptedWorkflowNeedsCatalog(workflow))copiedWorkflowRoleChecks.set(workflow.id,{status:'loading'});
 }
 // A LOOP copied outside this page (by the AI assistant, in another tab or by
 // another member) binds roles created after the role catalog was loaded, and
@@ -276,9 +277,20 @@ function renderFlowHeader(){
 function renderWorkflowMeta(){
   const workflows=catalogWorkflows();
   const wf=state.workflow;
+  renderWorkflowInputs(wf);
   const browserVerification=$('#workflowBrowserVerification');
   browserVerification.checked=!!wf?.browserVerification;
   browserVerification.disabled=flowReadOnly(wf);
+  const repositoryPolicy=$('#workflowRepositoryPolicy');
+  if(repositoryPolicy){repositoryPolicy.value=wf?.repositoryPolicy||'';repositoryPolicy.disabled=flowReadOnly(wf)}
+  const repositoryReadOnly=$('#workflowRepositoryReadOnly');
+  if(repositoryReadOnly){repositoryReadOnly.checked=!!wf?.repositoryReadOnly;repositoryReadOnly.disabled=flowReadOnly(wf)}
+  const privateDependencies=$('#workflowPrivateDependencies');
+  if(privateDependencies){privateDependencies.checked=!!wf?.requirePrivateProjectDependencies;privateDependencies.disabled=flowReadOnly(wf)}
+  const requiresIssue=$('#workflowRequiresIssue');
+  if(requiresIssue){requiresIssue.checked=!!wf?.requiresIssue;requiresIssue.disabled=flowReadOnly(wf)}
+  const executionSummary=$('#workflowExecutionSummary');
+  if(executionSummary){executionSummary.value=wf?.executionSummary||'';executionSummary.disabled=flowReadOnly(wf)}
   if(typeof renderWorkflowProjectCredentials==='function')renderWorkflowProjectCredentials(wf);
   // Generic templates and an unsaved AI draft are not in the project LOOP list.
   // Keep the open workflow selected while it is being previewed.
@@ -307,6 +319,38 @@ function renderWorkflowMeta(){
   const pill=$('#flowSettingsPill');if(pill)pill.textContent=flowStatusPill(wf).label;
   renderFlowHeader();
   if(typeof flowPalette!=='undefined')flowPalette.render();
+}
+
+function renderWorkflowInputs(wf){
+  const host=$('#workflowInputEditor'),add=$('#workflowInputAdd');
+  if(!host||!add)return;
+  const ro=flowReadOnly(wf);add.disabled=ro||!wf;
+  add.onclick=()=>{if(flowReadOnly()||!state.workflow)return;const items=state.workflow.inputs||(state.workflow.inputs=[]);let n=1;while(items.some(x=>x.name===`input${n}`))n++;items.push({name:`input${n}`,workflowId:'',artifacts:[]});dirty();renderWorkflowInputs(state.workflow)};
+  const items=wf?.inputs||[],sources=catalogWorkflows().filter(x=>x.id!==wf?.id);
+  host.innerHTML=items.map((item,i)=>{
+    const source=sources.find(x=>x.id===item.workflowId),outputs=[];
+    for(const node of source?.nodes||[])for(const out of [...(node.artifactOutputs||[]),...(node.workspaceExecution?.artifactOutputs||[])])if(!outputs.some(x=>x.nodeId===node.id&&x.name===out.name))outputs.push({nodeId:node.id,name:out.name,label:`${node.name||node.id} / ${out.name}`});
+    return `<div class="flow-field-wrap" data-input-group="${i}">
+      <label class="flow-field-label">输入组标识 <input class="input" data-input-name value="${escapeHTML(item.name||'')}" ${ro?'disabled':''}></label>
+      <label class="flow-field-label">来源流程 <select class="select" data-input-workflow ${ro?'disabled':''}><option value="">选择来源流程</option>${sources.map(x=>`<option value="${escapeHTML(x.id)}" ${x.id===item.workflowId?'selected':''} data-i18n-skip>${escapeHTML(x.name)}</option>`).join('')}</select></label>
+      <label class="flow-field-label">来源原件审批 <select class="select" data-input-approval ${ro?'disabled':''}><option value="">只要求来源成功</option>${(source?.nodes||[]).filter(n=>n.type==='approval'&&n.reviewDocuments?.length).map(n=>`<option value="${escapeHTML(n.id)}" ${n.id===item.approvalNodeId?'selected':''} data-i18n-skip>${escapeHTML(n.name||n.id)}</option>`).join('')}</select></label>
+      ${outputs.map((out,k)=>{const selected=item.artifacts?.find(x=>x.nodeId===out.nodeId&&x.name===out.name);return `<label class="flow-field-label"><input type="checkbox" data-input-file="${k}" data-node="${escapeHTML(out.nodeId)}" data-name="${escapeHTML(out.name)}" ${selected?'checked':''} ${ro?'disabled':''}>${escapeHTML(out.label)}${selected?` <input class="input" data-input-alias="${k}" data-node="${escapeHTML(out.nodeId)}" data-name="${escapeHTML(out.name)}" aria-label="输入文件别名" value="${escapeHTML(selected.as||'')}" ${ro?'disabled':''}>`:''}</label>`}).join('')}
+      ${items.slice(0,i).map(prior=>`<label class="flow-field-label"><input type="checkbox" data-input-match="${escapeHTML(prior.name)}" ${item.matchInputs?.includes(prior.name)?'checked':''} ${ro?'disabled':''}>来源必须使用同一 ${escapeHTML(prior.name)} 原件</label>`).join('')}
+      <button type="button" class="btn ghost" data-input-remove ${ro?'disabled':''}>删除输入组</button>
+    </div>`;
+  }).join('');
+  host.onchange=e=>{
+    if(flowReadOnly())return;
+    const el=e.target,card=el.closest('[data-input-group]'),index=Number(card?.dataset.inputGroup),item=state.workflow?.inputs?.[index];if(!item)return;
+    if(el.matches('[data-input-name]')){const before=item.name;item.name=el.value;for(const later of state.workflow.inputs.slice(index+1))later.matchInputs=(later.matchInputs||[]).map(x=>x===before?item.name:x)}
+    if(el.matches('[data-input-workflow]')){item.workflowId=el.value;item.artifacts=[];delete item.approvalNodeId}
+    if(el.matches('[data-input-approval]'))item.approvalNodeId=el.value;
+    if(el.matches('[data-input-file]')){item.artifacts=(item.artifacts||[]).filter(x=>x.nodeId!==el.dataset.node||x.name!==el.dataset.name);if(el.checked)item.artifacts.push({nodeId:el.dataset.node,name:el.dataset.name,as:el.dataset.name.replace(/[\s/\\?#%]/g,'-')})}
+    if(el.matches('[data-input-alias]')){const file=item.artifacts.find(x=>x.nodeId===el.dataset.node&&x.name===el.dataset.name);if(file)file.as=el.value}
+    if(el.matches('[data-input-match]')){item.matchInputs=(item.matchInputs||[]).filter(x=>x!==el.dataset.inputMatch);if(el.checked)item.matchInputs.push(el.dataset.inputMatch)}
+    dirty();renderWorkflowInputs(state.workflow);
+  };
+  host.onclick=e=>{const button=e.target.closest('[data-input-remove]');if(!button||flowReadOnly())return;const i=Number(button.closest('[data-input-group]').dataset.inputGroup),name=state.workflow.inputs[i].name;state.workflow.inputs.splice(i,1);for(const input of state.workflow.inputs)input.matchInputs=(input.matchInputs||[]).filter(x=>x!==name);dirty();renderWorkflowInputs(state.workflow)};
 }
 async function syncWorkflowFromServer(id,{applyIfClean=true}={}){
   if(!id)return null;
@@ -343,7 +387,11 @@ function boundWorkflowStage(id){
     (state.workflowStages?.id===state.workflow?.id?state.workflowStages?.items.find(w=>w.id===id):null);
 }
 function sopWorkflowChoices(exceptId){
-  return catalogWorkflows().filter(w=>w.id&&w.id!==exceptId&&w.status!=='archived'&&!w.disabled);
+  if(state.workflow?.shared){
+    const retained=new Set((state.workflow.nodes||[]).filter(node=>node.type==='sop').map(node=>node.sopWorkflowId));
+    return (state.data?.workflows||[]).filter(w=>w.id&&w.id!==exceptId&&!catalogGeneric(w)&&(retained.has(w.id)||w.shared&&!w.disabled&&w.status!=='archived'));
+  }
+  return runnableWorkflowOptions().filter(w=>w.id&&w.id!==exceptId);
 }
 function sopDeclaredArtifacts(wf){
   const seen=new Set(),out=[];
@@ -1026,8 +1074,8 @@ function artifactRowsHTML(n){
         <label class="toggle-mini"><input type="checkbox" data-ak="required" ${a.required?'checked':''}> 必需</label></footer>
     </article>`).join('')||'<p class="empty-inline">还没有产物。点下面添加一项即可。</p>';
 }
-function bindArtifactRows(host,n){
-  const box=host.querySelector('#artifactContractRows');if(!box)return;
+function bindArtifactRows(host,n,selector='#artifactContractRows'){
+  const box=host.querySelector(selector);if(!box)return;
   box.querySelectorAll('[data-artifact-row]').forEach(row=>row.querySelectorAll('[data-ak]').forEach(el=>el.oninput=el.onchange=()=>{
     const art=n.artifactOutputs[Number(row.dataset.artifactRow)];
     const value=el.dataset.ak==='required'?el.checked:el.value;
@@ -1044,7 +1092,7 @@ function bindArtifactRows(host,n){
   }));
   box.querySelectorAll('[data-remove-artifact]').forEach(el=>el.onclick=()=>{
     n.artifactOutputs.splice(Number(el.dataset.removeArtifact),1);
-    box.innerHTML=artifactRowsHTML(n);bindArtifactRows(host,n);dirty();
+    box.innerHTML=artifactRowsHTML(n);bindArtifactRows(host,n,selector);dirty();
   });
 }
 function listEditorHTML(items, placeholder){
@@ -1289,10 +1337,12 @@ function renderAgentAssetsPanel(a){
   const d=ensureAgentDraft(a);
   const generic=catalogGeneric(state.workflow);
   const col=(title,sub,name,items,selected)=>{
-    const vis=name==='mcpServers'?(generic?(items||[]):visibleMCPAssets(items)):(name==='rules'||name==='skills'?(items||[]).filter(item=>catalogVisible(item.projectId,item.shared)):visibleAssets(items));
     const bound=new Set(selected||[]);
+    const source=generic||a.shared;
+    const usable=item=>source?(generic||item.shared):item.projectId===a.projectId&&!item.shared;
+    const vis=name==='mcpServers'?(generic?(items||[]):visibleMCPAssets(items)):(items||[]).filter(item=>usable(item)||bound.has(item.id)).map(item=>({...item,disabled:item.disabled||!usable(item)}));
     const picked=vis.filter(item=>bound.has(item.id)).length;
-    const empty=name==='mcpServers'?(generic?'通用模板绑定市场别名（如 github），运行时落到当前项目已安装的 MCP':'这个项目或你的个人范围还没有 MCP，先到「MCP 管理」里添加'):name==='rules'?'这个项目还没有可用规则，先到「规则管理」里添加或共享':name==='skills'?'这个项目还没有可用技能，先到「技能管理」里添加或共享':'这个项目还没有此类配置，先到「沙箱管理」里添加';
+    const empty=name==='mcpServers'?(generic?'通用模板绑定市场别名（如 github），运行时落到当前项目已安装的 MCP':'这个项目或你的个人范围还没有 MCP，先到「MCP 管理」里添加'):name==='rules'?'这个项目还没有可用规则，先复制或新建本项目规则':name==='skills'?'这个项目还没有可用技能，先复制或新建本项目技能':'这个项目还没有此类配置，先到「沙箱管理」里添加';
     return `<div class="as-asset-col"><div class="as-asset-col-head"><b>${title}</b><span>${sub}${picked?` · 已选 ${picked}`:''}</span></div><div class="as-asset-search"><span>⌕</span><input type="search" data-asset-filter="${name}" placeholder="搜索名称…"></div><div class="as-asset-list" data-asset-list="${name}">${vis.map(x=>`<label class="as-asset-item"><input type="checkbox" name="${name}" value="${escapeHTML(x.id)}" ${bound.has(x.id)?'checked':''}${x.disabled?(bound.has(x.id)?' data-remove-only':' disabled'):''}><div><b>${escapeHTML(x.name)}${x.disabled?(bound.has(x.id)?lfT(' · 已禁用，仅可解除绑定',' · Disabled, remove only'):lfT(' · 已禁用',' · Disabled')):''}</b><small>${escapeHTML(x.description||x.id)}${x.shared&&x.projectId!==state.projectFilter?' · 共享':''}</small></div></label>`).join('')||`<div class="as-empty">${empty}</div>`}</div></div>`};
   host.innerHTML=`<section class="as-section-block as-platform-mcp-section"><div class="as-section-head"><b>平台能力</b><small>独立开关，不占用 MCP 列表</small></div><label class="as-switch-row"><span><b>接入平台 MCP（数字员工）</b><small>${lfT('开启后，这个角色运行时通过平台 MCP（agentflow-platform）直接调用平台侧功能：需求、任务、运行、项目等平台操作。','Lets this role work with requirements, tasks, runs, and projects through platform MCP (agentflow-platform).')}</small></span><input type="checkbox" name="platformMcp" ${d.platformMcp?'checked':''} role="switch"></label><label class="as-switch-row"><span><b>接入我的知识库</b><small>开启后，在 SOP 节点运行或对话 @角色 时自动挂载当前执行人已启用的个人知识库连接器作为默认保底（只读检索并标注引用来源），若节点同时关联了知识库则自动取并集。</small></span><input type="checkbox" name="knowledgeBase" ${d.knowledgeBase?'checked':''} role="switch"></label></section><div class="as-assets">${col('必须遵守','规则','rules',state.data.rules,d.rules)}${col('怎么干活','技能','skills',state.data.skills,d.skills)}${col('外部工具','MCP','mcpServers',generic?genericTemplateMCPOptions(d.mcpServers):state.data.mcpServers,d.mcpServers)}</div><section class="as-section-block as-hook-section"><div class="as-section-head"><b>运行时 Hook</b><small>在工具调用前后插一段脚本，比如拦危险命令。一般可以先不配。</small></div><div id="agentHookPanel"></div></section>`;
   host.querySelectorAll('[data-asset-filter]').forEach(input=>input.oninput=()=>{const q=input.value.trim().toLowerCase();input.closest('.as-asset-col').querySelectorAll('.as-asset-item').forEach(row=>row.hidden=!!q&&!row.textContent.toLowerCase().includes(q))});
@@ -1408,6 +1458,19 @@ function agentBindCard(n){
   const model=nodeModelLabel(n,agent)||'未选模型';
   return `<div class="fd-field"><label>这个步骤用哪个角色</label><select class="select" data-p="agentId">${opts}</select>${disabledAlert}<p class="prop-hint">${hint}</p></div>
     <div class="fd-role"><div class="fd-role-h"><span class="fd-tile" style="--tint:${flowPalette.roleTint(agent.id)}">${escapeHTML(flowPalette.initial(agent.name))}</span><span class="fd-role-t"><b>${escapeHTML(agent.name)}${agent.disabled?` · ${escapeHTML(lfT('已禁用','Disabled'))}`:''}</b><small>${escapeHTML(taskHint)}</small></span>${boundRoleLink(agent)}</div><div class="fd-stats"><div title="${escapeHTML(model)}"><b class="txt">${escapeHTML(model)}</b><small>模型</small></div><div><b>${arts.length}</b><small>产物</small></div><div><b>${gates.length}</b><small>门禁</small></div><div><b>${agent.loop?.enabled?`${agent.loop.maxIterations||1} 轮`:'单轮'}</b><small>Loop</small></div></div></div>`;
+}
+function flowReviewDocumentPane(n){
+  if(n.type!=='approval')return '';
+  const upstream=new Set();
+  const visit=id=>{for(const edge of state.workflow.edges||[])if(edge.target===id&&!upstream.has(edge.source)){upstream.add(edge.source);visit(edge.source)}};
+  visit(n.id);upstream.delete(n.id);
+  const nodes=(state.workflow.nodes||[]).filter(node=>upstream.has(node.id));
+  const options=nodes.map(node=>`<option value="${escapeHTML(node.id)}" ${n.reviewSource===node.id?'selected':''}>${escapeHTML(node.name||node.id)}</option>`).join('');
+  const selected=n.reviewDocuments||[],evidence=n.reviewEvidence||[];
+  const files=nodes.flatMap(node=>(node.artifactOutputs||[]).filter(a=>reviewDocumentType(a.path,a.mediaType)&&node.executionScope!=='repositories').map(a=>
+    `<label class="fd-check"><input type="checkbox" data-review-node="${escapeHTML(node.id)}" data-review-name="${escapeHTML(a.name)}" ${selected.some(ref=>ref.nodeId===node.id&&ref.name===a.name)?'checked':''}><span>${escapeHTML(node.name||node.id)} · ${escapeHTML(a.name)}${a.required?'':'（可选产物）'}</span></label>`));
+  const internal=nodes.flatMap(node=>(node.artifactOutputs||[]).filter(a=>node.executionScope!=='repositories').map(a=>`<label class="fd-check"><input type="checkbox" data-review-evidence-node="${escapeHTML(node.id)}" data-review-name="${escapeHTML(a.name)}" ${evidence.some(ref=>ref.nodeId===node.id&&ref.name===a.name)?'checked':''}><span>${escapeHTML(node.name||node.id)} · ${escapeHTML(a.name)}${a.required?'':'（可选产物）'}</span></label>`));
+  return `<div class="fd-field"><label>审核收件来源</label><select class="select" data-p="reviewSource"><option value="">不使用原件清单</option>${options}</select></div><div class="fd-field"><label>送审原件</label>${files.join('')||'<p class="prop-hint">上游节点尚无可选文档产物。</p>'}</div><div class="fd-field"><label>内部校验证据</label>${internal.join('')}</div>`;
 }
 function flowDrawerHead(n,kind,label){
   const agent=kind==='agent'?workflowAgent(n.agentId):null;
@@ -1535,6 +1598,67 @@ function flowRoutingPane(n){
   }).join('');
   return `<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">分支与汇合</span></div><div class="fd-sec-b"><div class="fd-field"><label>汇合规则</label><select class="select" data-p="joinRule"><option value="" ${!n.joinRule||n.joinRule==='all_success'?'selected':''}>全部上游成功</option><option value="none_failed_min_one_success" ${n.joinRule==='none_failed_min_one_success'?'selected':''}>至少一个成功，允许其他分支跳过</option></select>${warning}</div>${rows}${outgoing.length?`<div class="fd-field"><label>默认分支</label><select class="select" data-p="defaultTarget"><option value="">不设置</option>${options}</select><p class="prop-hint">默认分支应选择无条件连线；没有命中且未设置默认分支时节点失败。</p></div>`:''}${n.type==='script'?`<p class="prop-hint">${lfT('脚本通过环境变量 LOOPFORGE_ROUTE_FILE 指定的文件提交 JSON，例如 {"route":"small"}。','Scripts write routing JSON to the file in env var LOOPFORGE_ROUTE_FILE, e.g. {"route":"small"}.')}</p>`:''}</div></section>`;
 }
+function flowWorkspaceExecutionPane(n){
+  if(!['agent','script'].includes(n.type)||!['','optional','none'].includes(state.workflow?.repositoryPolicy||''))return '';
+  const c=n.workspaceExecution;
+  const body=`<label class="fd-check"><input type="checkbox" id="workspaceExecutionEnabled" ${c?'checked':''}>使用独立的无仓执行配置</label>`+(c?`
+    ${n.type==='script'?'<button type="button" class="script-editor-launch-btn" id="editWorkspaceScript">打开无仓脚本编辑器</button>':''}
+    ${n.type==='agent'?`<div class="fd-field"><label>无仓节点提示词</label><textarea class="input" id="workspaceNodePrompt" rows="5">${escapeHTML(c.nodePrompt||'')}</textarea></div>`:''}
+    <div id="workspaceArtifactRows">${artifactRowsHTML(c)}</div><button type="button" class="fd-btn ghost sm" id="addWorkspaceArtifact">增加无仓产物</button>`:'');
+  return flowFold('workspaceExecution','无仓执行',c?'已配置':'沿用节点配置',body,false);
+}
+function flowGitWriteScopes(){
+  const choices=[];
+  for(const input of state.workflow.inputs||[]){
+    if(input.approvalNodeId)for(const file of input.artifacts||[])choices.push({nodeId:'workflow-input-'+input.name,name:file.as,label:input.name+' / '+file.as});
+  }
+  for(const gate of state.workflow.nodes||[]){
+    if(gate.type==='approval')for(const ref of [...(gate.reviewDocuments||[]),...(gate.reviewEvidence||[])]){
+      if(!choices.some(item=>item.nodeId===ref.nodeId&&item.name===ref.name))choices.push({...ref,label:gate.name+' / '+ref.name});
+    }
+  }
+  return choices;
+}
+function flowGitWritePane(n){
+  if(n.type!=='script')return '';
+  const config=n.gitWrite,choices=flowGitWriteScopes();
+  const scope=config?.scope;
+  return flowFold('gitWrite','Git 写入',config?'已配置':'未声明',`<div class="fd-field"><label>写入目标</label><select class="select" id="gitWriteTarget"><option value="">未声明</option><option value="work" ${config?.target==='work'?'selected':''}>已绑定工作分支</option><option value="base" ${config?.target==='base'?'selected':''}>已绑定目标分支</option></select></div>${config?`<div class="fd-field"><label>认证要求</label><select class="select" id="gitWriteCredentialPolicy"><option value="" ${!config.credentialPolicy?'selected':''}>沿用仓库认证</option><option value="http-token" ${config.credentialPolicy==='http-token'?'selected':''}>本轮有效 HTTP 令牌</option></select></div><div class="fd-field"><label>已审仓库范围</label><select class="select" id="gitWriteScope"><option value="">请选择原件</option>${choices.map((item,index)=>`<option value="${index}" ${scope?.nodeId===item.nodeId&&scope?.name===item.name?'selected':''}>${escapeHTML(item.label)}</option>`).join('')}</select></div>`:''}`,false);
+}
+function bindGitWritePane(host,n){
+  const target=host.querySelector('#gitWriteTarget');if(!target)return;
+  target.onchange=()=>{
+    flowHistory.record();
+    if(target.value)n.gitWrite={...n.gitWrite,target:target.value,scope:n.gitWrite?.scope||{nodeId:'',name:''}};else delete n.gitWrite;
+    dirty();renderProperties();
+  };
+  const credentialPolicy=host.querySelector('#gitWriteCredentialPolicy');
+  if(credentialPolicy)credentialPolicy.onchange=()=>{flowHistory.record();if(credentialPolicy.value)n.gitWrite.credentialPolicy=credentialPolicy.value;else delete n.gitWrite.credentialPolicy;dirty()};
+  const scope=host.querySelector('#gitWriteScope');if(!scope)return;
+  scope.onchange=()=>{
+    const choice=scope.value===''?null:flowGitWriteScopes()[Number(scope.value)];
+    flowHistory.record();n.gitWrite.scope=choice?{nodeId:choice.nodeId,name:choice.name}:{nodeId:'',name:''};dirty();
+  };
+}
+function bindWorkspaceExecution(host,n){
+  const enabled=host.querySelector('#workspaceExecutionEnabled');
+  if(!enabled)return;
+  enabled.onchange=()=>{
+    flowHistory.record();
+    if(enabled.checked)n.workspaceExecution={scriptLanguage:n.scriptLanguage||'shell',script:n.script||'',nodePrompt:n.nodePrompt||'',artifactOutputs:clone(n.artifactOutputs||[])};
+    else delete n.workspaceExecution;
+    dirty();renderProperties();
+  };
+  const c=n.workspaceExecution;if(!c)return;
+  host.querySelector('#editWorkspaceScript')?.addEventListener('click',()=>openCodeEditorModal({
+    title:`无仓脚本 · ${n.name||n.id}`,subtitle:'仅在无仓运行中执行',language:c.scriptLanguage||'shell',value:c.script||'',
+    onSave:(value,language)=>{flowHistory.record();c.script=value;c.scriptLanguage=language;dirty();renderProperties()}
+  }));
+  const prompt=host.querySelector('#workspaceNodePrompt');
+  if(prompt)prompt.oninput=()=>{c.nodePrompt=prompt.value;dirty()};
+  bindArtifactRows(host,c,'#workspaceArtifactRows');
+  host.querySelector('#addWorkspaceArtifact')?.addEventListener('click',()=>{c.artifactOutputs=c.artifactOutputs||[];c.artifactOutputs.push({name:'',path:'',mediaType:'text/markdown',required:true});dirty();renderProperties()});
+}
 function renderProperties(){
   const host=$('#properties');if(!host)return;
   const n=state.workflow?.nodes.find(node=>node.id===state.selectedNode);
@@ -1559,8 +1683,10 @@ function renderProperties(){
     const scriptCountText=scriptLines?`已编写 ${scriptLines} 行 (${n.scriptLanguage==='python'?'Python':'Shell'})`:'未配置 (点击编写)';
     const scriptPreview=scriptLines?`<div class="script-snippet-preview" id="previewScriptNodeEditor" title="点击在代码编辑器中修改"><code>${escapeHTML(n.script.slice(0, 120))}${n.script.length>120?'…':''}</code></div>`:'';
     const scriptPane=n.type==='script'?`<div class="fd-row2"><div class="fd-field"><label>脚本语言</label><select class="select" data-p="scriptLanguage"><option value="shell" ${n.scriptLanguage!=='python'?'selected':''}>Shell</option><option value="python" ${n.scriptLanguage==='python'?'selected':''}>Python</option></select></div><div class="fd-field"><label>执行范围</label><select class="select" data-p="executionScope"><option value="run" ${n.executionScope!=='repositories'?'selected':''}>Run 工作区</option><option value="repositories" ${n.executionScope==='repositories'?'selected':''}>每个代码仓库</option></select></div></div><div class="fd-field"><label>脚本内容</label><button type="button" class="script-editor-launch-btn btn-open-code-editor" id="openScriptNodeEditor"><span>${flowPalette.icon('code',14)} 打开代码编辑器编写脚本</span><span class="script-btn-badge">${scriptCountText}</span></button>${scriptPreview}<p class="prop-hint">逐仓库执行时会自动进入每个仓库根目录，无需手写 cd。</p></div>`:'';
-    const approvalPane=n.type==='approval'?`${flowApproverPane(n)}<div class="fd-field"><label>需要确认什么（可选）</label><textarea class="input" rows="4" data-p="taskPrompt" placeholder="例如：检查 MR 的改动范围和测试结果，确认可以上线">${escapeHTML(n.taskPrompt||'')}</textarea><p class="prop-hint">确认步骤会停在「待我确认」，批准后才继续；这段说明会和上下游一起展示给确认人。</p></div><label class="fd-check"><input type="checkbox" data-p="retainEnvironment" ${n.retainEnvironment?'checked':''}><span>等待确认期间保留运行环境</span></label><p class="prop-hint">用于实机验收，确认前保留服务及工作区，会持续占用环境资源。</p><div class="fd-field"><label>${lfT('当前连接','Current connections')}</label>${flowGateConnectionList(flowGateConnections(n))}<p class="prop-hint">${lfT('若希望门禁控制某一步，请在画布上把门禁连到对应的前后步骤。','Connect the gate to the appropriate steps to control when they run.')}</p></div>`:'';
+    const approvalPane=n.type==='approval'?`${flowApproverPane(n)}<label class="fd-check"><input type="checkbox" data-p="requireApprovers" ${n.requireApprovers?'checked':''}>必须指定本项目审批人或角色</label><div class="fd-field"><label>需要确认什么（可选）</label><textarea class="input" rows="4" data-p="taskPrompt" placeholder="例如：检查 MR 的改动范围和测试结果，确认可以上线">${escapeHTML(n.taskPrompt||'')}</textarea><p class="prop-hint">确认步骤会停在「待我确认」，批准后才继续；这段说明会和上下游一起展示给确认人。</p></div><label class="fd-check"><input type="checkbox" data-p="retainEnvironment" ${n.retainEnvironment?'checked':''}><span>等待确认期间保留运行环境</span></label><p class="prop-hint">用于实机验收，确认前保留服务及工作区，会持续占用环境资源。</p><div class="fd-field"><label>${lfT('当前连接','Current connections')}</label>${flowGateConnectionList(flowGateConnections(n))}<p class="prop-hint">${lfT('若希望门禁控制某一步，请在画布上把门禁连到对应的前后步骤。','Connect the gate to the appropriate steps to control when they run.')}</p></div>`:'';
     const nodePromptPane=n.type==='agent'?flowFold('nodePrompt','节点提示词','本节点额外要求',`<div class="fd-field"><label>${lfT('本节点补充提示词（可选）','Additional prompt for this step (optional)')}</label><textarea class="input" rows="4" data-p="nodePrompt" placeholder="${escapeHTML(lfT('例如：只检查登录限流相关代码，并补充边界测试','Example: Only check login rate-limiting code and add boundary tests'))}">${escapeHTML(n.nodePrompt||'')}</textarea><p class="prop-hint">${lfT('执行时会追加到角色 Prompt 后面；同一个角色可以在不同节点使用不同要求。','Appended after the role prompt at runtime; the same role can use different instructions on different steps.')}</p></div>`,false):'';
+    const prototypeOutputs=effectiveNodeArtifacts(n,workflowAgent(n.agentId)).filter(a=>a.mediaType==='text/html');
+    const prototypePane=n.type==='agent'?`<div class="fd-field"><label>${lfT('离线原型交互（可选）','Offline prototype interaction (optional)')}</label><select class="select" data-p="prototypeArtifact"><option value="">${lfT('未启用','Disabled')}</option>${n.prototypeArtifact&&!prototypeOutputs.some(a=>a.name===n.prototypeArtifact)?`<option value="${escapeHTML(n.prototypeArtifact)}" selected disabled>${escapeHTML(n.prototypeArtifact)} · ${lfT('产物不可用','Output unavailable')}</option>`:''}${prototypeOutputs.map(a=>`<option value="${escapeHTML(a.name)}" ${a.name===n.prototypeArtifact?'selected':''}>${escapeHTML(a.name)} · ${escapeHTML(a.path)}</option>`).join('')}</select><p class="prop-hint">${lfT('先声明 HTML 产物并启用流程的浏览器验证。选中后仅该文件可在断网工具中交互，具体验收要求由节点提示词和门禁定义。','Declare an HTML output and enable workflow browser verification. Only the selected file can be used by the offline tools; node prompts and gates define acceptance requirements.')}</p></div>`:'';
     const scriptArtifacts=n.type==='script'?`<div class="fd-field"><label>本节点产物契约</label><div id="artifactContractRows">${artifactRowsHTML(n)}</div><button type="button" class="fd-btn ghost sm" id="addSOPHandoff">${flowPalette.icon('plus',13)}<span>增加产物</span></button></div>`:'';
     const knowledgeBtn=n.type==='agent'?`<div class="fd-field"><button type="button" id="nodeKnowledgeRefs" class="fd-btn ghost sm">${flowPalette.icon('layers',13)}<span>关联知识库 · ${(n.knowledgeRefs||[]).length}</span></button><p class="prop-hint">为当前节点指定要检索的个人知识库连接器（若角色开启了「接入我的知识库」则自动取并集，同一连接器以节点指定的子知识库范围为准），引用会标记在产物里。</p></div>`:'';
     const runnerProjectId=!catalogGeneric(state.workflow)?state.workflow.projectId:'';
@@ -1571,16 +1697,19 @@ function renderProperties(){
       const source=n.defectIssue?.[key];
       return `<div class="fd-field"><label>${label}</label><p>${escapeHTML(source?`${source.nodeId} / ${source.name}`:'未配置')}</p></div>`;
     }).join(''):'';
-    const main=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">主配置</span></div><div class="fd-sec-b">${n.type==='agent'?agentBindCard(n)+knowledgeBtn:''}${sopSelect}${scriptPane}${approvalPane}${nodePromptPane}${scriptArtifacts}${defectInputs}</div></section>`;
+    const main=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">主配置</span></div><div class="fd-sec-b">${n.type==='agent'?agentBindCard(n)+knowledgeBtn:''}${sopSelect}${scriptPane}${approvalPane}${flowReviewDocumentPane(n)}${nodePromptPane}${prototypePane}${scriptArtifacts}${defectInputs}</div></section>`;
     const gates=n.type==='agent'?flowFold('gates','校验顺序',`${effectiveNodeArtifacts(n,workflowAgent(n.agentId)).length} 产物 · ${roleGates(workflowAgent(n.agentId)).length} 门禁`,nodeGatePane(n),false):'';
     const wantReject=state.flowWantReject??(n.onFailure==='reject');
     const stale=n.rejectTo&&!flowRejectTargetOK(n.id,n.rejectTo)?state.workflow.nodes.find(x=>x.id===n.rejectTo):null;
     const targets=flowRejectTargets(n).map(x=>`<option value="${escapeHTML(x.id)}" ${x.id===n.rejectTo?'selected':''} data-i18n-skip>${escapeHTML(x.name)}</option>`).join('')+(stale?`<option value="${escapeHTML(stale.id)}" selected disabled data-i18n-skip>${escapeHTML(stale.name)}${lfT('（不在上游，请改选）',' (not upstream, choose another)')}</option>`:'');
     const fail=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">失败后</span></div><div class="fd-sec-b"><div class="fd-seg fd-seg-full" role="radiogroup" aria-label="失败后"><button type="button" role="radio" data-fail="fail" class="${wantReject?'':'active'}" aria-checked="${!wantReject}">${flowPalette.icon('stop',13)}<span>停下来</span></button><button type="button" role="radio" data-fail="reject" class="${wantReject?'active':''}" aria-checked="${wantReject}">${flowPalette.icon('rotate',13)}<span>打回重做</span></button></div>${wantReject?`<div class="fd-field"><label>打回到</label><select id="rejectTarget" class="select"><option value="">${flowRejectTargets(n).length?'请选择上游步骤':'没有可打回的上游步骤'}</option>${targets}</select><p class="prop-hint">只能打回到上游步骤：重置目标步骤及其下游后重跑。也可以从节点的「失败打回」出口直接拖线。</p></div>`:'<p class="prop-hint">重试用尽后标记失败；运行页可以人工通过该节点继续下游。</p>'}</div></section>`;
     const metric=n.type==='sop'?'<p class="prop-hint">子 LOOP 容器不重复计入阶段耗时；请在子流程的实际执行节点上标注统计阶段。</p>':`<div class="fd-field"><label>效能统计阶段</label><select class="select" data-p="metricStage"><option value="" ${!n.metricStage?'selected':''}>未标注（旧流程兼容推断）</option><option value="clarification" ${n.metricStage==='clarification'?'selected':''}>需求澄清</option><option value="development" ${n.metricStage==='development'?'selected':''}>研发</option><option value="testing" ${n.metricStage==='testing'?'selected':''}>测试</option><option value="none" ${n.metricStage==='none'?'selected':''}>不计入阶段耗时</option></select><p class="prop-hint">保存后的新 Run 会冻结此标记；历史 Run 不会被新配置改写。</p></div>`;
-    const adv=flowFold('adv','高级','重试 · 返工 · 统计',`<div class="fd-row2"><div class="fd-field"><label>单轮最多试几次</label><input class="input" type="number" min="1" max="9" data-p="maxAttempts" value="${n.maxAttempts||1}"></div><div class="fd-field"><label>最多返工几轮</label><input class="input" type="number" min="1" max="20" data-p="maxReworks" value="${n.maxReworks||3}"></div></div><div class="fd-field"><label>返工策略</label><select class="select" data-p="retryStrategy"><option value="targeted_fix" ${n.retryStrategy!=='full_redo'?'selected':''}>只修失败项</option><option value="full_redo" ${n.retryStrategy==='full_redo'?'selected':''}>整步重做</option></select></div>${n.type==='script'?`<label class="fd-check"><input type="checkbox" data-p="runOnWorkspaceRebuild" ${n.runOnWorkspaceRebuild?'checked':''}><span>工作区重建时先执行（脚本需可重复执行）</span></label>`:''}${metric}`,false);
-    host.innerHTML=`${flowDrawerHead(n,kind,FLOW_NODE_TYPES[kind].label)}<div class="fd-db">${main}${gates}${fail}${runnerPane}${nodeMentionsPane(n)}${flowRoutingPane(n)}${adv}</div><div class="fd-df"><span class="fd-df-hint"><kbd>F2</kbd> 重命名 · <kbd>⌘D</kbd> 复制 · <kbd>Del</kbd> 删除 · <kbd>⌘Z</kbd> 撤销</span></div>`;
+    const workspacePane=flowWorkspaceExecutionPane(n)+flowGitWritePane(n);
+    const adv=flowFold('adv','高级','重试 · 返工 · 统计',`<div class="fd-row2"><div class="fd-field"><label>单轮最多试几次</label><input class="input" type="number" min="1" max="9" data-p="maxAttempts" value="${n.maxAttempts||1}"></div><div class="fd-field"><label>最多返工几轮</label><input class="input" type="number" min="1" max="20" data-p="maxReworks" value="${n.maxReworks||3}"></div></div><div class="fd-field"><label>返工策略</label><select class="select" data-p="retryStrategy"><option value="targeted_fix" ${n.retryStrategy!=='full_redo'?'selected':''}>只修失败项</option><option value="full_redo" ${n.retryStrategy==='full_redo'?'selected':''}>整步重做</option></select></div>${n.type==='script'?`<label class="fd-check"><input type="checkbox" data-p="requireExecution" ${n.requireExecution?'checked':''}><span>必须执行成功，禁止人工跳过</span></label><label class="fd-check"><input type="checkbox" data-p="runOnWorkspaceRebuild" ${n.runOnWorkspaceRebuild?'checked':''}><span>工作区重建时先执行（脚本需可重复执行）</span></label>`:''}${metric}`,false);
+    host.innerHTML=`${flowDrawerHead(n,kind,FLOW_NODE_TYPES[kind].label)}<div class="fd-db">${main}${gates}${fail}${runnerPane}${nodeMentionsPane(n)}${flowRoutingPane(n)}${workspacePane}${adv}</div><div class="fd-df"><span class="fd-df-hint"><kbd>F2</kbd> 重命名 · <kbd>⌘D</kbd> 复制 · <kbd>Del</kbd> 删除 · <kbd>⌘Z</kbd> 撤销</span></div>`;
     bindNodeProperties(host,n);
+    bindWorkspaceExecution(host,n);
+    bindGitWritePane(host,n);
     bindNodeMentions(host,n);
     if(n.type==='approval')bindFlowApproverPane(host,n);
     const inherited=n.type==='agent'?lfT('跟随角色或项目执行设置','Follow role or project execution settings'):lfT('跟随项目执行设置','Follow project execution settings');
@@ -1629,6 +1758,22 @@ function flowRunnerExecutorWarning(n,runners,selected){
     `Role ${role.name||role.id} uses ${executor.name||executor.id}, which is not enabled on ${machine} (enabled: ${names}). Pick another machine or change the role's CLI.`);
 }
 function bindNodeProperties(host,n){
+  host.querySelectorAll('[data-review-node]').forEach(el=>el.onchange=()=>{
+    if(flowReadOnly())return;
+    flowHistory.record();
+    if(el.checked)host.querySelectorAll('[data-review-evidence-node]').forEach(input=>{if(input.dataset.reviewEvidenceNode===el.dataset.reviewNode&&input.dataset.reviewName===el.dataset.reviewName)input.checked=false});
+    n.reviewDocuments=[...host.querySelectorAll('[data-review-node]:checked')].map(input=>({nodeId:input.dataset.reviewNode,name:input.dataset.reviewName}));
+    n.reviewEvidence=[...host.querySelectorAll('[data-review-evidence-node]:checked')].map(input=>({nodeId:input.dataset.reviewEvidenceNode,name:input.dataset.reviewName}));
+    dirty();
+  });
+  host.querySelectorAll('[data-review-evidence-node]').forEach(el=>el.onchange=()=>{
+    if(flowReadOnly())return;
+    flowHistory.record();
+    if(el.checked)host.querySelectorAll('[data-review-node]').forEach(input=>{if(input.dataset.reviewNode===el.dataset.reviewEvidenceNode&&input.dataset.reviewName===el.dataset.reviewName)input.checked=false});
+    n.reviewEvidence=[...host.querySelectorAll('[data-review-evidence-node]:checked')].map(input=>({nodeId:input.dataset.reviewEvidenceNode,name:input.dataset.reviewName}));
+    n.reviewDocuments=[...host.querySelectorAll('[data-review-node]:checked')].map(input=>({nodeId:input.dataset.reviewNode,name:input.dataset.reviewName}));
+    dirty();
+  });
   host.querySelectorAll('[data-route-edge]').forEach(row=>{
     const edge=state.workflow.edges.filter(e=>e.source===n.id)[Number(row.dataset.routeEdgeIndex)];if(!edge)return;
     row.querySelectorAll('[data-route-field]').forEach(el=>el.onchange=()=>{
@@ -1728,9 +1873,9 @@ async function discardWorkflow(){
 async function saveWorkflow(){
   if(state.workflowViewOnly)throw new Error(flowReadOnlyReason());
   if(catalogGeneric(state.workflow)&&!isPlatformAdmin()){toast(flowReadOnlyReason());throw new Error('generic LOOP is read-only')}
-  if(catalogForeign(state.workflow?.projectId)){toast(flowReadOnlyReason());throw new Error('shared LOOP is read-only')}
+  if((state.workflow?.shared||catalogForeign(state.workflow?.projectId))&&!catalogSharedAdmin(state.workflow)){toast(flowReadOnlyReason());throw new Error('shared LOOP is read-only')}
   if(state.workflow?.status==='archived'){toast(flowReadOnlyReason());throw new Error('archived LOOP is read-only')}
-  if(!issueProjectWritable(state.workflow?.projectId)){
+  if(!catalogSharedAdmin(state.workflow)&&!issueProjectWritable(state.workflow?.projectId)){
     const message=flowReadOnlyReason();
     toast(message);
     throw new Error(message);
@@ -1750,10 +1895,11 @@ async function saveWorkflow(){
       workflow.preview.model=model;
     }
   }
+  if(!await confirmSharedOriginal(state.workflow))throw new Error('已取消保存');
   const arranged=typeof arrangeBeforeCommit==='function'&&arrangeBeforeCommit();
   try{const saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify(state.workflow)});state.workflow=clone(saved);const i=state.data.workflows.findIndex(w=>w.id===saved.id);if(i>=0)state.data.workflows[i]=clone(saved);else state.data.workflows.unshift(clone(saved));markWorkflowClean();renderWorkflowMeta();renderSOPCatalog();renderCanvas();renderProperties();toast('LOOP 草稿已保存');return saved}catch(e){if(arranged&&typeof dirty==='function')dirty();if(e.message.includes('revision conflict')){if(state.workflow?.id)void syncWorkflowFromServer(state.workflow.id,{applyIfClean:false});toast('保存冲突：其他人已更新该 LOOP，请重新选择后合并')}else toast(e.message);throw e}}
-function sopSandboxChoices(){
-  return (state.data.sandboxes||[]).filter(s=>s.id&&!s.disabled&&catalogVisible(s.projectId,s.shared));
+function sopSandboxChoices(shared=catalogSharedAdmin(state.workflow)){
+  return (state.data.sandboxes||[]).filter(s=>s.id&&!s.disabled&&(shared?s.shared:s.projectId===state.projectFilter&&!s.shared));
 }
 function sopSandboxOptions(choices=sopSandboxChoices()){
   return [{id:SOP_AUTO_SANDBOX,name:sopAutoSandboxLabel(),disabled:!choices.length},...choices];
@@ -1766,7 +1912,7 @@ function defaultSOPSandbox(choices=sopSandboxChoices(),preferredId){
 }
 function syncSOPSandboxSelection(){
   const select=$('#sopCreateSandbox'),template=(state.data.workflows||[]).find(w=>w.id===state.sopTemplate);
-  const choices=sopSandboxChoices(),sameSource=select.dataset.source===state.sopTemplate&&select.dataset.project===state.projectFilter;
+  const choices=sopSandboxChoices(state.sopCreateShared),sameSource=select.dataset.source===state.sopTemplate&&select.dataset.project===state.projectFilter;
   const options=choices.length?sopSandboxOptions(choices):[];
   const disabledTemplateSandbox=!template?.autoSelectSandbox&&(state.data.sandboxes||[]).find(s=>s.disabled&&s.id===template?.sandboxProfileId&&catalogVisible(s.projectId,s.shared));
   const missingTemplateSandbox=!template?.autoSelectSandbox&&template?.sandboxProfileId&&!catalogGeneric(template)&&!choices.some(s=>s.id===template.sandboxProfileId);
@@ -1782,7 +1928,7 @@ function syncSOPSandboxSelection(){
   $('#sopSandboxHint').textContent=!selected&&disabledTemplateSandbox
     ?lfT(`模板沙箱 ${sopSandboxLabel(disabledTemplateSandbox)} 已禁用，请重新选择或启用后刷新沙箱。`,`Template sandbox ${sopSandboxLabel(disabledTemplateSandbox)} is disabled. Choose another or enable it and refresh.`)
     :!choices.length
-    ?lfT('当前项目没有可用的运行沙箱，请先配置或请管理员共享一个沙箱，再点击「刷新沙箱」。','No sandbox is available for this project. Configure one or ask an administrator to share one, then refresh sandboxes.')
+    ?lfT('没有可用的沙箱，请先在对应列表新建或复制沙箱，再点击「刷新沙箱」。','No sandbox is available. Create or copy one in the corresponding list, then refresh sandboxes.')
     :!selected&&missingTemplateSandbox?lfT('模板原有沙箱不可用，请重新选择运行沙箱。','The template sandbox is unavailable. Select a replacement sandbox.')
     :!selected?lfT('请选择运行沙箱。','Select a sandbox.')
     :selected.id===SOP_AUTO_SANDBOX?lfT('每次运行时按项目和任务选择沙箱。','Choose a sandbox for the project and task at run time.')
@@ -1805,7 +1951,8 @@ function newWorkflow(){
   state.workflow={id:uid('sop'),name:'未命名 LOOP',version:1,revision:0,status:'draft',projectId:state.projectFilter||'',shared:false,owner:'',tags:[],description:'',sandboxProfileId:sandbox.id,nodes:[],edges:[]};state.selectedNode=null;rememberOpenWorkflow();renderAll();dirty();
 }
 function openSOPWizard(){
-  if(!issueProjectWritable(state.projectFilter))return toast(lfT('此项目仅可查看','Read-only access to this project'));
+  state.sopCreateShared=state.sopScope==='shared'&&isPlatformAdmin();
+  if(!state.sopCreateShared&&!issueProjectWritable(state.projectFilter))return toast(lfT('此项目仅可查看','Read-only access to this project'));
   const f=$('#sopCreateForm');f.reset();delete $('#sopCreateSandbox').dataset.source;
   const importFromChat=$('#sopImportFromChat');
   importFromChat.textContent=lfT('从对话导入 SOP','Import a SOP from a conversation');
@@ -1822,7 +1969,7 @@ function openSOPWizard(){
   const generic=(state.data.workflows||[]).filter(w=>catalogGeneric(w)&&!w.disabled&&w.status!=='archived');
   const recommended=catalogWorkflows().filter(w=>w.status==='published'&&!w.disabled&&w.id===currentProject()?.workflowId);
   const fallback=catalogWorkflows().find(w=>w.status==='published'&&!w.disabled);
-  const choices=[...generic,...recommended,...(fallback&&!recommended.some(w=>w.id===fallback.id)?[fallback]:[])];
+  const choices=state.sopCreateShared?[]:[...generic,...recommended,...(fallback&&!recommended.some(w=>w.id===fallback.id)?[fallback]:[])];
   state.sopTemplate=choices[0]?.id||'blank';
   $('#sopTemplateChoices').innerHTML=choices.map((w,index)=>`<label class="template-choice ${index===0?'active':''}">
     <input type="radio" name="template" value="${escapeHTML(w.id)}" ${index===0?'checked':''}>
@@ -1850,7 +1997,7 @@ function setSOPWizardStep(step){
   $('#sopStepHint').textContent=state.sopWizardStep===1?'填写基本信息即可开始':state.sopWizardStep===2?'选择最接近的模板，后续仍可修改':'确认后进入可视化设计器';
   if(state.sopWizardStep!==3)return;
   const template=state.data.workflows.find(w=>w.id===state.sopTemplate);
-  const sandbox=sopSandboxOptions().find(s=>s.id===f.elements.sandboxProfileId.value);
+  const sandbox=sopSandboxOptions(sopSandboxChoices(state.sopCreateShared)).find(s=>s.id===f.elements.sandboxProfileId.value);
   const templateName=catalogGeneric(template)?window.lfTranslateExact?.(template.name)??template.name:template?.name;
   const source=template
     ?lfT(`基于「${template.name}」`,`Based on “${templateName}”`)
@@ -1869,7 +2016,7 @@ async function createSOPFromWizard(e){
   const f=e.currentTarget,template=(state.data.workflows||[]).find(w=>w.id===state.sopTemplate);
   const name=f.elements.name.value.trim(),description=f.elements.description.value.trim(),owner=f.elements.owner.value.trim(),tags=f.elements.tags.value.split(',').map(x=>x.trim()).filter(Boolean);
   const sandboxId=f.elements.sandboxProfileId.value;
-  if(!sopSandboxOptions().some(s=>!s.disabled&&s.id===sandboxId)){
+  if(!sopSandboxOptions(sopSandboxChoices(state.sopCreateShared)).some(s=>!s.disabled&&s.id===sandboxId)){
     syncSOPSandboxSelection();
     return toast($('#sopSandboxHint').textContent);
   }
@@ -1882,15 +2029,16 @@ async function createSOPFromWizard(e){
       const request={id:uid('sop'),name,owner,projectId:state.projectFilter};
       setSOPSandboxChoice(request,sandboxId);
       saved=await api(`/api/workflows/${encodeURIComponent(template.id)}/clone`,{method:'POST',body:JSON.stringify(request)});
-      if(description||owner||tags.length){
+      if(saved.id===request.id&&(description||owner||tags.length)){
         const inherited=(saved.tags||[]).filter(tag=>tag.startsWith('generic-source:'));
         saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify({...saved,name,description:description||saved.description,owner:owner||saved.owner,tags:tags.length?[...tags,...inherited]:saved.tags})});
       }
     }else{
       const workflow=template?clone(template):{nodes:[],edges:[]};
-      Object.assign(workflow,{id:uid('sop'),name,description,owner,tags,status:'draft',version:1,revision:0,projectId:state.projectFilter||'',shared:false});
+      Object.assign(workflow,{id:uid('sop'),name,description,owner,tags,status:'draft',version:1,revision:0,projectId:state.sopCreateShared?'':state.projectFilter||'',shared:!!state.sopCreateShared});
       setSOPSandboxChoice(workflow,sandboxId);
       delete workflow.createdAt;delete workflow.updatedAt;
+      if(!await confirmSharedOriginal(workflow))return;
       saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify(workflow)});
     }
     const generic=catalogGeneric(template);

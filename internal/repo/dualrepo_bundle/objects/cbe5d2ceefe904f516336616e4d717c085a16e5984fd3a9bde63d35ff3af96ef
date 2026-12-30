@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>仓储管理平台 · 角色管理</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="shell" id="shell">
+  <aside class="sidebar" aria-label="业务导航">
+    <div class="brand"><i class="ico package" aria-hidden="true"></i><span>仓储管理平台</span></div>
+    <nav class="nav"><button type="button" class="nav-group" id="nav-group" aria-expanded="true" aria-controls="nav-items"><i class="ico shield" aria-hidden="true"></i><span>权限管理</span><i class="ico down" aria-hidden="true"></i></button>
+      <div id="nav-items" class="nav-items"></div>
+    </nav>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <button class="icon-button" type="button" id="sidebar-toggle" aria-label="收起侧栏" aria-expanded="true"><i class="ico menu" aria-hidden="true"></i></button>
+      <div class="top-actions">
+        <details class="top-menu" id="demo-menu">
+          <summary><i class="ico beaker" aria-hidden="true"></i>演示状态<i class="ico down" aria-hidden="true"></i></summary>
+          <div class="popover"><button type="button" data-demo="failList">模拟列表加载失败</button><button type="button" data-demo="empty">模拟空数据</button><button type="button" data-demo="failSave">模拟下次保存失败</button><button type="button" data-demo="normal">恢复正常显示</button></div>
+        </details>
+        <details class="top-menu" id="account-menu">
+          <summary><span class="avatar"><i class="ico person" aria-hidden="true"></i></span><span id="account-label">系统管理员</span><i class="ico down" aria-hidden="true"></i></summary>
+          <div class="popover"><button type="button" data-account="admin">系统管理员视角</button><button type="button" data-account="operator">普通用户视角</button></div>
+        </details>
+      </div>
+    </header>
+    <nav class="tabs" id="tabs" aria-label="打开的页面"></nav>
+    <div class="crumb" id="crumb"></div>
+    <main class="main" id="main" tabindex="-1"></main>
+  </div>
+</div>
+<div class="row-menu popover" id="row-menu" aria-label="角色操作" hidden>
+  <button type="button" data-row-command="edit">编辑基本信息</button>
+  <button type="button" data-row-command="state">变更角色状态</button>
+</div>
+<dialog class="read-dialog" id="detail" aria-labelledby="detail-title">
+  <header class="dialog-head"><h2 id="detail-title">角色详情</h2><button class="icon-button" type="button" data-close="detail" aria-label="关闭详情"><i class="ico close" aria-hidden="true"></i></button></header>
+  <div class="dialog-content" id="detail-content" tabindex="0" aria-label="角色详情内容"></div>
+  <footer class="dialog-foot"><button class="btn" type="button" data-close="detail" autofocus>返回</button></footer>
+</dialog>
+<dialog class="drawer" id="drawer" aria-labelledby="drawer-title">
+  <header class="dialog-head"><div><h2 id="drawer-title"></h2><p id="drawer-sub" hidden></p></div><button class="icon-button" type="button" data-close="drawer" aria-label="关闭"><i class="ico close" aria-hidden="true"></i></button></header>
+  <div class="dialog-content" id="drawer-content"></div>
+  <footer class="dialog-foot" id="drawer-foot"></footer>
+</dialog>
+<dialog class="modal" id="modal" aria-labelledby="modal-title">
+  <header class="dialog-head"><h2 id="modal-title"></h2><button class="icon-button" type="button" data-close="modal" aria-label="关闭"><i class="ico close" aria-hidden="true"></i></button></header>
+  <div class="dialog-content" id="modal-content"></div>
+  <footer class="dialog-foot" id="modal-foot"></footer>
+</dialog>
+<dialog class="modal compact" id="discard" aria-labelledby="discard-title">
+  <header class="dialog-head"><h2 id="discard-title">放弃未保存的修改？</h2></header>
+  <div class="dialog-content">关闭后，本次修改会丢失。</div>
+  <footer class="dialog-foot"><button type="button" class="btn" id="keep-editing">继续编辑</button><button type="button" class="btn danger" id="discard-editing">放弃修改</button></footer>
+</dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

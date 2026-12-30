@@ -344,7 +344,7 @@ function runRowSteps(r){
   };
   r=snapshot(r);
   const defs=r.workflowSnapshot?.nodes||[], stages=defs.filter(n=>n.type==='sop');
-  const full=r.workflowId==='generic-full-delivery'&&stages.length;
+  const full=stages.length>0;
   const parts=[];
   if(full)parts.push(stages.map(n=>{
     const status=r.nodes?.[n.id]?.status;
@@ -357,7 +357,7 @@ function runRowSteps(r){
   if(step){
     const label=current!==r?(focus.name||focus.id)+' / ':'';
     const progress=current!==r?runProgress(child):null;
-    const name=step.id==='test'?'测试工具与用例核验':step.name||step.id;
+    const name=step.name||step.id;
     parts.push(label+name+' · '+runStepStatusText(current.nodes[step.id])+(progress?' · '+progress.done+'/'+progress.total+' 步已结束':''));
   }else if(!Object.values(current.nodes||{}).some(x=>x?.attempt>0||['succeeded','failed'].includes(x?.status))){
     if(['queued','running'].includes(current.status))parts.push('待启动');
@@ -365,17 +365,18 @@ function runRowSteps(r){
     const last=[...defs].reverse().find(n=>current.nodes?.[n.id]?.status==='succeeded');
     if(last)parts.push((last.name||last.id)+' · '+runStepStatusText(current.nodes[last.id]));
   }
-  const test=current.nodes?.test;
-  if(test?.status==='succeeded'&&Number.isInteger(test.testedCases)&&Number.isInteger(test.totalCases)&&test.testedCases>0&&test.totalCases>=test.testedCases)
-    parts.push('已测 '+test.testedCases+' / '+test.totalCases+' 项');
+  for(const definition of current.workflowSnapshot?.nodes||[]){
+    const node=current.nodes?.[definition.id];
+    if(node?.status==='succeeded'&&Number.isInteger(node.testedCases)&&Number.isInteger(node.totalCases)&&node.testedCases>0&&node.totalCases>=node.testedCases)
+      parts.push((definition.name||definition.id)+' · 已测 '+node.testedCases+' / '+node.totalCases+' 项');
+  }
   return parts.map(t=>'<div class="run-current-step">'+escapeHTML(t)+'</div>').join('');
 }
 function runRowHTML(r,workflows){
   const p=runProgress(r),ctx=runContext(r),group=runIsGroupMode(r),sop=r.workflowSnapshot?.name||workflows.find(w=>w.id===r.workflowId)?.name||r.workflowId;
   const issue=ctx.project&&ctx.issue?.projectId===r.executionContext?.projectId?ctx.issue:null;
   const task=ctx.task?.runId===r.id?ctx.task:null;
-  const taskName=deliveryReviewStage(r)==='testing'?'功能测试':sop;
-  const title=[issue?.title,taskName].filter(Boolean).join(' · ')||'自由协作';
+  const title=[issue?.title,sop].filter(Boolean).join(' · ')||'自由协作';
   const source=issue&&({tapd:'TAPD',gongfeng:'工蜂',local:issue.conversationSessionId?'交付对话':'平台需求'}[issue.source]||'');
   const ref=issue?[ctx.project.name,issue.number?issueKeyFor(issue,ctx.project):'',source].filter(Boolean).join(' · '):'';
   const summary=issue?.clarification?.status==='ready'?String(issue.clarification.summary||'').trim().split(/[。！？\n]/)[0]:'';
@@ -1436,7 +1437,6 @@ function gateResultCardHTML(nr,nodeType,wf,node){
   if(runRecoveryKind(nr))return '';
   if(nr?.status==='skipped')return `<div class="node-skip-reason"><strong>跳过原因</strong><p>${escapeHTML(skipReasonText(nr,wf,node))}</p></div>`;
   const gate=nr?.gateResult;
-  if(gate&&nr.status==='waiting_approval'&&node?.id==='test'&&deliveryReviewStage({workflowSnapshot:wf})==='testing')return '';
   if(gate&&nr.status==='waiting_approval'){
     const findings=(gate.findings||[]).map(f=>`<li><b>${escapeHTML(f.title||'待确认项')}</b>${f.evidence?`<p>${escapeHTML(f.evidence)}</p>`:''}</li>`).join('');
     return `<div class="node-decision human"><b>等待人工确认</b><div><strong>需要确认</strong><p>${escapeHTML(gate.actionRequired||'请结合节点产物和执行证据作出判断。')}</p></div><div><strong>Agent 判断依据</strong><p>${escapeHTML(gate.reason||'未提供')}</p></div>${gate.summary?`<div><strong>摘要</strong><p>${escapeHTML(gate.summary)}</p></div>`:''}${findings?`<ul>${findings}</ul>`:''}</div>`;
@@ -3372,8 +3372,8 @@ function nodeArtifactGroups(artifacts,node){
   const newestFirst=(a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)||Number(b.attempt||0)-Number(a.attempt||0);
   return {current:[...current.values()],history:history.sort(newestFirst),retrospectives:retrospectives.sort(newestFirst)};
 }
-function nodeArtifactCardHTML(artifact,final=false,stage=''){
-  const name=deliveryReviewTitle(stage,artifact)||artifactDeliveryName(artifact);
+function nodeArtifactCardHTML(artifact,final=false){
+  const name=artifactDeliveryName(artifact);
   const isHtml=typeof isHTMLArtifact==='function'&&isHTMLArtifact(artifact);
   const extension=isHtml?'HTML':(String(artifact.path||artifact.name||'').match(/\.([a-z0-9]{1,6})$/i)?.[1]||'').toUpperCase();
   return `<button type="button" class="node-artifact-card" data-artifact="${escapeHTML(artifact.id)}" title="${escapeHTML(artifact.path||name)}">
@@ -3388,7 +3388,7 @@ function nodeArtifactsHTML(artifacts,node,run){
   if(!artifacts.length)return `<div class="empty-inline"><p>${lfT('此节点还没有登记交付物','This step has no deliverables yet')}</p></div>`;
   const {current,history,retrospectives}=nodeArtifactGroups(artifacts,node);
   const disclosure=(group,label,items)=>items.length?`<details class="node-artifact-history" data-artifact-group="${group}"><summary data-i18n-data>${label} · ${items.length}</summary><div class="node-artifact-list">${items.map(artifact=>nodeArtifactCardHTML(artifact)).join('')}</div></details>`:'';
-  const deliverables=current.length?`<div class="node-artifact-list" data-artifact-group="current">${current.map(artifact=>nodeArtifactCardHTML(artifact,node.status==='succeeded',run?deliveryReviewStage(run):'')).join('')}</div>`:'';
+  const deliverables=current.length?`<div class="node-artifact-list" data-artifact-group="current">${current.map(artifact=>nodeArtifactCardHTML(artifact,node.status==='succeeded')).join('')}</div>`:'';
   return deliverables+disclosure('history',lfT('历史快照','Historical snapshots'),history)+disclosure('retrospectives',lfT('执行复盘','Execution retrospectives'),retrospectives);
 }
 function renderNodeArtifactList(list,run,nodeId){
@@ -3506,6 +3506,10 @@ function renderRunDetail(r){
   bindReviewArtifactActions(host,r);
   const artifactList=host.querySelector('[data-run-artifact-list]');
   if(artifactList)renderNodeArtifactList(artifactList,r,selected?.id);
+  // Inline prototypes sit outside the artifact list; bind their preview action on every render.
+  host.querySelectorAll('.run-node-proto-section [data-artifact]').forEach(button=>{
+    button.onclick=()=>previewArtifact(r,button.dataset.artifact,button);
+  });
   for(const [attr,key] of [['data-tel-detail','runTelemetryDetails'],['data-log-detail','runLogDetails']]){
     const button=host.querySelector(`[${attr}]`);
     if(!button)continue;
@@ -4267,13 +4271,8 @@ async function previewArtifact(run,artifactId,opener){
   const host=$('#artifactPreview');
   const url=runArtifactURL(run.id,artifactId);
   const declaredHtml=isHTMLArtifact(artifact);
-  const stage=deliveryReviewStage(run);
-  const title=deliveryReviewTitle(stage,artifact);
-  const current=run.nodes?.[artifact.nodeId];
-  const summary=title&&!artifact.stale&&artifact.attempt&&artifact.attempt===current?.attempt
-    ?deliveryReviewSummary(run,artifact.nodeId):'';
   const signal=openArtifactPreview({
-    title:title||artifactDeliveryName(artifact),icon:declaredHtml?'HTML':(isMarkdownArtifact(artifact)?'MD':'{}'),
+    title:artifactDeliveryName(artifact),icon:declaredHtml?'HTML':(isMarkdownArtifact(artifact)?'MD':'{}'),
     details:[artifact.path,artifact.attempt?lfT(`第 ${artifact.attempt} 次执行`,`Attempt ${artifact.attempt}`):''].filter(Boolean),
     url,action:declaredHtml?lfT('下载 HTML','Download HTML'):'在新窗口打开 ↗',download:declaredHtml,loading:'正在加载交付物…',opener,
   });
@@ -4327,7 +4326,6 @@ async function previewArtifact(run,artifactId,opener){
 
     function renderModal(){
       const previewHTML=isMd?(artReads.length?renderMarkdownWithKnowledgeCitations(content,artSummary,true,mdOptions):renderMarkdown(content,mdOptions)):'';
-      const structure=title==='数据设计'&&isMd?deliverySchemaHTML(content):'';
       const footerHTML=isMd&&artReads.length?artifactKnowledgeFooterHTML(artReads,artSummary):'';
       const modeSwitchHTML=canPreview?`
         <div class="artifact-view-mode">
@@ -4345,7 +4343,7 @@ async function previewArtifact(run,artifactId,opener){
       const bodyHTML=isHtml&&viewMode==='preview'
         ? `<div class="artifact-body is-html-preview"><div class="req-proto-stage is-${viewport}"><iframe class="req-proto-frame artifact-html-preview" data-artifact-html title="${escapeHTML(artifact.name||artifact.path||lfT('HTML 交付物预览','HTML deliverable preview'))}"></iframe></div></div>`
         : (isMd&&viewMode==='preview'
-          ? `<div class="artifact-body">${title?`<div class="delivery-review"><b>${escapeHTML(title)}</b><p>${escapeHTML(summary||'本轮没有提供业务摘要，请查看原文。')}</p>${structure}</div><details><summary>查看完整原文</summary>`:''}<div class="markdown-body">${previewHTML}</div>${footerHTML}${title?'</details>':''}</div>`
+          ? `<div class="artifact-body"><div class="markdown-body">${previewHTML}</div>${footerHTML}</div>`
           : `<div class="artifact-body"><pre class="artifact-content" data-i18n-data>${escapeHTML(content)}</pre></div>`);
       host.innerHTML=`
         <div class="artifact-preview-toolbar">
@@ -4376,7 +4374,6 @@ async function previewArtifact(run,artifactId,opener){
             frame.src=declaredHtml?url:'/chatbot/preview.html';
           }
           bindDesignReference(frame,host.querySelector('.artifact-toolbar-right'));
-          bindProductDecision(host,run,artifact,opener);
         }
         host.querySelectorAll('[data-vp]').forEach(btn=>{
           btn.onclick=()=>{

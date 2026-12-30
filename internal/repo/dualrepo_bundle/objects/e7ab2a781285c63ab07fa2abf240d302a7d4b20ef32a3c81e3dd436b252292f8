@@ -1,0 +1,36 @@
+# C12 Core：已发布证据优先
+
+TEST 元数据和 POM、JAR 经实际读取/javap 核验，取证没有执行 Maven 构建或数据库操作。随包 `*-published.pom` 来自 TEST 制品，不是示例工程。SNAPSHOT 会变化，开发需再次核验解析到的实际版本并保留日志。
+
+## 依赖和真实签名
+
+- `com.chinaservices:c12-core:2.0.0-SNAPSHOT` parent POM 解析版本 `2.0.0-20261021.055920-28`，Spring Boot **3.5.15**、Java **21**、MyBatis Plus **3.5.17**。不要照旧项目简介虚构 Boot 4.2。
+- `com.chinaservices:c12-web-starter:2.0.0-SNAPSHOT` 启用 Core Web；`c12-core-mybatis` 提供数据访问。相关模块 POM/JAR 当前解析版本 `2.0.0-20261021.055920-27`。核对传递依赖，不另建平行基础库。
+- `com.chinaservices.core.app.ApplicationRun.run(String, Class<?>, String...)` 负责统一启动；业务启动名按本工程命名，不能把 WMS 示例名作为所有应用强制值。Core 已内置 Nacos 地址、namespace 与配置导入，默认启动沿用该能力，不额外要求新建 Nacos。开发配置和 local profile 按 references/local-development.md；未启动验证不能直接判为未配置。不复制参考项目环境配置或凭据。
+- `com.chinaservices.core.mybatis.service.BaseService<T>` 真实存在；`BaseServiceImpl<M extends com.chinaservices.core.mybatis.mapper.BaseMapper<T>,T>` 真实存在。必须复用，禁止因误判不存在换官方基类。Repository 的查询职责按正式规范，不把通用 service 当跨层查询入口。
+- `ResponseData<T>` 位于 `com.chinaservices.sdk.support.result`，真实字段为 Boolean success / Integer code / String msg / T data；不要假设直接 Map 或自定义封套。
+- `PageQuery` 位于 `com.chinaservices.sdk.support.model`，有 pageNumber/pageSize/orderBy/getStart；业务分页边界仍按批准产品与服务端校验冻结。
+- 领域错误使用 `com.chinaservices.core.exception.ServiceException(BizError,Object...)`；兼容类 `com.chinaservices.exception.ServiceException` 只有 String、Integer/String 构造，不适用于领域枚举构造。
+- `WebConfig` 注册 CustomGlobalExceptionHandler、GlobalExceptionHandler 等真实设施。复用启动/响应/异常，不新建应用全局 Handler/Filter，不恢复应用 i18n，也不暴力排除 Core 必需传递能力。
+
+## 必须保留的安全差异
+
+当前 TEST `c12-core-web` JAR SHA256 `1aa90d20d20567a388d6933ce684e397efe30056faf32d976e99455b36eb2b6d`。javap 证实：
+
+- `CustomGlobalExceptionHandler.handleIllegalArgumentException` 仍直接调用 `ex.getMessage()` 再 `ResponseData.error(String)`。
+- `GlobalExceptionHandler.frameworkException` 仍以 code9000 和 `ex.getMessage()` 构造错误。
+
+本地 Core 源码已有的限定异常安全补丁不能视为 TEST 已发布能力。上述为参数/框架异常的版本行为证据，需要与本需求真实触发路径分开判断，不自动扩展为本任务必须修复/发布 Core 的前置。
+
+BusinessException 的处理器明确保留 code/msg，ServiceException 继承 BusinessException；Core 自身测试也要求一层包装后的业务码和中文提示原样返回。业务测试应验证合法业务文案与码保留，不应人为构造带敏感原文的 BusinessException/ServiceException，再将正常返回文案一律判为 Core 缺陷。应用不得把数据库原异常包装成业务异常；未知系统异常的安全兜底、真实调用链出现的内部原文暴露仍需单独验证并报告。Feign/Business 消息来源风险没有因此被全面修复或接受，不作普遍安全承诺，不扩大本任务修改/发布 Core。
+
+合法业务错误码/中文枚举文案、Core HTTP/业务码组合与前端 unknown 严格校验应一起设计并测试；不能因安全差异接受任意封套/消息或放开全部错误码，也不能将未知系统异常包装成带原消息的业务异常。
+
+## 本次制品摘要
+
+| 模块 | JAR SHA256 |
+| --- | --- |
+| c12-core-mybatis | e31605a210cb09bc99c659d13d7ee8738fa81cf0731969bce6f3b87b56524d96 |
+| c12-core-base | d16f6b03179bcd002fced6ad04e6f0c5c1f3da7e50763405816a0e71ff6e6438 |
+| c12-core-app | d9553e42f68beeba8ed401de7aecda9121909c3093f4e54323bba50ab83bae7f |
+| c12-core-web | 1aa90d20d20567a388d6933ce684e397efe30056faf32d976e99455b36eb2b6d |

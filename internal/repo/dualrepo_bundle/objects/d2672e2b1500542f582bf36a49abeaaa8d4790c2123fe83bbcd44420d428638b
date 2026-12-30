@@ -1,0 +1,154 @@
+{
+  "exampleOnly": true,
+  "flowId": "FROM_CURRENT_FLOW",
+  "productDigest": "FROM_APPROVED_PRODUCT",
+  "status": "ready",
+  "productDocs": {
+    "repoId": "repo-ui",
+    "requirementKey": "EXAMPLE-42"
+  },
+  "changes": [
+    "仅示意，真实内容须来自需求"
+  ],
+  "apiContracts": [],
+  "missing": [],
+  "repositories": [
+    {
+      "id": "repo-api",
+      "repoPath": "api",
+      "access": "change",
+      "provider": "github",
+      "baseSha": "FROM_ACTUAL_GIT_HEAD",
+      "workBranch": "issue/example",
+      "deliveryBranch": "qa",
+      "deliveryPermissionEvidence": "实际仅测试分支权限查询"
+    },
+    {
+      "id": "repo-ui",
+      "repoPath": "ui",
+      "access": "change",
+      "provider": "github",
+      "baseSha": "FROM_ACTUAL_GIT_HEAD",
+      "workBranch": "issue/example",
+      "deliveryBranch": "qa",
+      "deliveryPermissionEvidence": "实际权限查询"
+    }
+  ],
+  "services": [
+    {
+      "id": "orders-api",
+      "repoId": "repo-api",
+      "path": "orders",
+      "kind": "backend",
+      "changeRequired": true,
+      "buildCommand": "从现有工程读取",
+      "testCommand": "从批准计划读取",
+      "deployableIds": [
+        "orders-runtime"
+      ]
+    },
+    {
+      "id": "orders-worker",
+      "repoId": "repo-api",
+      "path": "worker",
+      "kind": "worker",
+      "changeRequired": false,
+      "deployableIds": [
+        "orders-runtime"
+      ]
+    },
+    {
+      "id": "wms-ui",
+      "repoId": "repo-ui",
+      "path": "apps/wms",
+      "kind": "microfrontend",
+      "changeRequired": true,
+      "buildCommand": "从现有工程读取",
+      "testCommand": "从批准计划读取",
+      "deployableIds": [
+        "wms-ui-runtime"
+      ]
+    },
+    {
+      "id": "portal-shell",
+      "kind": "shell",
+      "changeRequired": false,
+      "deployableIds": [
+        "portal-runtime"
+      ]
+    }
+  ],
+  "deployables": [
+    {
+      "id": "orders-runtime",
+      "repoId": "repo-api",
+      "serviceIds": [
+        "orders-api",
+        "orders-worker"
+      ],
+      "action": "changed",
+      "jobUrl": "https://ci.example.invalid/jobs/orders",
+      "jobParameters": {
+        "TARGET_ENV": "qa",
+        "REVISION": "{{mergeSha}}"
+      },
+      "idempotencyQuery": "按真实CI能力查询flowId/roundId/sourceSha",
+      "testUrl": "https://orders.example.invalid",
+      "credentialRefs": [
+        "实际平台凭据名称"
+      ],
+      "verification": {
+        "method": "实际版本接口/镜像摘要",
+        "healthUrl": "https://orders.example.invalid/health",
+        "versionUrl": "https://orders.example.invalid/version"
+      }
+    },
+    {
+      "id": "wms-ui-runtime",
+      "repoId": "repo-ui",
+      "serviceIds": [
+        "wms-ui"
+      ],
+      "action": "changed",
+      "jobUrl": "https://ci.example.invalid/jobs/wms-ui",
+      "jobParameters": {},
+      "idempotencyQuery": "真实队列/构建查询",
+      "testUrl": "https://wms.example.invalid",
+      "credentialRefs": [],
+      "verification": {
+        "method": "构建元数据",
+        "healthUrl": "https://wms.example.invalid/",
+        "versionUrl": "https://wms.example.invalid/version.json"
+      }
+    },
+    {
+      "id": "portal-runtime",
+      "serviceIds": [
+        "portal-shell"
+      ],
+      "action": "regression",
+      "baselineVersion": "真实固定运行版本",
+      "testUrl": "https://portal.example.invalid",
+      "credentialRefs": [],
+      "verification": {
+        "method": "实际版本接口",
+        "healthUrl": "https://portal.example.invalid/",
+        "versionUrl": "https://portal.example.invalid/version.json"
+      }
+    }
+  ],
+  "deliveryPolicy": {
+    "environment": "test",
+    "mergeAuthority": "sop",
+    "autoIntegrateDisabled": true,
+    "mergeAuthorityEvidence": "实际配置查询记录，非自我声明",
+    "maxReworks": 3,
+    "isolation": {
+      "mode": "isolated",
+      "resource": "真实独占环境标识",
+      "verificationMethod": "真实外部查询方法",
+      "evidence": "外部实际观测结果",
+      "recovery": "超时或失败后的负责人与恢复方式"
+    }
+  }
+}

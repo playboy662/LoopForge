@@ -62,6 +62,41 @@ func readSOPState[T any](ctx context.Context, id string, load func(string) (T, b
 	}
 }
 
+func configuredHandoff(w domain.WorkflowDefinition) bool {
+	if len(w.Inputs) > 0 {
+		return true
+	}
+	for _, node := range w.Nodes {
+		if len(node.ReviewDocuments) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// A recovery follows the original child in the same checkout. Never
+// reconstruct the link from a workflow name or from a later run.
+func linkedSOP(parent domain.Run, node domain.WorkflowNode, child domain.Run) bool {
+	ec, pc := child.ExecutionContext, parent.ExecutionContext
+	n := parent.Nodes[node.ID]
+	parentNodeMatches := ec.ParentNodeID == node.ID
+	// Older ordinary paused LOOPs omitted the reciprocal node ID. Their
+	// explicit child ID must still identify exactly one node in this parent.
+	if ec.ParentNodeID == "" && !configuredHandoff(parent.WorkflowSnapshot) && !configuredHandoff(child.WorkflowSnapshot) {
+		parentNodeMatches = true
+		for id, other := range parent.Nodes {
+			if id != node.ID && other != nil && other.ChildRunID == child.ID {
+				parentNodeMatches = false
+				break
+			}
+		}
+	}
+	return node.Type == "sop" && n != nil && child.ID != "" && parent.ID != child.ID && n.ChildRunID == child.ID &&
+		ec.ParentRunID == parent.ID && parentNodeMatches && node.SOPWorkflowID == child.WorkflowID &&
+		ec.ProjectID == pc.ProjectID && ec.IssueID == pc.IssueID && workspaceRunID(child) == workspaceRunID(parent) &&
+		(child.WorkflowSnapshot.ID == "" || child.WorkflowSnapshot.ID == child.WorkflowID)
+}
+
 func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.WorkflowDefinition, node domain.WorkflowNode, attempt, generation int) {
 	fail := func(err error) {
 		if err == nil {
@@ -137,17 +172,11 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 		if ctx.Err() != nil {
 			return
 		}
-		if managedDelivery(wf) && (prev.ID == "" || prev.WorkflowID != childID || prev.ExecutionContext.ParentRunID != parent.ID || prev.ExecutionContext.ParentNodeID != node.ID || prev.ExecutionContext.ProjectID != parentProject || workspaceRunID(prev) != workspaceRunID(parent)) {
-			fail(errors.New("已关联的交付子流程缺失或归属变化，禁止重复创建"))
+		if !linkedSOP(parent, node, prev) {
+			fail(errors.New("已关联的子流程缺失或归属变化，禁止重复创建"))
 			return
 		}
-		if prev.WorkflowID == childID {
-			child = prev
-		} else if isLiveStatus(prev.Status) {
-			// The node was re-pointed to another LOOP (RefreshRunSOP); the old
-			// child's work does not belong to this node any more.
-			_ = e.Cancel(prev.ID)
-		}
+		child = prev
 	}
 	if child.ID == "" {
 		// A pool run binds its execution machine at its first non-LOOP node.
@@ -161,6 +190,8 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 		parent = bound
 		childInput := sopChildInput(parent, node)
 		exec := parent.ExecutionContext
+		exec.InputRunIDs = nil // Nested inputs follow this parent's actual upstream runs.
+		exec.InputRevision, exec.WorkflowInputs = "", nil
 		exec.ParentRunID = parent.ID
 		exec.ParentNodeID = node.ID
 		// The child works in the parent's checkout, so its code changes are
@@ -202,7 +233,7 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 				return
 			}
 			leased.Status = "running"
-			if err := e.repo.PutRunAtRevision(leased, child.Revision); err != nil {
+			if err := e.repo.ResumeParkedChild(leased, parent, attempt); err != nil {
 				fail(err)
 				return
 			}
@@ -231,6 +262,11 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 		fail(err)
 		return
 	}
+	parent, ok = e.repo.RunProgress(runID)
+	if !ok || parent.Generation != generation || !linkedSOP(parent, node, finished) || parent.Nodes[node.ID].Attempt != attempt {
+		fail(repo.ErrRunDecisionStale)
+		return
+	}
 	if finished.Status != "succeeded" {
 		cause := fmt.Errorf(lang.Text("子 LOOP %s %s", "Child LOOP %s finished with status %s."), childID, finished.Status)
 		if finished.Status == "failed" {
@@ -247,7 +283,7 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 	applied := false
 	err = e.updateNodeOutcome(runID, node, func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
-		if !shouldCommitNodeOutcome(*r, nr, generation, attempt, true) {
+		if !shouldCommitNodeOutcome(*r, nr, generation, attempt, true) || nr.Attempt != attempt || !linkedSOP(*r, node, finished) {
 			return
 		}
 		applied = true
@@ -353,6 +389,7 @@ func joinArtifactNames(contracts []domain.ArtifactContract) string {
 }
 
 func (e *Engine) waitChildRun(ctx context.Context, parentID, childID string, languages ...locale.Language) (domain.Run, error) {
+
 	var lang locale.Language
 	if len(languages) > 0 {
 		lang = languages[0]
@@ -441,17 +478,10 @@ func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int
 	latest := map[string]domain.Artifact{}
 	var order []string
 	for _, art := range child.Artifacts {
-		if managedDelivery(child.WorkflowSnapshot) {
-			if art.NodeID == deliveryInputNode || child.ArtifactIsStale(art) {
-				continue
-			}
-			if strings.HasPrefix(art.Path, "delivery/confirmed/") {
-				n := child.Nodes[art.NodeID]
-				if n == nil || n.ReviewBatch == nil || !n.ReviewBatch.Accepted || sha256Hex([]byte(art.Content)) != art.SHA256 {
-					return nil, fmt.Errorf("子流程未确认原件或版本已改变")
-				}
-			}
+		if len(child.WorkflowSnapshot.Inputs) > 0 && (child.ArtifactIsStale(art) || reviewNode(child.WorkflowSnapshot, art.NodeID).ID == "") {
+			continue
 		}
+
 		if ref := child.WorkflowSnapshot.GroupSOPHandoff; ref != nil && art.NodeID == groupSOPHandoffNode && (art.ID == ref.SummaryArtifactID || art.ID == ref.TranscriptArtifactID) {
 			continue // inherited context is not a child deliverable
 		}

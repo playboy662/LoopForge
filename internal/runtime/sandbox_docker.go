@@ -202,8 +202,8 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 		return "", err
 	}
 	if command.checkCodexTools {
-		if err := checkCodexToolVersion(s.executorCLIVersion(ctx, command, cliPath, "codex")); err != nil {
-			return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
+		if _, err := s.executorCLIProbe(ctx, command, cliPath); err != nil {
+			return "", fmt.Errorf("%w: Codex CLI 无法执行，请检查沙箱内程序、PATH 与执行权限；版本号不作为启动条件", errProcessNotStarted)
 		}
 	}
 	command = prepareOpenCodeCommand(command, func() string { return s.openCodeVersion(ctx, command, cliPath) })

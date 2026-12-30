@@ -1,0 +1,42 @@
+---
+name: code-delivery
+description: 已批准产品的代码交付方法与产物契约。用于 SOP 必交 .loopforge-code/ 产物的技术设计、后端、前端和独立评审阶段；测试发布由其他流程接手。
+---
+
+# 代码交付
+仅当当前节点必交路径以 .loopforge-code/ 开头时使用本协议；只完成当前节点对应阶段。按节点输出区分阶段，不重做产品，不套用旧交付协议的 base.json、missing 环境或上线门禁。SOP 决定顺序和返工，本文提供方法、格式和检查依据。
+
+## 所有阶段
+读取当前任务业务范围、批准产品和上游归档。仅在实际绑定的仓库内修改业务代码，报告在运行根 .loopforge-code/。不改个人凭据、不触碰其他项目，不自调其他 Agent，不推送、合并或部署。Git 网络操作由专用脚本承担，Codex Shell 没有凭据不等于平台凭据无效。提交信息使用详细中文；本地 identity 缺失时使用命令级 git -c，不改全局。
+需求给出上一版仓库 SHA 时，先用 git cat-file 核对本地对象，在平台分配新分支继承该提交作为代码起点；保持上一版分支不变。不从 README 重做上一版工程，不覆盖已有用户改动。拿不到对象应报告，由带凭据的脚本解决，不能自行读取凭据。
+阅读适用规范，记录版本/文件 SHA 和落地文件；不把 Skill 示例当项目配置。前后端技术版本沿用锁文件，改变工程布局时记录迁移映射，不擅自加数据库或改变业务。
+每个阶段结束清理自己生成的 target/dist 与临时 node_modules；源码、验证脚本和测试必须提交。结构化报告里的 SHA 取实际 HEAD。
+
+## 技术设计：必交 plan.json、technical-plan.md、source-product.json；有前端时另交 ui-spec.md
+同轮产品子流程已交付时，优先读取 .loopforge-delivery/product.json 和 product-git.json，原样复制为 source-product.json；plan.source.productDigest 使用产品包中经核对的 productDigest（对去除 productDigest 后的 JSON 按键排序、紧凑序列化、UTF-8 求 SHA256）。没有前端仓库时不要求 UI 规格、前端报告、截图或交接文件。
+继承需求给出的历史代码 SHA 时，保留本需求已归档的产品提交；如已分叉，使用常规 merge 合入历史 SHA 并写详细中文提交说明，不得 reset 或强推。以合入后的 HEAD 作为 plan.baseCommit，并记录产品提交和历史代码 SHA。
+只读业务代码；上述继承新分支的动作允许，但不写业务实现。识别实际绑定仓库及其后端/前端类型，核对基线与干净状态。产出逐项的业务验收→接口→文件职责→验证入口映射。
+后端读 backend-development；前端读 frontend-development 与 vue-best-practices；UI 读 pc-admin-ui 的布局和组件规范。明确完整 Java 包名、分层职责、前端 API/类型/页面/外壳目录、错误契约、样式 token、布局和键盘行为。标明不适用项及原因，不为只读小业务空造层次。
+plan.json：
+{"schemaVersion":2,"source":{"issueId":"源需求","runId":"源产品运行","productDigest":"源产品摘要"},"repositories":[{"directory":"实际子目录","kind":"backend或frontend","branch":"平台当前分支","baseCommit":"本轮代码起点40位SHA","standards":["规范ID"],"checks":[{"id":"唯一id","purposes":["build","selftest"],"argv":["实际命令","参数"],"timeoutSeconds":900}]}]}
+checks 是代码交付前由平台脚本实际执行的开发检查，每项用 purposes 数组声明 build、selftest、typecheck 或 integration；后端至少覆盖 build/selftest，前端至少覆盖全部四类。包含已有构建/类型检查及必要自测；前端还应提供仓库内可重跑 HTTP 联调脚本（自行启动/停止临时服务，不依赖已清理产物）。禁止只用 true/echo 冒充检查，不用网络命令带凭据。
+方案与 UI 规格必须使用现有实际技术栈和组件。原样保存批准产品 source-product.json，核对来源摘要。
+
+## 后端实现：必交 backend.md、backend.json
+只修改 plan 中 kind=backend 仓库，执行方案并对照 backend-development 核对完整包名、入口/应用/数据职责、参数/错误语义和可测试边界。保留批准演示范围，不强加 C12 私有依赖；适用的目录层次必须落实，写规范符合性清单及文件位置。
+后端开发自测实际执行且覆盖核心失败分支。单独本地提交，记录：
+{"status":"ready","repositories":[{"directory":"实际目录","commit":"实际SHA"}],"standards":[{"id":"规范ID","result":"passed","evidence":["代码路径与说明"]}],"checks":[{"command":"实际命令","exitCode":0,"result":"实际结果"}]}
+返工只修具体反馈；不影响的前端代码不改动。没有后端改动时可保留前次提交，但报告必须指向当前 HEAD。
+
+## 前端实现：必交 frontend.md、frontend.json、testing-handoff.md、operations-handoff.md、preview.html
+只修改 kind=frontend 仓库，读取后端归档与接口，按 frontend-development、vue-best-practices、pc-admin-ui 实现。把批准的业务行为放入真正的后台壳与业务页面，形成清晰 API/模型/页面/样式职责，不改后端契约掩盖问题。
+执行前端构建和开发自测，保留可重复联调脚本。通过可用的浏览器工具执行本轮实际页面交互，在1280和1600桌面宽度核对布局并截图，不能复用旧原型截图。归档 preview.html 需由本轮真实 Vue 代码构建成可独立预览的演示入口，可使用本地预览专用演示数据适配，必须明确“预览演示”且生产源码仍调用后端；记录生成命令和当前源码 SHA，不能另画一份静态页面冒充实现。
+frontend.json 基本字段同 backend.json，增加 browser:{"status":"passed","commit":"本轮实际前端提交SHA","cases":[{"id":"验收ID","result":"实际结果"}],"screenshots":["本轮相对文件路径"]}。截图固定保存 .loopforge-code/ui-1280.png 与 .loopforge-code/ui-1600.png，作为节点产物归档；没有实际可用浏览器就报告阻塞，不伪造证据。
+测试/运维交接分别写源码SHA、可复跑命令、验收清单和限制，阶段均 not_run。自测不是独立 QA，预览不是部署。清理临时服务和产物后本地提交并核对干净状态。
+
+## 独立评审：必交 review.md、review.json
+只读代码，读取 plan、实际存在的开发阶段报告与平台 verification.json。只核对实际仓库类型的规范；后端单仓仅要求 backend-development，不要求前端或 UI 证据。独立核对实际 diff、完整文件、后端/前端/UI规范落实及业务验收；构建日志只证明命令执行，不能代替评审。自己的实现不得作为独立评审对象。
+review.json：
+{"decision":"approved或changes_requested","repositories":[{"directory":"实际目录","commit":"实际HEAD"}],"findings":[{"severity":"P1或P2或P3","file":"仓库相对路径","line":1,"trigger":"触发条件","impact":"实际影响","suggestion":"修复建议","blocking":true}],"standards":[{"id":"规范ID","result":"passed或failed或not_applicable","evidence":["具体文件和依据"]}]}
+对确定缺陷写位置和证据，不为凑数制造发现。blocking=true 时必须 changes_requested 并提交节点 fail，使 SOP 打回实现。复核时逐项关闭先前问题，必须重新关联修复后 SHA；P3可选改进不强行阻断。只有无未解决阻断项、规范检查和平台构建证据对应当前 SHA 时 approved + pass。评审不跑独立测试或部署。
+

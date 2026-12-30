@@ -538,7 +538,7 @@ func TestAssistantWorkspaceTurnNewWorkspaceSurvivesFailedSave(t *testing.T) {
 		}
 		return ids
 	}
-	first, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{})
+	first, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{SandboxID: altConversationSandbox(t, h)})
 	if err != nil {
 		t.Fatal(err)
 	}

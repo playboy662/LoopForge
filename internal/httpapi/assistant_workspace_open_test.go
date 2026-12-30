@@ -376,12 +376,16 @@ func TestConversationWorkspaceFallsBackToGenericDocker(t *testing.T) {
 	h.deps.engine = engine.New(h.repo, runtime.NewManager(t.TempDir()))
 	gateway := &agentToolGateway{deps: h.deps}
 	s := &AgentToolSession{Mode: AgentToolAssistant, ProjectID: "workbench", UserID: owner.ID, User: owner, ChatSessionID: "chat-docker", ChatOwnerID: owner.ID}
-	bound, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{})
+	if _, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{}); err == nil {
+		t.Fatal("shared default selected without a project copy")
+	}
+	copyPrivateScheduleAsset(t, h.repo, "sandboxes", repo.GenericDockerSandboxID, "workbench", "private-default-copy")
+	bound, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{SandboxID: "private-default-copy"})
 	run := bound.Run
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := run.WorkflowSnapshot.SandboxProfileID; got != repo.GenericDockerSandboxID {
+	if got := run.WorkflowSnapshot.SandboxProfileID; got != "private-default-copy" {
 		t.Fatalf("workspace run sandbox = %q", got)
 	}
 }
@@ -390,7 +394,7 @@ func TestConversationWorkspaceFallsBackToGenericDocker(t *testing.T) {
 // can switch to a new workspace.
 func altConversationSandbox(t *testing.T, h *assistantHandlers) string {
 	t.Helper()
-	if err := h.repo.PutSandbox(domain.SandboxProfile{ID: "alt-docker", Name: "Alt", Shared: true, Driver: domain.SandboxDriverDocker, Dockerfile: repo.GenericDockerSandbox().Dockerfile}); err != nil {
+	if err := h.repo.PutSandbox(domain.SandboxProfile{ID: "alt-docker", Name: "Alt", ProjectID: "workbench", Driver: domain.SandboxDriverDocker, Dockerfile: repo.GenericDockerSandbox().Dockerfile}); err != nil {
 		t.Fatal(err)
 	}
 	return "alt-docker"

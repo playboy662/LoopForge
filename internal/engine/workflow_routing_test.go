@@ -17,7 +17,7 @@ import (
 func TestRoutedRunRefreshRepairsScriptsWithoutReplayingCompletedWork(t *testing.T) {
 	e, store := newRecoveryEngine(t)
 	e.executeRuns = false
-	old := domain.WorkflowDefinition{ID: "routed-repair", Name: "Routed repair", Version: 1, Revision: 1,
+	old := domain.WorkflowDefinition{ProjectID: "platform", ID: "routed-repair", Name: "Routed repair", Version: 1, Revision: 1,
 		Nodes: []domain.WorkflowNode{
 			{ID: "choice", Type: "script", ScriptLanguage: "shell", Script: "old completed script"},
 			{ID: "broken", Type: "script", ScriptLanguage: "shell", Script: "broken", ArtifactOutputs: []domain.ArtifactContract{{Name: "decision", Path: "decision.json"}}},
@@ -70,7 +70,7 @@ func TestRoutedRunRefreshRepairsScriptsWithoutReplayingCompletedWork(t *testing.
 }
 
 func routingWorkflow(route string) domain.WorkflowDefinition {
-	return domain.WorkflowDefinition{ID: "routing-" + route, Name: "routing", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{
+	return domain.WorkflowDefinition{ProjectID: "platform", ID: "routing-" + route, Name: "routing", SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{
 		{ID: "classify", Type: "script", Script: `printf '{"route":"` + route + `"}' > "$LOOPFORGE_ROUTE_FILE"`, MaxAttempts: 1},
 		{ID: "small", Type: "script", Script: "echo small", MaxAttempts: 1},
 		{ID: "large", Type: "script", Script: "echo large", MaxAttempts: 1},
@@ -88,7 +88,7 @@ func routingWorkflow(route string) domain.WorkflowDefinition {
 func TestConditionalRoutingScriptEndToEnd(t *testing.T) {
 	for _, choice := range []string{"small", "large"} {
 		t.Run(choice, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +124,7 @@ func TestConditionalRoutingScriptEndToEnd(t *testing.T) {
 func TestConditionalRoutingWithAutomaticPreview(t *testing.T) {
 	for _, route := range []string{"small", "large"} {
 		t.Run(route, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +161,7 @@ func TestConditionalRoutingWithAutomaticPreview(t *testing.T) {
 }
 
 func TestConditionalRoutingWithExistingLegacyPreviewNode(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestConditionalRoutingWithExistingLegacyPreviewNode(t *testing.T) {
 func TestConditionalRoutingBranchJoinThenDelivery(t *testing.T) {
 	for _, choice := range []string{"small", "large"} {
 		t.Run(choice, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -228,13 +228,13 @@ func TestConditionalRoutingBranchJoinThenDelivery(t *testing.T) {
 }
 
 func TestConditionalRoutingSkippedAgentDoesNotExecute(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	for _, id := range []string{"selected-agent", "skipped-agent"} {
-		if err := s.PutAgent(domain.AgentDefinition{ID: id, Name: id, ExecutorID: "mock"}); err != nil {
+		if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: id, Name: id, ExecutorID: "mock"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -279,7 +279,7 @@ func TestConditionalRoutingArtifactEndToEnd(t *testing.T) {
 		{"missing field", `printf '{}' > classification.json`, "skipped", "succeeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +322,7 @@ func TestConditionalRoutingArtifactEndToEnd(t *testing.T) {
 func TestConditionalRoutingCommitKeepsDecisionEvidence(t *testing.T) {
 	for _, rejected := range []string{"classification", "diagnostic"} {
 		t.Run(rejected, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -380,7 +380,7 @@ func TestConditionalRoutingCommitKeepsDecisionEvidence(t *testing.T) {
 }
 
 func TestRoutingBlobReadFailureDoesNotRetryNode(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,12 +502,12 @@ func TestScriptRouteFileIsSafeAndUnique(t *testing.T) {
 }
 
 func TestConditionalRoutingAgentAndReplay(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.PutAgent(domain.AgentDefinition{ID: "router", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=small]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "router", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=small]]"}); err != nil {
 		t.Fatal(err)
 	}
 	wf := routingWorkflow("agent")
@@ -527,7 +527,7 @@ func TestConditionalRoutingAgentAndReplay(t *testing.T) {
 	if first.Nodes["small"].Status != "succeeded" || first.Nodes["large"].Status != "skipped" {
 		t.Fatalf("first route: %+v", first.Nodes)
 	}
-	if err := s.PutAgent(domain.AgentDefinition{ID: "router", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=large]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "router", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=large]]"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Retry(r.ID, "classify", "route changed", ""); err != nil {
@@ -606,7 +606,7 @@ func TestWorkflowRoutingWarningsIncludeDefaultBranch(t *testing.T) {
 func TestConditionalRoutingFailures(t *testing.T) {
 	for _, route := range []string{"invalid", ""} {
 		t.Run(route, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -637,12 +637,12 @@ func TestConditionalRoutingFailures(t *testing.T) {
 }
 
 func TestConditionalRoutingAgentRejectsInvalidRoute(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.PutAgent(domain.AgentDefinition{ID: "invalid-router", Name: "invalid router", ExecutorID: "mock", Prompt: "[[mock:route=unknown]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "invalid-router", Name: "invalid router", ExecutorID: "mock", Prompt: "[[mock:route=unknown]]"}); err != nil {
 		t.Fatal(err)
 	}
 	wf := routingWorkflow("invalid-agent")
@@ -667,12 +667,12 @@ func TestConditionalRoutingAgentRejectsInvalidRoute(t *testing.T) {
 }
 
 func TestConditionalRoutingRefreshRejectsNewConditionsOnCompletedNode(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "refresh-routing", Name: "refresh", Version: 1, SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "refresh-routing", Name: "refresh", Version: 1, SandboxProfileID: repo.TestNativeSandboxID, Nodes: []domain.WorkflowNode{
 		{ID: "classify", Type: "script", Script: "echo initial", MaxAttempts: 1},
 		{ID: "approval", Type: "approval", MaxAttempts: 1},
 		{ID: "small", Type: "script", Script: "echo small", MaxAttempts: 1},
@@ -711,7 +711,7 @@ func TestConditionalRoutingRefreshRejectsNewConditionsOnCompletedNode(t *testing
 }
 
 func TestConditionalRoutingRefreshRejectsPendingHumanRoute(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +750,7 @@ func TestConditionalRoutingRefreshRejectsPendingHumanRoute(t *testing.T) {
 // Refreshing is the only way out when the frozen conditional edge itself is
 // wrong, because approving that gate would fail in decideRoute anyway.
 func TestConditionalRoutingRefreshAllowsPendingHumanGateWithoutRoute(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -816,7 +816,7 @@ func TestConditionalRoutingRefreshAllowsPendingHumanGateWithoutRoute(t *testing.
 // A pending route only matters for a node that actually owns conditional
 // edges; a gate elsewhere in the same conditional SOP stays refreshable.
 func TestConditionalRoutingRefreshAllowsPendingGateOnNonRoutingNode(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,7 +867,7 @@ func TestConditionalRoutingRefreshAllowsPendingGateOnNonRoutingNode(t *testing.T
 // Publishing a new SOP must therefore keep refreshing a paused routing script
 // instead of telling the operator to start a new run.
 func TestConditionalRoutingRefreshAllowsUserPausedRoutingScript(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +947,7 @@ func TestConditionalRoutingRefreshAllowsUserPausedRoutingScript(t *testing.T) {
 // a branch, so the refresh has to be refused even though the frozen graph has
 // no conditional edge.
 func TestConditionalRoutingRefreshRejectsPendingRouteWithoutFrozenConditions(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -991,7 +991,7 @@ func TestConditionalRoutingRefreshRejectsPendingRouteWithoutFrozenConditions(t *
 // decision is pass rather than human. Approving it still rebuilds the route
 // from the saved value, which means the same guard has to cover this path.
 func TestConditionalRoutingRefreshRejectsConditionsAddedToManualRoleGate(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1037,7 +1037,7 @@ func TestConditionalRoutingRefreshRejectsConditionsAddedToManualRoleGate(t *test
 // A gate that never produced a route becomes un-approvable if the refreshed
 // graph starts asking it for one, so the refresh has to be refused up front.
 func TestConditionalRoutingRefreshRejectsConditionsAddedToWaitingGate(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1078,7 +1078,7 @@ func TestConditionalRoutingRefreshRejectsConditionsAddedToWaitingGate(t *testing
 }
 
 func TestConditionalRoutingMissingDecisionFailsInsteadOfHanging(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,12 +1109,12 @@ func TestConditionalRoutingMissingDecisionFailsInsteadOfHanging(t *testing.T) {
 }
 
 func TestConditionalRoutingRejectChangesRoute(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.PutAgent(domain.AgentDefinition{ID: "router-reject", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=small]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "router-reject", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=small]]"}); err != nil {
 		t.Fatal(err)
 	}
 	wf := routingWorkflow("reject")
@@ -1134,7 +1134,7 @@ func TestConditionalRoutingRejectChangesRoute(t *testing.T) {
 	if first.Nodes["small"].Status != "succeeded" || first.Nodes["large"].Status != "skipped" {
 		t.Fatalf("initial route: %+v", first.Nodes)
 	}
-	if err := s.PutAgent(domain.AgentDefinition{ID: "router-reject", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=large]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "router-reject", Name: "router", ExecutorID: "mock", Prompt: "[[mock:route=large]]"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Reject(r.ID, domain.RejectRequest{NodeID: "approval", TargetID: "classify", Reason: "change route"}); err != nil {
@@ -1153,12 +1153,12 @@ func TestConditionalRoutingRejectChangesRoute(t *testing.T) {
 }
 
 func TestConditionalRoutingHumanRouteAppliesOnlyAfterApproval(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.PutAgent(domain.AgentDefinition{ID: "human-router", Name: "human router", ExecutorID: "mock", Prompt: "[[mock:gate=human]][[mock:route=small]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "human-router", Name: "human router", ExecutorID: "mock", Prompt: "[[mock:gate=human]][[mock:route=small]]"}); err != nil {
 		t.Fatal(err)
 	}
 	wf := routingWorkflow("human")
@@ -1190,12 +1190,12 @@ func TestConditionalRoutingHumanRouteAppliesOnlyAfterApproval(t *testing.T) {
 }
 
 func TestConditionalRoutingHumanRouteIsClearedOnUpstreamReject(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.PutAgent(domain.AgentDefinition{ID: "human-reject-router", Name: "human reject router", ExecutorID: "mock", Prompt: "[[mock:gate=human]][[mock:route=small]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "human-reject-router", Name: "human reject router", ExecutorID: "mock", Prompt: "[[mock:gate=human]][[mock:route=small]]"}); err != nil {
 		t.Fatal(err)
 	}
 	wf := routingWorkflow("human-reject")
@@ -1215,7 +1215,7 @@ func TestConditionalRoutingHumanRouteIsClearedOnUpstreamReject(t *testing.T) {
 	if first.Nodes["classify"].GateResult == nil || first.Nodes["classify"].GateResult.Route[0] != "small" {
 		t.Fatalf("human route was not saved: %+v", first.Nodes["classify"].GateResult)
 	}
-	if err := s.PutAgent(domain.AgentDefinition{ID: "human-reject-router", Name: "human reject router", ExecutorID: "mock", Prompt: "[[mock:gate=human]][[mock:route=large]]"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ProjectID: "platform", ID: "human-reject-router", Name: "human reject router", ExecutorID: "mock", Prompt: "[[mock:gate=human]][[mock:route=large]]"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Reject(r.ID, domain.RejectRequest{NodeID: "classify", TargetID: "prepare", Reason: "route needs reconsideration"}); err != nil {
@@ -1237,7 +1237,7 @@ func TestConditionalRoutingHumanRouteIsClearedOnUpstreamReject(t *testing.T) {
 }
 
 func TestRoutingRoleFingerprintAcceptsUnchangedLegacyRole(t *testing.T) {
-	role := domain.AgentDefinition{ID: "classifier", Description: "Help text", Prompt: "Classify"}
+	role := domain.AgentDefinition{ProjectID: "platform", ID: "classifier", Description: "Help text", Prompt: "Classify"}
 	expected := legacyRoutingRoleFingerprint(role)
 	if expected == routingRoleFingerprint(role) || !matchesRoutingRoleFingerprint(role, expected) {
 		t.Fatal("an unchanged role should match its legacy fingerprint")
@@ -1262,12 +1262,12 @@ func TestConditionalRoutingReplayChecksActualRoleDrift(t *testing.T) {
 		{name: "changed description only", editDescription: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := repo.OpenTest()
+			s, err := openPrivateExecutionTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			role := domain.AgentDefinition{ID: "classifier", Name: "分类器", ExecutorID: "mock", ArtifactOutputs: tc.roleOutputs,
+			role := domain.AgentDefinition{ProjectID: "platform", ID: "classifier", Name: "分类器", ExecutorID: "mock", ArtifactOutputs: tc.roleOutputs,
 				Verification: []domain.VerificationGate{{ID: "write", Name: "Write classification", Mode: "command", Required: true, ExecutionScope: domain.ExecutionScopeRun,
 					Commands: []string{`printf '{"size":"small"}' > classification.json`}}}}
 			if err := s.PutAgent(role); err != nil {
@@ -1337,16 +1337,16 @@ func TestConditionalRoutingReplayChecksActualRoleDrift(t *testing.T) {
 }
 
 func TestValidateWorkflowRoutingWithRoleArtifacts(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	role := domain.AgentDefinition{ID: "classifier-role", Name: "classifier", ArtifactOutputs: []domain.ArtifactContract{{Name: "classification", Path: "classification.json"}}}
+	role := domain.AgentDefinition{ProjectID: "platform", ID: "classifier-role", Name: "classifier", ArtifactOutputs: []domain.ArtifactContract{{Name: "classification", Path: "classification.json"}}}
 	if err := s.PutAgent(role); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "role-routing", Nodes: []domain.WorkflowNode{{ID: "classify", Type: "agent", AgentID: role.ID}, {ID: "small", Type: "script", Script: "echo small"}}, Edges: []domain.WorkflowEdge{{ID: "route-small", Source: "classify", Target: "small", Condition: &domain.WorkflowCondition{Type: "artifact", Artifact: "classification", Pointer: "/size", Equals: json.RawMessage(`"small"`)}}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "role-routing", Nodes: []domain.WorkflowNode{{ID: "classify", Type: "agent", AgentID: role.ID}, {ID: "small", Type: "script", Script: "echo small"}}, Edges: []domain.WorkflowEdge{{ID: "route-small", Source: "classify", Target: "small", Condition: &domain.WorkflowCondition{Type: "artifact", Artifact: "classification", Pointer: "/size", Equals: json.RawMessage(`"small"`)}}}}
 	if err := ValidateWorkflowRoutingWithStore(s, wf); err != nil {
 		t.Fatalf("role artifact rejected: %v", err)
 	}
@@ -1357,12 +1357,12 @@ func TestValidateWorkflowRoutingWithRoleArtifacts(t *testing.T) {
 }
 
 func TestConditionalRoutingStartsWithRoleOnlyArtifact(t *testing.T) {
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	role := domain.AgentDefinition{ID: "role-only-classifier", Name: "分类器", ExecutorID: "mock",
+	role := domain.AgentDefinition{ProjectID: "platform", ID: "role-only-classifier", Name: "分类器", ExecutorID: "mock",
 		ArtifactOutputs: []domain.ArtifactContract{{Name: "classification", Path: "classification.json"}},
 		Verification: []domain.VerificationGate{{ID: "write", Name: "写入分类", Mode: "command", Required: true, ExecutionScope: domain.ExecutionScopeRun,
 			Commands: []string{`printf '{"size":"small"}' > classification.json`}}}}
@@ -1389,7 +1389,7 @@ func TestConditionalRoutingStartsWithRoleOnlyArtifact(t *testing.T) {
 }
 
 func TestNormalizeWorkflowRoutingEdgeIDs(t *testing.T) {
-	wf := domain.WorkflowDefinition{Edges: []domain.WorkflowEdge{{Source: "a", Target: "b"}, {Source: "a", Target: "c"}, {Source: "a", Target: "d", ID: "keep"}, {Source: "a", Target: "e", ID: "keep"}}}
+	wf := domain.WorkflowDefinition{ProjectID: "platform", Edges: []domain.WorkflowEdge{{Source: "a", Target: "b"}, {Source: "a", Target: "c"}, {Source: "a", Target: "d", ID: "keep"}, {Source: "a", Target: "e", ID: "keep"}}}
 	NormalizeWorkflowRoutingEdgeIDs(&wf)
 	if wf.Edges[2].ID != "keep" || wf.Edges[0].ID == "" || wf.Edges[1].ID == "" || wf.Edges[0].ID == wf.Edges[1].ID || wf.Edges[2].ID == wf.Edges[3].ID {
 		t.Fatalf("normalized edges = %+v", wf.Edges)

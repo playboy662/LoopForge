@@ -66,14 +66,14 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 	h.api = New(st, h.engine, tracker.NewService(), "", "")
 	ctx := context.Background()
 
-	// Sharing permits use in a target run. Browsing source definitions still requires membership.
+	// Shared originals are readable for explicit copying; foreign private assets remain hidden.
 	for _, tool := range []string{"workflows_list", "sandboxes_list"} {
 		result, err := h.callAssistantPlatform(ctx, owner, target, assistantMCPCall{Tool: tool})
-		if err != nil || strings.Contains(result, "catalog-shared-") || strings.Contains(result, "shared recipe") {
+		if err != nil || !strings.Contains(result, "catalog-shared-") || strings.Contains(result, "catalog-private-") {
 			t.Fatalf("foreign catalog %s: %s %v", tool, result, err)
 		}
 	}
-	if result, err := h.callAssistantPlatform(ctx, owner, target, assistantMCPCall{Tool: "workflows_get", Path: map[string]any{"id": "catalog-shared-loop"}}); err == nil || strings.Contains(result, "catalog-shared-box") {
+	if result, err := h.callAssistantPlatform(ctx, owner, target, assistantMCPCall{Tool: "workflows_get", Path: map[string]any{"id": "catalog-shared-loop"}}); err != nil || !strings.Contains(result, "catalog-shared-box") {
 		t.Fatalf("foreign workflow: %s %v", result, err)
 	}
 	setSourceMembers := func(t *testing.T, members []domain.ProjectMember) {
@@ -91,7 +91,7 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 		tool, prefix string
 		wantIDs      []string
 	}{
-		{"skills_list", "skill", []string{"catalog-shared-skill", "catalog-target-skill"}},
+		{"skills_list", "skill", []string{"catalog-target-skill"}},
 		{"workflows_list", "loop", []string{"catalog-shared-loop", "catalog-target-loop"}},
 		{"sandboxes_list", "box", []string{"catalog-shared-box"}},
 	} {
@@ -101,7 +101,7 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 				defer setSourceMembers(t, []domain.ProjectMember{})
 			}
 			sharedID := "catalog-shared-" + tc.prefix
-			query := map[string]any{"ids": strings.Join(append(slices.Clone(tc.wantIDs), "catalog-private-"+tc.prefix), ",")}
+			query := map[string]any{"includeShared": "true", "ids": strings.Join(append(slices.Clone(tc.wantIDs), "catalog-private-"+tc.prefix), ",")}
 			result, err := h.callAssistantPlatform(ctx, owner, target, assistantMCPCall{Tool: tc.tool, Query: query})
 			if err != nil {
 				t.Fatal(err)
@@ -163,13 +163,31 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 	})
 
 	t.Run("target_run", func(t *testing.T) {
-		role := domain.AgentDefinition{ID: "catalog-target-role", Name: "Target role", ProjectID: target, ExecutorID: "mock", Skills: []string{"catalog-shared-skill"}}
+		copied, err := st.CopyCatalog(repo.CatalogCopyRequest{ProjectID: target, RequestID: "catalog-target-explicit", Items: []repo.CatalogCopyItem{{Kind: "skills", ID: "catalog-shared-skill"}, {Kind: "workflows", ID: "catalog-shared-loop"}}}, func(project string, shared bool) bool { return shared || project == target })
+		check(err)
+		skillID, childID := "", ""
+		for _, item := range copied.Items {
+			if item.Kind == "skills" {
+				skillID = item.TargetID
+			} else {
+				childID = item.TargetID
+			}
+		}
+		child, _ := st.Workflow(childID)
+		boxID := child.SandboxProfileID
+		check(st.SetAssetDisabled("sandboxes", boxID, target, "", 0, false))
+		check(st.SetAssetDisabled("skills", skillID, target, "", 0, false))
+		_, err = st.PublishWorkflow(childID)
+		check(err)
+		_, err = st.SetWorkflowDisabled(childID, false)
+		check(err)
+		role := domain.AgentDefinition{ID: "catalog-target-role", Name: "Target role", ProjectID: target, ExecutorID: "mock", Skills: []string{skillID}}
 		check(st.PutAgent(role))
 		wf := domain.WorkflowDefinition{
-			ID: "catalog-consumer-loop", Name: "Consumer", ProjectID: target, SandboxProfileID: "catalog-shared-box",
+			ID: "catalog-consumer-loop", Name: "Consumer", ProjectID: target, SandboxProfileID: boxID,
 			Nodes: []domain.WorkflowNode{
 				{ID: "role", Name: "Run role", Type: "agent", AgentID: role.ID},
-				{ID: "child", Name: "Run shared LOOP", Type: "sop", SOPWorkflowID: "catalog-shared-loop"},
+				{ID: "child", Name: "Run shared LOOP", Type: "sop", SOPWorkflowID: childID},
 			},
 			Edges: []domain.WorkflowEdge{{Source: "role", Target: "child", When: "success"}},
 		}
@@ -184,8 +202,8 @@ func TestAssistantProjectCatalogUsesSharedLOOPAssets(t *testing.T) {
 			t.Fatalf("wrong sandbox for target run: %+v", box)
 		}
 		assets := h.engine.RoleAssets(role, target, owner.ID)
-		if len(assets.Skills) != 1 || assets.Skills[0].ID != "catalog-shared-skill" ||
-			string(assets.SkillFiles["catalog-shared-skill"]["assets/data.txt"]) != "shared skill file" {
+		if len(assets.Skills) != 1 || assets.Skills[0].ID != skillID ||
+			string(assets.SkillFiles[skillID]["assets/data.txt"]) != "shared skill file" {
 			t.Fatalf("target role did not resolve the full shared skill: %+v", assets)
 		}
 	})

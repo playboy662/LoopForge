@@ -95,6 +95,9 @@ func NormalizeNodeApprovers(a *NodeApprovers) *NodeApprovers {
 // only nodes a person decides as their whole step.
 func ValidateWorkflowApprovers(workflow WorkflowDefinition) error {
 	for _, node := range workflow.Nodes {
+		if node.RequireApprovers && node.Type != "approval" {
+			return fmt.Errorf("workflow node %q: only approval nodes can require approvers", node.ID)
+		}
 		if node.Approvers == nil {
 			continue
 		}

@@ -58,6 +58,62 @@ import { useArtifactPanelLayout } from "../src/useArtifactPanelLayout.js";
 import { useConversationRuns } from "../src/runs.js";
 
 describe("conversation hooks", () => {
+  test.each(["sidebar", "shell"])("explicitly reopening from the %s reads the latest transcript without foreground reloads", async (entry) => {
+    const original = apiMock.getMockImplementation();
+    let answer = "first";
+    apiMock.mockImplementation((url, options) => {
+      if (url.includes("/generation")) return Promise.reject(Object.assign(Error(), { status: 404 }));
+      if (url.startsWith("/api/assistant/sessions/reopen?")) return Promise.resolve({
+        id: "reopen", titleEdited: true, messages: [{ role: "assistant", content: answer }],
+      });
+      return original(url, options);
+    });
+    history.replaceState({}, "", "/?session=reopen");
+    const { result, unmount } = renderHook(useChat);
+    try {
+      await waitFor(() => expect(result.current.session?.messages[0].content).toBe("first"));
+      const count = () => apiMock.mock.calls.filter(([url]) => url === "/api/assistant/sessions/reopen?view=recent").length;
+      const before = count();
+      answer = "latest";
+      act(() => window.dispatchEvent(new Event("focus")));
+      await act(async () => {});
+      expect(count()).toBe(before);
+      const reopen = (origin, source) => window.dispatchEvent(new MessageEvent("message", {
+        origin, source, data: { type: "agentflow-chat-open-session", sessionId: "reopen" },
+      }));
+      act(() => {
+        reopen("https://other.invalid", window.parent);
+        reopen(location.origin, null);
+      });
+      await act(async () => {});
+      expect(count()).toBe(before);
+      act(() => entry === "sidebar" ? result.current.open("reopen") : reopen(location.origin, window.parent));
+      await waitFor(() => expect(result.current.session?.messages[0].content).toBe("latest"));
+      expect(count()).toBe(before + 1);
+    } finally { unmount(); apiMock.mockImplementation(original); }
+  });
+
+  test("a previous open of the same ID cannot overwrite a later reopen", async () => {
+    const original = apiMock.getMockImplementation();
+    const old = Promise.withResolvers();
+    let requests = 0;
+    const snapshot = (content) => ({ id: "reopen", titleEdited: true, messages: [{ role: "assistant", content }] });
+    apiMock.mockImplementation((url, options) => {
+      if (url.includes("/generation")) return Promise.reject(Object.assign(Error(), { status: 404 }));
+      if (url === "/api/assistant/sessions/reopen?view=recent") return ++requests === 1 ? old.promise : Promise.resolve(snapshot("latest"));
+      return original(url, options);
+    });
+    history.replaceState({}, "", "/?session=reopen");
+    const { result, unmount } = renderHook(useChat);
+    try {
+      await waitFor(() => expect(requests).toBe(1));
+      act(() => result.current.open("reopen"));
+      await waitFor(() => expect(result.current.session?.messages[0].content).toBe("latest"));
+      await act(async () => old.resolve(snapshot("stale")));
+      expect(result.current.session.messages[0].content).toBe("latest");
+    } finally { old.resolve(snapshot("stale")); unmount(); apiMock.mockImplementation(original); }
+  });
+
   test("refreshes environments after returning from sandbox creation", async () => {
     const { result } = renderHook(() => useChat());
     await waitFor(() => expect(result.current.ready).toBe(true));
@@ -1734,15 +1790,15 @@ describe("conversation hooks", () => {
   });
 
   test.each(["ready", "blocked", "mismatch"])("checks the exact confirmed delivery stage before dispatch: %s", async (mode) => {
-    const body = { workflowId: "generic-full-delivery-testing", clarification: "仅测试" };
+    const body = { workflowId: "custom-inspection", clarification: "仅测试" };
     const draft = { tool: "issues_dispatch", path: { id: "i-4" }, body };
     const session = { id: "s1", projectId: "p1", messages: [
       { role: "assistant", content: JSON.stringify({ message: "确认", drafts: [draft] }) },
     ] };
     const result = await openDraft(session);
     apiMock.mockClear();
-    apiMock.mockResolvedValueOnce(structuredClone(session)).mockResolvedValueOnce({
-      workflowId: mode === "mismatch" ? "generic-full-delivery" : body.workflowId,
+    apiMock.mockResolvedValueOnce(structuredClone(session)).mockResolvedValueOnce({requiresIssue:true}).mockResolvedValueOnce({
+      workflowId: mode === "mismatch" ? "custom-other" : body.workflowId,
       blocker: mode === "blocked" ? "缺少仓库" : "",
     });
     await act(async () => {

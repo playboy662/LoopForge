@@ -7,7 +7,6 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
@@ -19,7 +18,7 @@ import (
 func TestRoomDispatchTargetReachesIssueAndCards(t *testing.T) {
 	t.Setenv("AGENTFLOW_SESSION_SECRET", "room-test-session-secret")
 	root := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

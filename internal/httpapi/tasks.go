@@ -90,6 +90,7 @@ func (h *tasksHandlers) task(c *gin.Context) {
 }
 
 func publicTask(task domain.Task) domain.Task {
+	task.DispatchInput = nil
 	task.Repository = domain.PublicRepositoryContext(task.Repository)
 	return task
 }

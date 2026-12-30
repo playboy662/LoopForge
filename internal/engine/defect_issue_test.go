@@ -25,7 +25,7 @@ func TestDefectIssueNode(t *testing.T) {
 	if err := store.PutIssue(source); err != nil {
 		t.Fatal(err)
 	}
-	wf := domain.WorkflowDefinition{ID: "file-defect", Name: "File defect", ProjectID: project.ID, SandboxProfileID: repo.TestNativeSandboxID,
+	wf := domain.WorkflowDefinition{ID: "file-defect", Name: "File defect", ProjectID: project.ID, SandboxProfileID: privateNativeTestSandbox(t, store, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "qa", Type: "script",
 				Script: `printf '%s' '{"submitDefectIssue":true,"ticketId":"test-defect","defects":[{"priority":"P2"},{"priority":"P1"}]}' > routing.json
@@ -79,5 +79,16 @@ printf '%s' '# QA evidence' > defects.md`,
 	wf.Shared = true
 	if err := ValidateWorkflowRouting(wf); err == nil {
 		t.Fatal("shared workflow was permitted to file a defect")
+	}
+	wf.Shared, wf.Generic, wf.ProjectID = false, true, ""
+	if err := ValidateWorkflowRouting(wf); err != nil {
+		t.Fatalf("template contract cannot be edited: %v", err)
+	}
+	state.WorkflowSnapshot = wf
+	if err := store.PutRun(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.executeDefectIssueNode(context.Background(), state.ID, wf.Nodes[1], 1, state.Generation); err == nil || !strings.Contains(err.Error(), "真实需求运行") {
+		t.Fatalf("template directly executed a project write: %v", err)
 	}
 }

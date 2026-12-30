@@ -24,6 +24,7 @@ const ctx = {
   isPreviewBuildNode: id => id === "af-preview-build",
   workflowPreviewExecutor: wf => wf?.preview?.executorId || 'codebuddy',
   catalogOwned: projectId => !!ctx.state.projectFilter && projectId === ctx.state.projectFilter,
+  catalogSharedAdmin: item => ctx.admin && !!item?.shared,
   isPlatformAdmin: () => ctx.admin,
   canManageWorkflowStatus: w => w.generic ? ctx.admin : w.status!=='archived' && ctx.catalogOwned(w.projectId) && ctx.issueProjectWritable(w.projectId),
   projectMemberRole: role => role,
@@ -130,16 +131,18 @@ assert.ok(ownMenu.includes('data-archive-workflow="own"') && ownMenu.includes('d
 assert.ok(ctx.sopCardMenuHTML(wf('own-shared')).includes('取消共享'));
 ctx.admin = false;
 let genMenu = ctx.sopCardMenuHTML(wf('gen'));
-assert.ok(genMenu.includes('data-run-generic="gen"') && genMenu.includes('直接运行'), genMenu);
+assert.ok(!genMenu.includes('data-run-generic') && !genMenu.includes('直接运行'), genMenu);
 const deliveryMenu=ctx.sopCardMenuHTML({...wf('gen'),id:'generic-full-delivery'});
-assert.match(deliveryMenu,/创建需求/);
+assert.doesNotMatch(deliveryMenu,/创建需求/);
 assert.doesNotMatch(deliveryMenu,/直接运行/);
 for(const suffix of ['', '-product', '-architecture', '-development', '-testing', '-delivery']){
   const id='generic-full-delivery'+suffix;
-  assert.equal(ctx.requiresDeliveryIssue({tags:['generic-source:'+id]}),true);
-  assert.match(ctx.sopCardMenuHTML({...wf('gen'),id}),new RegExp('data-run-generic="'+id+'"[^]*创建需求'));
+  assert.equal(ctx.requiresDeliveryIssue({tags:['generic-source:'+id]}),false);
+  assert.equal(ctx.requiresDeliveryIssue({id,requiresIssue:true}),true);
+  assert.doesNotMatch(ctx.sopCardMenuHTML({...wf('gen'),id}),/data-run-generic/);
 }
 assert.equal(ctx.requiresDeliveryIssue({generic:true,id:'generic-full-delivery-copy'}),false);
+assert.equal(ctx.requiresDeliveryIssue({id:'custom-flow',inputs:[{name:'approved-record'}]}),true);
 assert.ok(!genMenu.includes('data-edit-generic'), 'only platform admins edit generic templates');
 ctx.admin = true;
 genMenu = ctx.sopCardMenuHTML(wf('gen'));
@@ -333,3 +336,20 @@ click(new FakeEl('button', { 'data-open-sop': 'copy' }, copyCard));
 assert.equal(ctx.state.workflowViewOnly, false, 'opening the same project copy uses normal permissions');
 
 console.log('sop catalog ok');
+
+// The installed package is the source of the real seven graph previews.
+const bundleDir=path.join(path.dirname(process.argv[2]),'../../internal/repo/dualrepo_bundle');
+const manifest=JSON.parse(fs.readFileSync(path.join(bundleDir,'manifest.json'),'utf8'));
+const seven=manifest.assets.filter(x=>x.kind==='workflows').map(x=>JSON.parse(fs.readFileSync(path.join(bundleDir,x.path),'utf8')).Workflow);
+ctx.state.data.workflows=seven;
+assert.equal(seven.length,7);
+for(const workflow of seven){
+  const before=JSON.stringify(workflow),html=ctx.templateFlowPreviewHTML(workflow);
+  assert.equal(count(html,'data-template-node='),workflow.nodes.length,workflow.id);
+  assert.equal(count(html,'marker-end='),workflow.edges.length,workflow.id);
+  assert.equal(count(html,'data-template-child='),workflow.nodes.filter(n=>n.type==='sop').length,workflow.id);
+  assert.equal(JSON.stringify(workflow),before,'preview changed original graph');
+}
+const escaped=ctx.templateFlowPreviewHTML({name:'<img>',nodes:[{id:'<id>',name:'<script>alert(1)</script>',type:'script'}],edges:[]});
+assert.ok(!escaped.includes('<script>')&&!escaped.includes('<img>'));
+console.log('seven template previews ok');

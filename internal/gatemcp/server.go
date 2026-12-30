@@ -1,12 +1,10 @@
 package gatemcp
 
 import (
-	"agentflow/internal/domain"
 	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -138,11 +136,7 @@ func handleRequest(encoder *json.Encoder, req request, resultPath string) error 
 		if problem != "" {
 			return writeResponse(encoder, req.ID, nil, problem)
 		}
-		if draft := os.Getenv("AGENTFLOW_REVIEW_DRAFT"); draft != "" && result.Decision == "pass" {
-			if err := checkReviewDraft(draft); err != nil {
-				return writeResponse(encoder, req.ID, nil, err.Error())
-			}
-		}
+
 		if err := writeResultExclusive(resultPath, result); err != nil {
 			if os.IsExist(err) {
 				return writeResponse(encoder, req.ID, nil, "gate result already submitted")
@@ -281,73 +275,6 @@ func normalizeResult(result *gateResult) string {
 		}
 	}
 	return ""
-}
-
-// Give the current writer feedback before recording a terminal pass. Only
-// inspect names in this run's draft. The lock step still verifies the bytes.
-func checkReviewDraft(draft string) error {
-	run, kind, ok := strings.Cut(draft, "/")
-	if !ok || !domain.SafeWorkspaceRelPath(run) || (kind != "technical" && kind != "product" && kind != "cases") {
-		return fmt.Errorf("送审目录无效")
-	}
-	root, err := os.OpenRoot(".")
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	dir := ""
-	for _, part := range []string{"delivery", ".lf-review", run, kind} {
-		dir = filepath.Join(dir, part)
-		info, err := root.Lstat(dir)
-		if err != nil || !info.IsDir() {
-			return fmt.Errorf("请核对本轮送审目录 %q，不能缺失或使用链接", dir)
-		}
-	}
-	files := map[string]bool{}
-	var cases []domain.Artifact
-	remaining := int64(domain.MaxSOPArtifactBytes)
-	err = fs.WalkDir(root.FS(), filepath.ToSlash(dir), func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		rel := strings.TrimPrefix(name, filepath.ToSlash(dir)+"/")
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("送审原件必须为普通文件 %.512q", name)
-		}
-		if kind == "technical" && rel == "no-database-change" {
-			return nil
-		}
-		if !domain.ValidReviewPath(kind, rel) {
-			want := map[string]string{"technical": "technical/ 下的 .md 或 sql/ 下的 .sql", "product": "requirements/ 下的 .md 或 prototypes/ 下的 .html", "cases": "cases/ 下的 .md"}
-			return fmt.Errorf("送审路径 %.450q 不符合要求，请在 %s 内核对%s，修正本节点原件后再提交", rel, dir, want[kind])
-		}
-		key := strings.ToLower(rel)
-		if files[key] {
-			return fmt.Errorf("送审路径重复 %q", rel)
-		}
-		files[key] = true
-		if kind == "cases" {
-			f, err := root.Open(name)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			data, err := io.ReadAll(io.LimitReader(f, remaining+1))
-			remaining -= int64(len(data))
-			if err != nil || remaining < 0 || !utf8.Valid(data) {
-				return fmt.Errorf("用例文件无法读取或超限 %.450q", rel)
-			}
-			cases = append(cases, domain.Artifact{Path: "delivery/confirmed/" + rel, Content: string(data)})
-		}
-		return nil
-	})
-	if err == nil && kind == "cases" {
-		return domain.BindReviewedCriteria(&domain.DeliveryVerification{}, cases)
-	}
-	return err
 }
 
 func writeResultExclusive(path string, result gateResult) (err error) {

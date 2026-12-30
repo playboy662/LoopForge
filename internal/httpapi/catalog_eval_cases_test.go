@@ -77,6 +77,13 @@ func TestCatalogAssetLifecycle(t *testing.T) {
 	if err := f.s.PutSkill(skill); err != nil {
 		t.Fatal(err)
 	}
+	rule.Shared, skill.Shared = true, true
+	if err := f.s.PutRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutSkill(skill); err != nil {
+		t.Fatal(err)
+	}
 	request(http.MethodPut, "/api/agents", domain.AgentDefinition{
 		ID: "cvb-r2-shared-agent", Name: "Shared agent", ProjectID: "platform", ExecutorID: "codebuddy",
 		Shared: true, Rules: []string{rule.ID}, Skills: []string{skill.ID},
@@ -147,7 +154,7 @@ func TestCatalogSandboxDependencyAndScopeHelpers(t *testing.T) {
 }
 
 func TestRunEvalBusyApplyAndCloneHelpers(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	if _, err := f.s.UpdateUserCredentials(f.user.ID, repo.UserCredentialUpdate{CodeBuddyAPIKey: "key"}); err != nil {
 		t.Fatal(err)
 	}
@@ -175,31 +182,17 @@ func TestRunEvalBusyApplyAndCloneHelpers(t *testing.T) {
 		t.Fatalf("busy eval = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	if _, err := h.ensureProjectWorkflow(domain.Run{}, "platform", "missing"); err == nil {
-		t.Fatal("missing workflow accepted")
-	}
-	clonedWorkflow, err := h.ensureProjectWorkflow(run, "platform", run.WorkflowID)
-	if err != nil || !strings.Contains(clonedWorkflow.ID, "cvb-r2-eval-flow") || clonedWorkflow.Generic {
-		t.Fatalf("cloned workflow: %+v %v", clonedWorkflow, err)
-	}
-	again, err := h.ensureProjectWorkflow(run, "platform", run.WorkflowID)
-	if err != nil || again.ID != clonedWorkflow.ID {
-		t.Fatalf("existing workflow clone: %+v %v", again, err)
-	}
-	if _, err := h.ensureProjectAgent(run, "platform", "missing"); err == nil {
-		t.Fatal("missing agent accepted")
-	}
-	agent := domain.AgentDefinition{ID: "cvb-r2-eval-agent", Name: "Agent", ProjectID: "other", Shared: true, ExecutorID: "codebuddy"}
-	if err := f.s.PutAgent(agent); err != nil {
+	// A completed evaluation cannot copy an unavailable source just from its historical snapshot.
+	active.Status = domain.RunEvalSucceeded
+	active.Result.Recommendations = []domain.RunEvalRecommendation{{ID: "missing", Target: "workflow", TargetID: run.WorkflowID, NodeID: "node", Action: "update_node", Set: map[string]any{"maxAttempts": 3}}}
+	if err := f.s.PutRunEval(active); err != nil {
 		t.Fatal(err)
 	}
-	clonedAgent, err := h.ensureProjectAgent(run, "platform", agent.ID)
-	if err != nil || clonedAgent.Shared || clonedAgent.ProjectID != "platform" {
-		t.Fatalf("cloned agent: %+v %v", clonedAgent, err)
+	result, err := f.s.ApplyRunEvalRecommendations(run.ID, active.ID, map[string]bool{"missing": true}, func(string, bool) bool { return true })
+	if err != nil || result.Result.Recommendations[0].ApplyError == "" {
+		t.Fatalf("missing source accepted: %+v %v", result, err)
 	}
-	if _, err := h.applyOneRecommendation(run, "platform", domain.RunEvalRecommendation{Target: "other", Action: "unknown"}); err == nil {
-		t.Fatal("unsupported recommendation accepted")
-	}
+
 }
 
 func TestWorkspacePathEdgeCases(t *testing.T) {
@@ -514,7 +507,7 @@ func TestCatalogMCPAndGenericHelperBranches(t *testing.T) {
 }
 
 func TestDispatchWorkflowSelectionErrors(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	d := &deps{repo: f.s, engine: f.e}
 	if _, err := dispatchIssue(d, dispatchRequest{IssueID: "missing"}); err == nil {
 		t.Fatal("missing issue dispatched")
@@ -563,7 +556,7 @@ func TestDispatchWorkflowSelectionErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	workflow := domain.WorkflowDefinition{ID: "cvb-r2-dispatch-flow", Name: "Flow", ProjectID: project.ID,
-		SandboxProfileID: "cvb-r2-dispatch-box"}
+		SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID)}
 	if err := f.s.PutWorkflow(workflow); err != nil {
 		t.Fatal(err)
 	}
@@ -852,7 +845,11 @@ func TestCatalogAnonymousPersonalMCPClone(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/agents/"+agent.ID+"/clone", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
+	if rec.Code != http.StatusCreated {
 		t.Fatalf("anonymous personal clone = %d: %s", rec.Code, rec.Body.String())
+	}
+	copy, ok := f.s.Agent("cvb-r2-personal-copy")
+	if !ok || len(copy.MCPServers) != 0 || copy.PlatformMCP || !copy.Disabled {
+		t.Fatal("copy leaked private authorization or activated without review")
 	}
 }

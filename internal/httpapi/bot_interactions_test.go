@@ -27,6 +27,7 @@ func botFixture(t *testing.T) (*repo.Store, *assistantHandlers, domain.Notificat
 	s.PutUser(domain.User{ID: 42, LoginName: "bot-owner", CodeBuddyAPIKey: "owner-key", CodeBuddyInternetEnvironment: "ioa"})
 	s.PutUser(domain.User{ID: 43, LoginName: "other-user", CodeBuddyAPIKey: "other-key", CodeBuddyInternetEnvironment: "ioa"})
 	s.PutProject(domain.Project{ID: "p", OwnerID: 42, Members: []domain.ProjectMember{{UserID: 43, Role: "member"}}})
+	privateHTTPNativeSandbox(t, s, "p")
 	bot := domain.NotificationBot{ID: "b", BotID: "external", ProjectID: "p", OwnerID: 42, Enabled: true, InteractionEnabled: true, Model: domain.DefaultNotificationReportModel}
 	if err = s.SaveNotificationBot(bot, "secret"); err != nil {
 		t.Fatal(err)
@@ -102,10 +103,10 @@ func TestAutoModeStartsRecordTheChat(t *testing.T) {
 	t.Setenv("AGENTFLOW_SESSION_SECRET", "bot-attribution-mcp-session-secret")
 	s, h, bot := botFixture(t)
 	setTestDispatchRepository(t, s, "p")
-	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发"}); err != nil {
+	if err := s.PutAgent(domain.AgentDefinition{ID: "dev-agent", Name: "开发", ProjectID: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
+	if err := s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-dev", Name: "研发交付", ProjectID: "p", Status: "published", SandboxProfileID: "p-test-native", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "开发", Type: "agent", AgentID: "dev-agent"}}}); err != nil {
 		t.Fatal(err)
 	}
 	project, _ := s.Project("p")

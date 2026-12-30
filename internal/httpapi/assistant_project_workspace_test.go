@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 
 	"github.com/gin-gonic/gin"
 )
@@ -18,6 +19,9 @@ func TestProjectParticipantsKeepConversationToolsAndWorkspace(t *testing.T) {
 	for _, role := range []string{"member", "viewer"} {
 		t.Run(role, func(t *testing.T) {
 			h, owner, peer, outsider, _ := sharedWorkbenchFixture(t)
+			if err := h.repo.PutSandbox(domain.SandboxProfile{ID: "business", ProjectID: "workbench", Name: "Business", Driver: domain.SandboxDriverDocker, Dockerfile: repo.GenericDockerSandbox().Dockerfile}); err != nil {
+				t.Fatal(err)
+			}
 			project, _ := h.repo.Project("workbench")
 			project.Members = []domain.ProjectMember{{UserID: peer.ID, Role: role}}
 			if err := h.repo.PutProject(project); err != nil {
@@ -137,7 +141,7 @@ func TestProjectParticipantOpensAndSwitchesSharedWorkspace(t *testing.T) {
 	}
 	session.UserID, session.User = peer.ID, peer
 	gateway := &agentToolGateway{deps: h.deps}
-	first, err := gateway.bindConversationWorkspace(context.Background(), session, workspaceOpenChoice{})
+	first, err := gateway.bindConversationWorkspace(context.Background(), session, workspaceOpenChoice{SandboxID: "business"})
 	if err != nil || !first.Created || first.Run.ExecutionContext.ResponsibleUserID != peer.ID {
 		t.Fatalf("participant cannot open workspace with its own execution identity: %+v %v", first, err)
 	}

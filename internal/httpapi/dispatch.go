@@ -18,6 +18,11 @@ import (
 )
 
 type dispatchRequest struct {
+	InputRunIDs                                       map[string]string
+	InputRevision                                     string
+	WorkflowInputs                                    []domain.WorkflowInputBinding
+	ReselectInputs                                    bool
+	RetryTaskID                                       string
 	Language                                          string
 	IssueID, WorkflowID, ScheduleJobID, TriggerOrigin string
 	WorkspaceRunID                                    string
@@ -112,7 +117,7 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 	}
 	project, _ := d.repo.Project(issue.ProjectID)
-	module, err := resolveBusinessModule(project, issue, req.Clarification)
+	module, err := resolveBusinessModule(project, issue)
 	if err != nil {
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 	}
@@ -128,16 +133,17 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	}
 	workflowID := selectedIssueWorkflow(d.repo, project, issue, req.WorkflowID)
 	if workflowID == "" {
-		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, locale.Language(req.Language).Text("缺陷未配置可用流程，请先选择 LOOP", "Select an available LOOP for this defect first.")}
+		message := locale.Language(req.Language).Text("缺陷未配置可用流程，请先选择 LOOP", "Select an available LOOP for this defect first.")
+		if domain.IsRequirementWorkItem(issue) {
+			message = locale.Language(req.Language).Text("需求未配置可用流程，请先配置或选择 LOOP", "Configure or select an available LOOP for this requirement first.")
+		}
+		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, message}
 	}
 	wf, ok := d.repo.Workflow(workflowID)
 	if !ok {
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, locale.Language(req.Language).Text("所选 LOOP 已不存在，请重新选择流程", "The selected LOOP no longer exists. Select another LOOP.")}
 	}
 	if module != nil {
-		if module.WorkflowID != "" && workflowID != module.WorkflowID && issue.BusinessModule == "" {
-			return issueDispatchPlan{}, HTTPError{http.StatusConflict, "需求 LOOP 与模块建议不一致，请编辑需求明确选择业务模块并确认 LOOP"}
-		}
 		if err := checkModuleWorkflow(d.repo, project.ID, workflowID, map[string]bool{}); err != nil {
 			return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
 		}
@@ -175,48 +181,79 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 	}
 	if !scheduled && !req.Rerun && hasSameSOP {
+		for _, task := range d.repo.Tasks() {
+			if task.IssueID != issue.ID || task.WorkflowID != workflowID {
+				continue
+			}
+			if task.Status == "failed" && task.RunID == "" && task.StartFailure != nil {
+				return issueDispatchPlan{}, apperr.New(apperr.Conflict, "这条 LOOP 曾派发但启动失败，未创建运行："+task.StartFailure.Reason+" 请在需求页核对失败记录后明确重试。").With("taskId", task.ID).With("startFailure", task.StartFailure)
+			}
+			break
+		}
 		return issueDispatchPlan{}, HTTPError{http.StatusConflict, "该需求的这条 LOOP 已经跑过，如需重新执行请明确选择重新运行"}
 	}
 	if req.Rerun && !hasSameSOP {
 		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "该需求尚未运行这条 LOOP，不能使用重新运行"}
+	}
+	if req.Rerun && req.RetryTaskID == "" {
+		for _, task := range d.repo.Tasks() {
+			if task.IssueID != issue.ID || task.WorkflowID != workflowID {
+				continue
+			}
+			if task.Status == "failed" && task.RunID == "" && task.StartFailure != nil && task.DispatchInput != nil {
+				return issueDispatchPlan{}, apperr.New(apperr.Conflict, "请从需求页按原失败任务明确恢复，以保留原参数；不能改用普通重新运行绕过失败代次校验").With("taskId", task.ID)
+			}
+			if task.RetryOfTaskID != "" && (task.Status == "queued" || task.Status == "dispatched" || task.Status == "running") {
+				return issueDispatchPlan{}, HTTPError{http.StatusConflict, "该失败派发正在恢复，请刷新需求页核对运行记录"}
+			}
+			break
+		}
 	}
 	repositories, err := issueDispatchRepositories(d, issue, project, workflowID, scheduled, req.Language)
 	if err != nil {
 		return issueDispatchPlan{workflowID: workflowID}, err
 	}
 	workspaceRunID := req.WorkspaceRunID
-	// Preserve the local standalone-stage isolation when upstream selects a fresh baseline.
-	if repo.IsDeliveryStage(workflowID) {
-		workspaceRunID = ""
-	}
 	for _, repository := range repositories {
 		if repository.ExplicitBaseBranch {
-			// Explicit baselines require a fresh checkout; borrowed ones use conversation HEAD.
 			workspaceRunID = ""
 			break
 		}
 	}
 	execution := domain.TelemetryContext{
+		InputRunIDs:          req.InputRunIDs,
+		InputRevision:        req.InputRevision,
+		WorkflowInputs:       req.WorkflowInputs,
 		ConfirmedRequirement: strings.TrimSpace(req.Clarification),
-		ProductTarget:        module,
 		Language:             req.Language,
 		ProjectID:            issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
 		ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: workspaceRunID,
 		IssueRunnerID: strings.TrimSpace(issue.ExecutionRunnerID),
 	}
-	return issueDispatchPlan{
+	if module != nil {
+		execution.BusinessModule = module.Name
+	}
+	if err := d.engine.BindWorkflowRepositoryMode(wf, repositories, &execution); err != nil {
+		return issueDispatchPlan{}, HTTPError{http.StatusConflict, err.Error()}
+	}
+	plan := issueDispatchPlan{
 		project: project, workflowID: workflowID, repositories: repositories, execution: execution,
-	}, nil
+	}
+	if err := d.engine.FreezeWorkflowInputs(context.Background(), wf, &plan.execution); err != nil {
+		return plan, err
+	}
+	return plan, nil
 }
 
 // issueDispatchRepositories resolves branch selection for dispatch and its schedule guard.
 func issueDispatchRepositories(d *deps, issue domain.Issue, project domain.Project, workflowID string, scheduled bool, language string) ([]domain.RepositoryContext, error) {
+	wf, _ := d.repo.Workflow(workflowID)
 	repositoryIDs := issue.EffectiveRepositoryIDs()
-	planOnly := workflowID == repo.DeliveryProductID || workflowID == repo.DeliveryArchitectureID
-	if len(repositoryIDs) == 0 && !planOnly {
+	planOnly := wf.RepositoryReadOnly
+	if len(repositoryIDs) == 0 {
 		if id := strings.TrimSpace(project.DefaultRepositoryID); id != "" {
 			repositoryIDs = []string{id}
-		} else {
+		} else if wf.RepositoryPolicy == "" || wf.RepositoryPolicy == "required" {
 			lang := locale.Language(language)
 			return nil, apperr.New(apperr.Conflict, lang.Text(
 				"派发 LOOP 前，请先为需求绑定代码仓库，或为项目设置默认仓库。",
@@ -315,6 +352,10 @@ func issueRunInput(issue domain.Issue, agreed string, languages ...locale.Langua
 }
 
 func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
+	var restoreErr error
+	if req, restoreErr = restoreDispatchInput(d, req); restoreErr != nil {
+		return domain.Task{}, restoreErr
+	}
 	issue, responsibleUserID, err := loadIssueForDispatch(d, req.IssueID, false, locale.Language(req.Language))
 	if err != nil {
 		return domain.Task{}, err
@@ -323,14 +364,9 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	if err != nil {
 		return domain.Task{}, err
 	}
-	// A delivery entry references a project-local QA stage. Check it before
-	// reserving a task or changing an issue, even when the UI skipped preview.
+	req.InputRevision, req.WorkflowInputs = plan.execution.InputRevision, plan.execution.WorkflowInputs
+	originalInput := dispatchInput(req, plan.workflowID)
 	req.WorkspaceRunID = plan.execution.WorkspaceRunID
-	if wf, ok := d.repo.Workflow(plan.workflowID); ok && (repo.IsFullDelivery(wf) || repo.IsDeliveryStage(wf.ID)) {
-		if _, err := d.engine.PreflightSOPDefinition(context.Background(), wf, plan.repositories, plan.execution); err != nil {
-			return domain.Task{}, HTTPError{http.StatusConflict, err.Error()}
-		}
-	}
 	if issue.AssigneeUserID == 0 {
 		issue, err = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
 			if current.AssigneeUserID == 0 {
@@ -359,9 +395,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	// sees the real per-repository directories. The engine re-assigns the
 	// same values.
 	domain.AssignRepositoryDirs(repositories)
-	if workflowID == repo.DeliveryTestingTemplateID || workflowID == repo.DeliveryAcceptanceID {
-		input += "\n\n仅核对交接中已构建的受测工作分支和提交。不得创建替代分支或重做开发。"
-	} else if len(repositories) > 0 && plan.execution.WorkspaceRunID == "" {
+	if len(repositories) > 0 && plan.execution.WorkspaceRunID == "" {
 		if len(repositories) == 1 {
 			input += "\n\nRepository context (frozen): the repository is checked out in a first-level subdirectory; LOOP deliverables stay at the workspace root"
 		} else {
@@ -393,6 +427,10 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	if req.Rerun {
 		taskID, dispatchMode = fmt.Sprintf("task-%d", time.Now().UnixNano()), "rerun"
 	}
+	if req.RetryTaskID != "" {
+		sum := sha256.Sum256([]byte(issue.ID + "\n" + workflowID + "\n" + req.RetryTaskID))
+		taskID, dispatchMode = fmt.Sprintf("task-recovery-%x", sum[:12]), "rerun"
+	}
 	triggerOrigin := strings.TrimSpace(req.TriggerOrigin)
 	if triggerOrigin == "" {
 		if scheduled {
@@ -406,8 +444,18 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		displayRepository = repositories[0]
 	}
 	task := domain.Task{ID: taskID, IssueID: issue.ID, AgentID: issue.AssigneeID, WorkflowID: workflowID, Status: "queued", Repository: displayRepository, DispatchMode: dispatchMode, ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), TriggerOrigin: triggerOrigin}
-	stored, created, err := d.repo.ReserveIssueDispatch(task)
+	task.DispatchInput, task.RetryOfTaskID = originalInput, req.RetryTaskID
+	var stored domain.Task
+	var created bool
+	if req.RetryTaskID != "" {
+		stored, created, err = d.repo.ReserveUnstartedIssueRecovery(task)
+	} else {
+		stored, created, err = d.repo.ReserveIssueDispatch(task)
+	}
 	if err != nil {
+		if errors.Is(err, repo.ErrIssueRecoveryStale) {
+			return domain.Task{}, HTTPError{http.StatusConflict, err.Error()}
+		}
 		if errors.Is(err, repo.ErrIssueNotFound) {
 			return domain.Task{}, HTTPError{http.StatusNotFound, err.Error()}
 		}
@@ -419,15 +467,13 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		}
 		return domain.Task{}, HTTPError{http.StatusConflict, "该需求的这条 LOOP 正在创建或已经完成首次执行，请选择重新运行"}
 	}
-	if plan.execution.WorkspaceRunID == "" {
+	if req.WorkspaceRunID == "" {
 		if _, err := d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
 			current.LatestTaskID = stored.ID
 			current.Status = "in_progress"
 			return nil
 		}); err != nil {
-			task.Status = "failed"
-			_ = d.repo.PutTask(task)
-			return domain.Task{}, err
+			return domain.Task{}, recordDispatchStartFailure(d, task, err)
 		}
 	}
 	exec := plan.execution
@@ -444,7 +490,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	}
 	run, err := d.engine.StartWithRepositoriesContext(workflowID, input, repositories, exec)
 	if err != nil {
-		if plan.execution.WorkspaceRunID != "" {
+		if req.WorkspaceRunID != "" {
 			if releaseErr := d.repo.ReleaseTaskReservation(task.ID); releaseErr != nil {
 				return domain.Task{}, errors.Join(err, releaseErr)
 			}
@@ -453,15 +499,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			}
 			return domain.Task{}, err
 		}
-		task.Status = "failed"
-		_ = d.repo.PutTask(task)
-		_, _ = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
-			if current.LatestTaskID == task.ID {
-				current.Status = "blocked"
-			}
-			return nil
-		})
-		return domain.Task{}, err
+		return domain.Task{}, recordDispatchStartFailure(d, task, err)
 	}
 	if exec.BotOriginID != "" {
 		origin.RunID = run.ID
@@ -474,7 +512,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	// A failed start returns above and does not reach this write.
 	alreadyStarted := strings.TrimSpace(issue.WorkflowID) != "" && issue.WorkflowID != workflowID && d.repo.IssueHasTaskForWorkflow(issue.ID, issue.WorkflowID)
 	if _, err := d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
-		if plan.execution.WorkspaceRunID != "" {
+		if req.WorkspaceRunID != "" {
 			current.LatestTaskID = stored.ID
 			current.Status = "in_progress"
 		}

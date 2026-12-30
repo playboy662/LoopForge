@@ -71,43 +71,24 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if !ok {
 		return domain.Run{}, fmt.Errorf("workflow not found")
 	}
+	if err := e.BindWorkflowRepositoryMode(wf, repositories, &executionContext); err != nil {
+		return domain.Run{}, err
+	}
+	if err := e.FreezeWorkflowInputs(ctx, wf, &executionContext); err != nil {
+		return domain.Run{}, err
+	}
+	if err := e.validateConfiguredAdmission(wf, executionContext); err != nil {
+		return domain.Run{}, err
+	}
 	if wf.Status == "archived" {
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
 	}
-	var handoff []domain.Artifact
-	if admittedChild && executionContext.ParentRunID != "" && managedDelivery(wf) {
-		parent, ok := e.repo.RunState(executionContext.ParentRunID)
-		if !ok || parent.ExecutionContext.ProjectID != executionContext.ProjectID || parent.ExecutionContext.IssueID != executionContext.IssueID {
-			return domain.Run{}, fmt.Errorf("无法核实上级交接来源")
-		}
-		if managedDelivery(parent.WorkflowSnapshot) {
-			upstream := ancestors(parent.WorkflowSnapshot, executionContext.ParentNodeID)
-			for _, a := range currentNodeArtifacts(parent) {
-				if !upstream[a.NodeID] || !reviewInputPath(a.Path) {
-					continue
-				}
-				if a.RepositoryDir != "" || a.SHA256 != sha256Hex([]byte(a.Content)) {
-					return domain.Run{}, fmt.Errorf("上级交接文件不完整")
-				}
-				handoff = append(handoff, a)
-			}
-		}
-	}
+
 	if !admittedChild && !executionContext.IsEvolutionReplay() {
-		if repo.IsDeliveryStage(workflowID) || repo.IsProjectTestingStage(wf) {
-			repositories = append([]domain.RepositoryContext(nil), repositories...)
-			var err error
-			handoff, err = e.deliveryInputs(&wf, repositories, executionContext)
-			if err != nil {
-				return domain.Run{}, err
-			}
-		}
+
 		lang := locale.FromContext(ctx)
 		if executionContext.Language != "" {
 			lang = locale.Language(executionContext.Language)
-		}
-		if err := e.resolveDelivery(&wf, repositories, executionContext); err != nil {
-			return domain.Run{}, err
 		}
 		if err := ValidateWorkflowEnabledForProject(e.repo, wf, executionContext.ProjectID, lang); err != nil {
 			return domain.Run{}, err
@@ -118,10 +99,7 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 		if err != nil {
 			return domain.Run{}, err
 		}
-		if err := e.repo.ValidateSharedScheduleAssets(version); err != nil {
-			return domain.Run{}, err
-		}
-		allowed := version.HasAsset("sop", workflowID)
+		allowed := e.repo.SharedScheduleHasWorkflowCopy(version, executionContext.ProjectID, executionContext.ScheduleJobID, workflowID)
 		if !allowed && executionContext.ParentRunID != "" {
 			if parent, ok := e.repo.RunState(executionContext.ParentRunID); ok && parent.ExecutionContext.SharedScheduleID == executionContext.SharedScheduleID && parent.ExecutionContext.SharedScheduleVersion == executionContext.SharedScheduleVersion &&
 				parent.ExecutionContext.ProjectID == executionContext.ProjectID && parent.ExecutionContext.ResponsibleUserID == executionContext.ResponsibleUserID {
@@ -137,13 +115,12 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 			return domain.Run{}, fmt.Errorf("LOOP 不在共享任务的引用范围内")
 		}
 	}
-	if len(handoff) > 0 {
-		return e.startWorkflowDefinitionSeeded(ctx, wf, input, repositories, executionContext, false, func(r *domain.Run) {
-			for _, a := range handoff {
-				r.Artifacts = append(r.Artifacts, newArtifact(r.ID, deliveryInputNode, 0, a.Name, a.Path, a.MediaType, []byte(a.Content)))
-			}
-		})
+	var adaptErr error
+	wf, adaptErr = adaptWorkspaceDelivery(wf, executionContext)
+	if adaptErr != nil {
+		return domain.Run{}, adaptErr
 	}
+
 	return e.startWorkflowDefinition(ctx, wf, input, repositories, executionContext, false)
 }
 
@@ -156,16 +133,6 @@ func (e *Engine) startWorkflowDefinition(ctx context.Context, wf domain.Workflow
 // startWorkflowDefinitionSeeded lets seed adjust the new run (node states,
 // artifacts) after every node is initialized and before it is persisted.
 func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.WorkflowDefinition, input string, repositories []domain.RepositoryContext, executionContext domain.TelemetryContext, workspace bool, seed func(*domain.Run)) (domain.Run, error) {
-	if executionContext.ProductTarget != nil {
-		if wf.Status != "published" {
-			return domain.Run{}, fmt.Errorf("业务模块仅允许已发布的 LOOP")
-		}
-		for _, node := range wf.Nodes {
-			if err := node.CheckModuleScript(); err != nil {
-				return domain.Run{}, err
-			}
-		}
-	}
 	if executionContext.IsEvolutionReplay() {
 		if err := e.validateEvolutionReplayDefinition(wf, repositories); err != nil {
 			return domain.Run{}, err
@@ -256,12 +223,13 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, err
 		}
 	}
-	if !workspace {
-		if err := e.preflightGitDelivery(ctx, wf, executionContext, repositories); err != nil {
-			return domain.Run{}, err
-		}
-	}
 	autoAssign := e.selectSOPExecutionTarget(&executionContext, !workspace)
+	if err := e.requireWorkspaceDeliveryRunner(executionContext.DeliveryMode, executionContext.ExecutionRunnerID); err != nil {
+		return domain.Run{}, err
+	}
+	if err := e.requireWorkflowInputRunner(wf, executionContext.ExecutionRunnerID); err != nil {
+		return domain.Run{}, err
+	}
 	if len(wf.ProjectCredentialIDs) > 0 {
 		if _, err := e.ResolveRunProjectCredentialEnv(context.Background(), domain.Run{WorkflowSnapshot: wf, ExecutionContext: executionContext}); err != nil {
 			return domain.Run{}, err
@@ -325,17 +293,12 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, err
 		}
 		if !workspace {
-			if err := e.preflightCodex(ctx, wf, sandbox, executionContext, repositories); err != nil {
+			if err := e.preflightCodex(ctx, wf, sandbox, executionContext, repositories, true); err != nil {
 				return domain.Run{}, err
 			}
 		}
 		if err := e.assignSOPWorkBranches(ctx, executionContext, repositories, input, time.Now().UTC(), nil); err != nil {
 			return domain.Run{}, err
-		}
-		if target := executionContext.ProductTarget; target != nil {
-			if _, err := productDeliveryCommand(target, repositories); err != nil {
-				return domain.Run{}, err
-			}
 		}
 		if err := e.requireRunnerRepositoryCapabilities(executionContext.ExecutionRunnerID, repositories); err != nil {
 			return domain.Run{}, err
@@ -343,11 +306,7 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	}
 	if !workspace && executionContext.ProjectID != "" && executionContext.ParentRunID == "" {
 		if p, ok := e.repo.Project(executionContext.ProjectID); ok {
-			selected := ""
-			if m := executionContext.ProductTarget; m != nil {
-				selected = m.Name
-			}
-			input += p.BusinessContext(input, selected)
+			input += p.BusinessContext(input, executionContext.BusinessModule)
 		}
 	}
 	now := time.Now().UTC()
@@ -400,6 +359,10 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	if seed != nil {
 		seed(&r)
 	}
+	if err := e.FreezeWorkflowInputs(ctx, wf, &r.ExecutionContext); err != nil {
+		return domain.Run{}, err
+	}
+	seedWorkflowInputs(&r)
 	executeHere := executeRuns && !workspace && (!borrowsConversationWorkspace(r) || !e.workspaceBlocked(r))
 	if executeHere {
 		if strings.TrimSpace(instanceID) == "" || ttl <= 0 {

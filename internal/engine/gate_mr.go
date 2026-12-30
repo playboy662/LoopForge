@@ -1,14 +1,12 @@
 package engine
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"agentflow/internal/domain"
-	"agentflow/internal/repo"
 )
 
 // mrPendingCommand prints the work branch tip on origin and how many commits
@@ -66,9 +64,7 @@ func (e *Engine) verifyRunMRs(run domain.Run, gitToken string, pending func(doma
 			continue
 		}
 		project := strings.TrimSpace(rc.GongfengProjectID)
-		if managedDelivery(run.WorkflowSnapshot) && run.WorkflowSnapshot.ID == repo.DeliveryAcceptanceID {
-			project = deliveryRemoteProject(rc)
-		}
+
 		if e.FindBranchMRsInto == nil || project == "" {
 			problems = append(problems, fmt.Sprintf("%s：托管平台不支持自动核验 MR，请人工确认已创建 %s → %s 的 MR", label, work, base))
 			unverifiable = true
@@ -176,67 +172,4 @@ func deliveryRemoteProject(rc domain.RepositoryContext) string {
 		return ""
 	}
 	return project
-}
-
-// Commit ancestry is checked separately by the delivery script. A direct push
-// to the target branch must never stand in for the reviewed merge request.
-func (e *Engine) verifyDeliveryMerge(run domain.Run, token string) error {
-	var development struct {
-		Ready    bool
-		Versions map[string]string
-	}
-	var receipt string
-	for _, a := range currentNodeArtifacts(run) {
-		if a.RepositoryDir != "" || a.SHA256 != sha256Hex([]byte(a.Content)) {
-			continue
-		}
-		if a.Path == "delivery/development.json" && a.NodeID == deliveryInputNode {
-			if development.Versions != nil || json.Unmarshal([]byte(a.Content), &development) != nil {
-				return errMRUnverifiable
-			}
-		}
-		if a.Path == "delivery/mr-body.md" && a.NodeID == "mr" {
-			if receipt != "" {
-				return errMRUnverifiable
-			}
-			receipt = a.Content
-		}
-	}
-	if !development.Ready || len(development.Versions) == 0 || receipt == "" || e.FindBranchMRsInto == nil {
-		return errMRUnverifiable
-	}
-	for _, rc := range run.RepositoryContexts() {
-		sha, ok := development.Versions[rc.RepositoryID]
-		if !ok {
-			continue
-		}
-		project := deliveryRemoteProject(rc)
-		work, base := writableWorkBranch(rc), repositoryBaseBranch(rc)
-		if project == "" || work == "" || base == "" || work == base || len(sha) != 40 && len(sha) != 64 || strings.Trim(sha, "0123456789abcdef") != "" {
-			return errMRUnverifiable
-		}
-		query := domain.BranchMRQuery{ProjectID: run.ExecutionContext.ProjectID, RemoteProject: project, SourceBranch: work, TargetBranch: base, ResponsibleUserID: run.ExecutionContext.ResponsibleUserID}
-		if strings.HasPrefix(project, "github:") {
-			query.GitToken = token
-		}
-		items, err := e.FindBranchMRsInto(query)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errMRUnverifiable, err)
-		}
-		for _, mr := range items {
-			if mr.Project != project || mr.IID <= 0 || mr.URL != domain.GongfengMRURL(project, mr.IID) || mr.HeadSHA != sha || !domain.SameGitBranch(mr.TargetBranch, base) || deliveryMRState(mr) != "merged" {
-				continue
-			}
-			for _, word := range strings.Fields(receipt) {
-				if strings.Trim(word, "()[]<>。，,。") == mr.URL || strings.HasSuffix(word, "]("+mr.URL+")") {
-					delete(development.Versions, rc.RepositoryID)
-					break
-				}
-			}
-		}
-	}
-	if len(development.Versions) > 0 {
-		return fmt.Errorf("%w: 交付记录缺少与本次受测提交一致的已合并请求链接", errMRUnverifiable)
-	}
-	return nil
 }

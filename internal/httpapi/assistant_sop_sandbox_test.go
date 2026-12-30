@@ -39,6 +39,11 @@ func TestAutomaticSOPSandboxUsesEachProjectsToolchain(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		fallback := repo.GenericDockerSandbox()
+		fallback.ID, fallback.ProjectID, fallback.Shared = project.id+"-fallback", project.id, false
+		if err := store.PutSandbox(fallback); err != nil {
+			t.Fatal(err)
+		}
 	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "codebuddy")
@@ -70,14 +75,18 @@ printf '{"type":"result","result":"{\\"sandboxProfileId\\":\\"%s\\"}"}\n' "$id"
 	}
 	for _, project := range projects {
 		want := project.id + "-box"
+		copied := requestJSON[domain.WorkflowDefinition](t, api, http.MethodPost, "/api/workflows/"+wf.ID+"/clone", map[string]string{
+			"id": project.id + "-workflow", "name": project.name + " workflow", "projectId": project.id,
+		}, http.StatusCreated)
+		requestJSON[map[string]any](t, api, http.MethodPost, "/api/workflows/"+copied.ID+"/enabled", map[string]bool{"enabled": true}, http.StatusOK)
 		var run domain.Run
 		if project.id == "python-app" {
 			run = requestJSON[domain.Run](t, api, http.MethodPost, "/api/runs", map[string]string{
-				"workflowId": wf.ID, "projectId": project.id, "input": "Validate toolchain. " + key,
+				"workflowId": copied.ID, "projectId": project.id, "input": "Validate toolchain. " + key,
 			}, http.StatusCreated)
 		} else {
 			setTestDispatchRepository(t, store, project.id)
-			issue := domain.Issue{ID: "auto-sandbox-issue", ProjectID: project.id, Title: "Validate toolchain", Description: key, WorkflowID: wf.ID, AssigneeUserID: 1}
+			issue := domain.Issue{ID: "auto-sandbox-issue", ProjectID: project.id, Title: "Validate toolchain", Description: key, WorkflowID: copied.ID, AssigneeUserID: 1}
 			if err := store.PutIssue(issue); err != nil {
 				t.Fatal(err)
 			}

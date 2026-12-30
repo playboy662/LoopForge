@@ -10,8 +10,19 @@ import (
 // This grant is supplied only by the scheduler. Browser JSON, session source
 // markers and historical messages cannot create it.
 type scheduledAssets struct {
-	ProjectID string
-	Version   domain.SharedScheduleVersion
+	ProjectID  string
+	Version    domain.SharedScheduleVersion
+	JobID      string
+	References []domain.AssistantReference
+}
+
+func (s scheduledAssets) hasReference(typ, id string) bool {
+	for _, ref := range s.References {
+		if ref.Type == typ && ref.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 type scheduledAssetsKey struct{}
@@ -44,7 +55,8 @@ func (h *assistantHandlers) validateScheduledAssets(ctx context.Context, project
 	if scope.ProjectID != projectID {
 		return fmt.Errorf("共享任务引用授权不属于当前项目")
 	}
-	return h.repo.ValidateSharedScheduleAssets(scope.Version)
+	_, err := h.repo.ResolveSharedScheduleCopies(scope.Version, projectID, append([]domain.AssistantReference{}, scope.References...))
+	return err
 }
 
 func scheduledAssetRead(ctx context.Context, projectID, operation, id string) bool {
@@ -53,5 +65,5 @@ func scheduledAssetRead(ctx context.Context, projectID, operation, id string) bo
 		return false
 	}
 	typ := map[string]string{"agents_get": "agent", "workflows_get": "sop"}[operation]
-	return typ != "" && scope.Version.HasAsset(typ, id)
+	return typ != "" && scope.hasReference(typ, id)
 }

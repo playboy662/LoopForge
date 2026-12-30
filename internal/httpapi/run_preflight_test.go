@@ -17,7 +17,7 @@ import (
 )
 
 func TestWorkflowRunPreflightIsReadOnly(t *testing.T) {
-	store, err := repo.OpenTest()
+	store, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestWorkflowArchiveIssueBindings(t *testing.T) {
 		{"waiting", "done", "waiting", false, true, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store, err := repo.OpenTest()
+			store, err := openPrivateHTTPTestStore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,7 +190,7 @@ func TestWorkflowArchiveIssueBindings(t *testing.T) {
 }
 
 func TestWorkflowArchiveRetainsDefinitionAndBlocksNewRuns(t *testing.T) {
-	store, err := repo.OpenTest()
+	store, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

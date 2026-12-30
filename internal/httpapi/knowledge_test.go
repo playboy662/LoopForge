@@ -164,8 +164,8 @@ func TestKnowledgeConnectorCRUDAndUserIsolation(t *testing.T) {
 	_ = s.PutUser(alice)
 	_ = s.PutUser(bob)
 	_ = s.PutProject(domain.Project{ID: "p1", Name: "P1", OwnerID: alice.ID, Members: []domain.ProjectMember{{UserID: bob.ID, Role: "member"}}})
-	_ = s.PutAgent(domain.AgentDefinition{ID: "a1", Name: "A1", Model: "mock"})
-	_ = s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-1", Name: "WF", ProjectID: "p1", Nodes: []domain.WorkflowNode{{ID: "n1", Name: "N1", Type: "agent", AgentID: "a1"}}})
+	_ = s.PutAgent(domain.AgentDefinition{ID: "a1", Name: "A1", Model: "mock", ProjectID: "p1"})
+	_ = s.PutWorkflow(domain.WorkflowDefinition{ID: "wf-1", Name: "WF", ProjectID: "p1", SandboxProfileID: privateHTTPNativeSandbox(t, s, "p1"), Nodes: []domain.WorkflowNode{{ID: "n1", Name: "N1", Type: "agent", AgentID: "a1"}}})
 
 	// Unauthenticated access rejected when auth is required.
 	if rec := doJSON(t, h, http.MethodGet, "/api/knowledge/connectors", "", nil); rec.Code != http.StatusUnauthorized {
@@ -383,7 +383,7 @@ func TestManualRunKnowledgeRefsOverridePersistence(t *testing.T) {
 	_ = s.PutUser(domain.User{ID: 301, LoginName: "alice"})
 	alice, _ := s.User(301)
 	_ = s.PutProject(domain.Project{ID: "p-run-kb", Name: "Run KB Project", OwnerID: alice.ID})
-	_ = s.PutAgent(domain.AgentDefinition{ID: "dev-kb", Name: "Dev KB", KnowledgeBase: true})
+	_ = s.PutAgent(domain.AgentDefinition{ID: "dev-kb", Name: "Dev KB", KnowledgeBase: true, ProjectID: "p-run-kb"})
 
 	createRec := doJSONAsUser(t, h, alice, http.MethodPost, "/api/knowledge/connectors", `{"name":"Alice KB","type":"mcp","endpoint":"`+mcpURL+`"}`)
 	if createRec.Code != http.StatusCreated {
@@ -395,9 +395,10 @@ func TestManualRunKnowledgeRefsOverridePersistence(t *testing.T) {
 	}
 
 	_ = s.PutWorkflow(domain.WorkflowDefinition{
-		ID:        "wf-run-kb",
-		Name:      "WF Run KB",
-		ProjectID: "p-run-kb",
+		ID:               "wf-run-kb",
+		Name:             "WF Run KB",
+		ProjectID:        "p-run-kb",
+		SandboxProfileID: privateHTTPNativeSandbox(t, s, "p-run-kb"),
 		Nodes: []domain.WorkflowNode{
 			{
 				ID:            "n1",

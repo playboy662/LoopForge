@@ -39,7 +39,7 @@ func TestNestedSOPWorkspaceReviewAndRestore(t *testing.T) {
 		})
 	}
 	child := domain.WorkflowDefinition{
-		ID: "workspace-child", ProjectID: project.ID, Name: "Child", SandboxProfileID: "test-native",
+		ID: "workspace-child", ProjectID: project.ID, Name: "Child", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "edit", Name: "Edit", Type: "script", ScriptLanguage: "shell", MaxAttempts: 1,
 				Script: "set -e; for repo in api site worker; do printf 'change-%s\n' \"$repo\" > \"$repo/source.txt\"; done"},
@@ -48,7 +48,7 @@ func TestNestedSOPWorkspaceReviewAndRestore(t *testing.T) {
 		Edges: []domain.WorkflowEdge{{ID: "edit-done", Source: "edit", Target: "done", When: "success"}},
 	}
 	parent := domain.WorkflowDefinition{
-		ID: "workspace-parent", ProjectID: project.ID, Name: "Parent", SandboxProfileID: "test-native",
+		ID: "workspace-parent", ProjectID: project.ID, Name: "Parent", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID),
 		Nodes: []domain.WorkflowNode{
 			{ID: "child", Name: "Child", Type: "sop", SOPWorkflowID: child.ID, MaxAttempts: 1},
 			{ID: "review", Name: "Review Git diffs", Type: "script", ScriptLanguage: "shell", MaxAttempts: 1,

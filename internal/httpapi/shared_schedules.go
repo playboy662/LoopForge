@@ -72,11 +72,7 @@ func (h *scheduleHandlers) visibleScheduleJobs(r *http.Request, jobs []domain.Sc
 	var sessionIDs []string
 	for _, job := range jobs {
 		if h.scheduleJobAllowed(r, job, false) {
-			if job.SharedTaskID != "" {
-				if version, ok := resolver.sharedVersion(job.SharedTaskID, job.SharedTaskVersion); ok {
-					job.References = resolver.resolveSharedVersionReferences(version)
-				}
-			} else if len(job.References) > 0 {
+			if len(job.References) > 0 {
 				job.References = resolver.resolveJobReferences(job.ProjectID, job.References)
 			}
 			job.LastSessionGone = false
@@ -196,10 +192,8 @@ func (h *scheduleHandlers) publishSharedSchedule(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "请填写 baseVersion：首次发布为 0，之后为最新版本号"})
 		return
 	}
-	if err := h.validateScheduleReferencesEnabled(job.ProjectID, job.References, nil, true); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
+	// Publishing a blueprint does not execute it. The repository validates
+	// ownership, sharing and enabled state under the publication transaction.
 	if input.Parameters == nil {
 		input.Parameters = []domain.ScheduleParameter{}
 	}
@@ -265,17 +259,20 @@ func (h *scheduleHandlers) bindSharedSchedule(c *gin.Context, job *domain.Schedu
 		respond(c, err)
 		return false
 	}
-	if err := h.repo.ValidateSharedScheduleAssets(v); err != nil {
+	var pinned []domain.AssistantReference
+	if prior.ID != "" && prior.ProjectID == job.ProjectID && prior.SharedTaskID == job.SharedTaskID && prior.SharedTaskVersion == job.SharedTaskVersion {
+		pinned = append([]domain.AssistantReference{}, prior.References...)
+	}
+	refs, err := h.repo.ResolveSharedScheduleCopies(v, job.ProjectID, pinned)
+	if err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return false
 	}
-	if prior.ID == "" || prior.ProjectID != job.ProjectID || prior.SharedTaskID != job.SharedTaskID || prior.SharedTaskVersion != job.SharedTaskVersion || (job.Enabled && !prior.Enabled) {
-		if err := h.validateScheduleReferencesEnabled(job.ProjectID, v.References, nil, true); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
-			return false
-		}
+	if err := h.validateScheduleReferencesEnabled(job.ProjectID, refs, nil, true); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return false
 	}
-	if len(job.References) > 0 && !sameScheduleReferenceIDs(job.References, v.References) {
+	if len(job.References) > 0 && !sameScheduleReferenceIDs(job.References, v.References) && !sameScheduleReferenceIDs(job.References, refs) {
 		c.JSON(400, gin.H{"error": "订阅任务的引用由共享版本维护，不能替换"})
 		return false
 	}
@@ -283,7 +280,7 @@ func (h *scheduleHandlers) bindSharedSchedule(c *gin.Context, job *domain.Schedu
 	job.OwnerUserID = project.OwnerID
 	job.ParameterValues = values
 	job.AssistantPrompt = ""
-	job.References = domain.CloneAssistantReferences(v.References)
+	job.References = refs
 	if job.Name == "" {
 		job.Name = v.Name
 	}

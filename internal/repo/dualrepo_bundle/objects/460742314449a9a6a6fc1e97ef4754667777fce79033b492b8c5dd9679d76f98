@@ -1,0 +1,14 @@
+---
+name: generic-dualrepo-context
+description: 为 目标项目 的产品、设计、前后端开发及审核提供项目仓库、TEST源、本地H2和已发布Core依据。业务范围取当前需求，不固定具体实体或只读范围。
+---
+
+# 目标项目 通用研发环境
+
+先读 [项目与阶段边界](references/project.md)。需求只描述业务功能；工程、数据源和验证约定在本包及流程中维护，不要求用户反复填写。
+
+设计、开发及检查按职责读取 [本地配置与职责归属](references/local-development.md)、[TEST验证](references/test-environment.md) 和 [真实Core依据](references/published-core.md)。复用正式 c12-engineering-standards；本包不替代批准产品或设计，不预先批准任何业务方案。
+
+本地 H2 放 application-local.yml，驱动 runtime；共用配置放 application.yml。测试环境限制不下沉为正式应用强制启动设施。真实编译、H2 JDBC/HTTP 与前端测试按阶段执行，正式 MySQL SQL随代码交付，本轮不触发 Jenkins或部署。
+
+所有阶段按 [文件交接约定](references/artifact-handoffs.md) 读取本次运行的真实交付文件，并区分内部技术失败和业务人工决策。

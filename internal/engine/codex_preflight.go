@@ -1,13 +1,12 @@
 package engine
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"agentflow/internal/apperr"
@@ -18,7 +17,7 @@ import (
 
 // Plan against the runner chosen for this checkout. The parent's own nodes
 // may all be SOPs. Never start a child or run the model-based sandbox picker.
-func (e *Engine) preflightCodex(ctx context.Context, wf domain.WorkflowDefinition, root *domain.RunnerSandboxSpec, ec domain.TelemetryContext, repos []domain.RepositoryContext) error {
+func (e *Engine) preflightCodex(ctx context.Context, wf domain.WorkflowDefinition, root *domain.RunnerSandboxSpec, ec domain.TelemetryContext, repos []domain.RepositoryContext, prepare ...bool) error {
 	if ec.IsEvolutionReplay() || ec.ExecutionMode == domain.ExecutionModeRunner && ec.ExecutionRunnerID == "" {
 		return nil
 	}
@@ -77,30 +76,76 @@ func (e *Engine) preflightCodex(ctx context.Context, wf domain.WorkflowDefinitio
 			return nil
 		}
 		checked[key] = true
+		if len(prepare) > 0 && prepare[0] {
+			return e.prepareSandboxCodex(ctx, ec, probe, spec)
+		}
 		return e.checkSandboxCodex(ctx, ec, probe)
 	})
 }
 
-func (e *Engine) checkSandboxCodex(ctx context.Context, ec domain.TelemetryContext, probe domain.CodexSandboxProbe) error {
-	if checks, ok := ctx.Value(queuedCodexChecksKey{}).(queuedCodexChecks); ok {
-		key := queuedCodexCheck{
-			runnerID: ec.ExecutionRunnerID, projectID: ec.ProjectID, userID: ec.ResponsibleUserID,
-			digest: probe.Digest, builtin: probe.Builtin, hasPath: probe.Path != nil,
-		}
-		if probe.Path != nil {
-			key.path = *probe.Path
-		}
-		if err, checked := checks[key]; checked {
-			return err
-		}
-		err := e.probeSandboxCodex(ctx, ec, probe)
-		checks[key] = err
+// Only the authorized start path can prepare a cold image. Preview endpoints
+// keep using the version-only probe. The resolved spec comes from the same
+// project/workflow selection as the subsequent execution, never client input.
+func (e *Engine) prepareSandboxCodex(ctx context.Context, ec domain.TelemetryContext, probe domain.CodexSandboxProbe, spec *domain.RunnerSandboxSpec) error {
+	err := e.checkSandboxCodex(ctx, ec, probe)
+	if failure, ok := apperr.As(err); !ok || failure.Fields["code"] != "sandbox_image_missing" {
 		return err
 	}
-	return e.probeSandboxCodex(ctx, ec, probe)
+	ctx, cancel := context.WithTimeout(ctx, runtime.CodexPreparationTimeout)
+	defer cancel()
+	var result domain.CodexSandboxResult
+	if id := ec.ExecutionRunnerID; id != "" {
+		runner, ok := e.repo.Runner(id)
+		if !ok || runner.Status != domain.RunnerStatusOnline || runner.OwnerUserID > 0 && !e.repo.CanUseRunner(runner, ec.ProjectID, ec.ResponsibleUserID) {
+			return repo.ErrRunnerProjectDenied
+		}
+		if !runner.SupportsCodexPrepare() {
+			return apperr.New(apperr.Conflict, "执行机器不支持自动准备沙箱，请升级 Runner 至 "+domain.RunnerVersionCodexPrepare).With("code", "sandbox_prepare_upgrade")
+		}
+		if e.repo.ExecutionScoped() && !e.repo.AllowsExecution(domain.Run{ID: cmp.Or(ec.RunID, "codex-preparation"), ExecutionContext: ec}) {
+			return repo.ErrRunnerProjectDenied
+		}
+		probe.OwnerID = runner.OwnerUserID
+		// Only PATH is needed for the version check. Do not transport unrelated
+		// environment values, workspace data, mounts or credentials to a build.
+		prepared := &domain.RunnerSandboxSpec{Profile: domain.SandboxProfile{ID: spec.Profile.ID, Driver: domain.SandboxDriverDocker}, Dockerfile: spec.Dockerfile}
+		if probe.Path != nil {
+			prepared.Profile.Environment = map[string]string{"PATH": *probe.Path}
+		}
+		request := domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationCodexPrepare, Sandbox: prepared, CodexProbe: &probe}
+		if e.WorkspaceCheckpointTransport == nil {
+			// A detached worker cannot nominate recipes before a run exists.
+			// Its API resolves the recipe from the stored run when available.
+			request.RunID = cmp.Or(ec.RunID, ec.ParentRunID)
+		}
+		response, callErr := e.requestWorkspaceCheckpoint(ctx, domain.Run{ExecutionContext: ec}, request)
+		if callErr != nil || response.Status != 200 || response.Error != "" || json.Unmarshal(response.Payload, &result) != nil {
+			result.Failure = "sandbox_prepare_failed"
+		}
+	} else if e.sandboxes != nil {
+		result = e.sandboxes.PrepareDockerCodex(ctx, spec)
+	}
+	if ctx.Err() != nil || result.Failure == "sandbox_prepare_timeout" {
+		return apperr.New(apperr.Conflict, "沙箱镜像准备超时，未创建运行；请检查目标执行机器后从需求页明确重试").With("code", "sandbox_prepare_timeout")
+	}
+	if result.Failure == "sandbox_cli_missing" || result.Failure == "sandbox_cli_unavailable" {
+		return codexSandboxAvailabilityError(result, "所选执行环境的 Docker 沙箱", "")
+	}
+	if result.Failure != "" || result.MissingImage {
+		return apperr.New(apperr.Conflict, "沙箱镜像准备失败，未创建运行；请检查所选镜像的配方、附带文件和目标执行机器构建日志后明确重试").With("code", "sandbox_prepare_failed")
+	}
+	// Preparation may take minutes. Revalidate the selected machine and its
+	// project grant after that wait, before admitting any Run.
+	if id := ec.ExecutionRunnerID; id != "" {
+		runner, ok := e.repo.Runner(id)
+		if !ok || runner.Status != domain.RunnerStatusOnline || runner.OwnerUserID > 0 && !e.repo.CanUseRunner(runner, ec.ProjectID, ec.ResponsibleUserID) {
+			return repo.ErrRunnerProjectDenied
+		}
+	}
+	return codexSandboxAvailabilityError(result, "所选执行环境的 Docker 沙箱", "")
 }
 
-func (e *Engine) probeSandboxCodex(ctx context.Context, ec domain.TelemetryContext, probe domain.CodexSandboxProbe) error {
+func (e *Engine) checkSandboxCodex(ctx context.Context, ec domain.TelemetryContext, probe domain.CodexSandboxProbe) error {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
@@ -131,75 +176,78 @@ func (e *Engine) probeSandboxCodex(ctx context.Context, ec domain.TelemetryConte
 				request.RunID = cmp.Or(ec.RunID, ec.ParentRunID)
 			}
 			response, err := e.requestWorkspaceCheckpoint(ctx, domain.Run{ExecutionContext: ec}, request)
-			if err == nil && response.Status == 200 && response.Error == "" {
-				result = decodeCodexProbeResult(response.Payload)
+			if err != nil || response.Status != 200 || response.Error != "" || json.Unmarshal(response.Payload, &result) != nil {
+				result = domain.CodexSandboxResult{}
 			}
 		}
-	} else if !e.executes() {
-		// A non-executing API's Docker daemon is not the worker's daemon.
-		// The platform worker is chosen when it claims the run; its gate-bearing
-		// invocation checks the prepared binary in that actual container.
-		return ctx.Err()
 	} else if e.sandboxes != nil {
 		result = e.sandboxes.ProbeDockerCodex(ctx, &probe)
 	}
 	if ctx.Err() == context.Canceled {
 		return ctx.Err()
 	}
-	version := runtime.NormalizeCLIVersion(result.Version)
+	return codexSandboxAvailabilityError(result, source, reason)
+}
+
+func codexSandboxAvailabilityError(result domain.CodexSandboxResult, source, reason string) error {
+	code := "sandbox_cli_unavailable"
 	switch {
 	case reason != "":
 	case result.MissingImage:
+		code = "sandbox_image_missing"
 		reason = "沙箱镜像未就绪，请先在目标机器准备所选镜像"
-	case (result.BuildNeeded || result.InstallNeeded) && result.Version == "" && ctx.Err() == nil && (probe.Digest != "" || probe.Builtin != ""):
-		// Defer to normal sandbox startup, not to an unverified agent launch.
-		// Injected tool approvals require a real version check in Exec after
-		// image acquisition and CLI preparation, before the command can run.
-		return nil
-	case result.BuildNeeded || result.InstallNeeded || !strings.HasPrefix(version, "0.") || strings.ContainsAny(version, "+-"):
-		reason = "沙箱 CLI 版本未知，请检查执行机器连接及镜像内执行用户的 PATH"
-	case runtime.SupportsCodexToolVersion(version):
+	case result.Failure == "sandbox_cli_missing":
+		code = result.Failure
+		reason = "沙箱内未找到可执行的 Codex CLI，请检查程序和 PATH"
+	case result.Failure != "":
+		reason = "Codex CLI 无法执行，请检查沙箱内程序、PATH 与执行权限"
+	case result.Executable || result.Version != "": // older probes returned only a successful version
 		return nil
 	default:
-		reason = fmt.Sprintf("沙箱 CLI 版本过低（实测 %s）", version)
+		reason = "无法确认 Codex CLI 可执行，请检查执行机器连接、程序与 PATH"
 	}
-	return apperr.Newf(apperr.Conflict, "Codex 工具级审批预检失败：%s。来源为%s，要求 Codex CLI %s 或更新的受支持版本，请更新或切换沙箱后重试", reason, source, runtime.CodexToolMinimum)
+	return apperr.Newf(apperr.Conflict, "Codex 执行环境预检失败：%s。来源为%s；版本号不作为启动条件，实际运行仍校验工具授权与审批协议", reason, source).With("code", code)
 }
 
-// A preparation exception must be a single affirmative field. RawMessage
-// preserves even explicit false/null: a duplicate must not mask an earlier
-// preparation flag and turn a contradictory payload into a verified version.
-func decodeCodexProbeResult(payload []byte) domain.CodexSandboxResult {
-	var wire struct {
-		Version       string          `json:"version"`
-		MissingImage  bool            `json:"missingImage"`
-		BuildNeeded   json.RawMessage `json:"buildNeeded"`
-		InstallNeeded json.RawMessage `json:"installNeeded"`
+func (e *Engine) codexPreparationSpec(ctx context.Context, run domain.Run, wanted domain.CodexSandboxProbe) (*domain.RunnerSandboxSpec, error) {
+	wanted.OwnerID = 0
+	var selected *domain.RunnerSandboxSpec
+	root := run.WorkflowSnapshot.SandboxSnapshot
+	if root == nil {
+		return nil, nil
 	}
-	if json.Unmarshal(payload, &wire) != nil {
-		return domain.CodexSandboxResult{}
-	}
-	if wire.BuildNeeded == nil && wire.InstallNeeded == nil {
-		return domain.CodexSandboxResult{Version: wire.Version, MissingImage: wire.MissingImage}
-	}
-	if !standaloneCodexPreparation(payload) {
-		return domain.CodexSandboxResult{}
-	}
-	return domain.CodexSandboxResult{BuildNeeded: wire.BuildNeeded != nil, InstallNeeded: wire.InstallNeeded != nil}
-}
-
-func standaloneCodexPreparation(payload []byte) bool {
-	d := json.NewDecoder(bytes.NewReader(payload))
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
-		return false
-	}
-	key, err := d.Token()
-	if err != nil || (key != "buildNeeded" && key != "installNeeded") {
-		return false
-	}
-	value, err := d.Token()
-	return err == nil && value == true && !d.More()
+	err := e.walkWorkflowGraph(run.WorkflowSnapshot, run.ExecutionContext.ProjectID, e.storedGraph(), func(wf domain.WorkflowDefinition, node domain.WorkflowNode) error {
+		if node.Type != "agent" {
+			return nil
+		}
+		spec := root
+		if wf.ID != run.WorkflowID {
+			var profile domain.SandboxProfile
+			var err error
+			if wf.AutoSelectSandbox {
+				ec := run.ExecutionContext
+				profile, _, err = e.selectSOPSandbox(ctx, wf, &ec, run.RepositoryContexts(), "", root.Profile.ID, true)
+				if err != nil {
+					return err
+				}
+			} else {
+				var ok bool
+				profile, ok = e.repo.WorkflowSandbox(defaultWorkflowSandboxProfile(wf).SandboxProfileID)
+				if !ok {
+					return fmt.Errorf("sandbox unavailable")
+				}
+			}
+			spec = domain.RunnerSandbox(profile)
+		}
+		if spec.Profile.Driver == domain.SandboxDriverDocker && reflect.DeepEqual(runtime.CodexProbeFor(spec), wanted) {
+			selected = &domain.RunnerSandboxSpec{Profile: domain.SandboxProfile{ID: spec.Profile.ID, Driver: domain.SandboxDriverDocker}, Dockerfile: spec.Dockerfile}
+			if wanted.Path != nil {
+				selected.Profile.Environment = map[string]string{"PATH": *wanted.Path}
+			}
+		}
+		return nil
+	})
+	return selected, err
 }
 
 // Probe outside the global state lock. retryLocked still rechecks the target

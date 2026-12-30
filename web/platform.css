@@ -2275,6 +2275,8 @@ html[data-theme="dark"] .edge-delete-btn:hover path{stroke:#ffffff !important}
   .ap-actions{width:100%}
   .runs-layout{grid-template-columns:1fr}
   .member-row,.dimension-row,.pa-rows>.pa-member-row,.pa-join-row{grid-template-columns:30px 1fr}
+  .pa-rows>.member-row.owner-row.pa-member-row>.user-combobox{grid-column:2/-1;min-width:0}
+  .pa-rows>.member-row.owner-row.pa-member-row>span:last-child{display:none}
   .project-context-bar{flex-wrap:wrap;gap:12px}
   .project-context-metrics{order:3;width:100%;height:auto}
   .project-context-metrics>div,.project-context-metrics>button{flex:1}

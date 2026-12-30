@@ -186,13 +186,13 @@ func testImportTAPDRepositoryBranches(t *testing.T, st *repo.Store) {
 }
 
 func TestDispatchRepositoryBranches(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
 	ids := putIssueBranchRepositories(t, st)
-	if err := st.PutWorkflow(domain.WorkflowDefinition{ID: "multi-branch-flow", Name: "Approval", SandboxProfileID: "test-native",
+	if err := st.PutWorkflow(domain.WorkflowDefinition{ProjectID: "platform", ID: "multi-branch-flow", Name: "Approval", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval"}}}); err != nil {
 		t.Fatal(err)
 	}

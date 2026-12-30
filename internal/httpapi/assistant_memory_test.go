@@ -48,7 +48,7 @@ func savePreferences(t *testing.T, h *assistantHandlers, user domain.User, body 
 func TestAssistantPreferencesBindSkillsAndMemory(t *testing.T) {
 	h, user := workbenchFixture(t)
 	putMemoryTestSkills(t, h)
-	if err := h.repo.PutSkill(domain.SkillDefinition{ID: "shared-review", Name: "Review", Shared: true}); err != nil {
+	if err := h.repo.PutSkill(domain.SkillDefinition{ID: "shared-review", Name: "Review copy", ProjectID: "workbench"}); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := savePreferences(t, h, user, `{"skills":["elsewhere-review"]}`); code != 400 {
@@ -137,7 +137,7 @@ func TestBoundSkillsAndMemoryJoinTheTurn(t *testing.T) {
 		return ids
 	}
 	req := build("workbench")
-	if !slices.Equal(skillIDs(req), []string{"workbench-deploy", "elsewhere-review"}) {
+	if !slices.Equal(skillIDs(req), []string{"workbench-deploy"}) {
 		t.Fatalf("bound skills not staged: %v", skillIDs(req))
 	}
 	if !strings.Contains(req.contextText, "## 你绑定的技能") || !strings.Contains(req.contextText, "skill="+runtime.SkillName("workbench-deploy")) {
@@ -147,7 +147,7 @@ func TestBoundSkillsAndMemoryJoinTheTurn(t *testing.T) {
 		t.Fatal("missing legacy memory")
 	}
 	personal := build("")
-	if !slices.Equal(skillIDs(personal), []string{"elsewhere-review"}) {
+	if len(skillIDs(personal)) != 0 {
 		t.Fatalf("a project skill left its project: %v", skillIDs(personal))
 	}
 	prefs := h.repo.AssistantPreferences(user.ID)

@@ -34,6 +34,12 @@ func chatSandboxFixture(t *testing.T) (*assistantHandlers, domain.User, *AgentTo
 			t.Fatal(err)
 		}
 	}
+	if _, err := h.repo.CopyCatalog(repo.CatalogCopyRequest{ProjectID: "workbench", RequestID: "conversation-sandbox-copy", Items: []repo.CatalogCopyItem{{Kind: "sandboxes", ID: "shared", TargetID: "shared-copy"}}}, func(_ string, shared bool) bool { return shared }); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.SetAssetDisabled("sandboxes", "shared-copy", "workbench", "", 0, false); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.repo.PutRepository(domain.Repository{ID: "chat-repo", Name: "web", ProjectID: "workbench", DefaultBranch: "main", LocalPath: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
@@ -54,8 +60,11 @@ func TestConversationSandboxSelectionFreezesIndependentWorkspace(t *testing.T) {
 	if _, _, err := open("private"); err == nil || len(h.repo.Runs()) != 0 {
 		t.Fatalf("another project's private sandbox accepted: %v", err)
 	}
+	if _, _, err := open("shared"); err == nil || len(h.repo.Runs()) != 0 {
+		t.Fatal("shared original admitted for a new workspace")
+	}
 	description := gateway.workspaceOpenDescriptorFor(s).Description
-	if !strings.Contains(description, "business：Business") || !strings.Contains(description, "shared：Shared") || strings.Contains(description, "private") || !strings.Contains(description, `"name":"web"`) {
+	if !strings.Contains(description, "business：Business") || !strings.Contains(description, "shared-copy：Shared") || strings.Contains(description, "\n- shared：") || strings.Contains(description, "private") || !strings.Contains(description, `"name":"web"`) {
 		t.Fatalf("choices not offered to the model: %s", description)
 	}
 	run, reused, err := open("business")
@@ -77,7 +86,7 @@ func TestConversationSandboxSelectionFreezesIndependentWorkspace(t *testing.T) {
 		t.Fatalf("frozen environment changed: %+v %v", again, err)
 	}
 	// The preference only applies to workspaces opened later.
-	if err := h.repo.SetAssistantSessionSandbox(user.ID, s.ChatSessionID, "shared"); err != nil {
+	if err := h.repo.SetAssistantSessionSandbox(user.ID, s.ChatSessionID, "shared-copy"); err != nil {
 		t.Fatalf("environment preference rejected once a workspace exists: %v", err)
 	}
 	// The user's own choice in advanced settings wins over the model's.
@@ -88,7 +97,7 @@ func TestConversationSandboxSelectionFreezesIndependentWorkspace(t *testing.T) {
 	if !strings.Contains(gateway.workspaceOpenDescriptorFor(s).Description, "用户已在高级设置中指定运行环境 business") {
 		t.Fatal("model not told about the user's fixed environment")
 	}
-	override, _, err := open("shared")
+	override, _, err := open("shared-copy")
 	if err != nil || override.WorkflowSnapshot.SandboxProfileID != "business" {
 		t.Fatalf("user selection ignored: %v", err)
 	}
@@ -110,7 +119,7 @@ func TestConversationSandboxPreferenceGuidesTheAgent(t *testing.T) {
 		t.Fatalf("unknown workspace driver accepted: %d", code)
 	}
 	description := gateway.workspaceOpenDescriptorFor(s).Description
-	if !strings.Contains(description, "拿不准用 generic-docker") || strings.Contains(description, "倾向") {
+	if !strings.Contains(description, "本项目私有沙箱") || strings.Contains(description, "倾向") {
 		t.Fatalf("no preference still steers the agent: %s", description)
 	}
 	if code := prefer("native"); code != 200 {
@@ -125,7 +134,8 @@ func TestConversationSandboxPreferenceGuidesTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	description = gateway.workspaceOpenDescriptorFor(s).Description
-	native := repo.TestNativeSandboxID
+	native := privateHTTPNativeSandbox(t, h.repo, "workbench")
+	description = gateway.workspaceOpenDescriptorFor(s).Description
 	if !strings.Contains(description, "倾向 native 沙箱") || !strings.Contains(description, "没有特殊要求时用 "+native) ||
 		strings.Index(description, "- "+native+"：") > strings.Index(description, "- business：") {
 		t.Fatalf("preferred sandbox not offered first: %s", description)
@@ -152,21 +162,43 @@ func TestConversationSandboxPreferenceGuidesTheAgent(t *testing.T) {
 		t.Fatalf("native preference selected %q on a runner without bwrap", preferred)
 	}
 	t.Setenv("PATH", t.TempDir()) // A Compose installation lacks a native sandbox binary.
+	// Keep one usable Docker copy to exercise the original fallback behavior.
+	if err := h.repo.SetAssetDisabled("sandboxes", "shared-copy", "workbench", "", 0, true); err != nil {
+		t.Fatal(err)
+	}
 	s.ExecutionRunnerID = ""
 	s.ChatSessionID, s.workspaceRunID = "docker-fallback-chat", ""
 	if err := h.repo.PutAssistantSession(user.ID, domain.AssistantSession{ID: s.ChatSessionID, ProjectID: s.ProjectID}); err != nil {
 		t.Fatal(err)
 	}
 	bound, err = gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{})
-	if err != nil || bound.Run.WorkflowSnapshot.SandboxProfileID != repo.DefaultSandboxProfileID {
-		t.Fatalf("native preference on an unsupported host = %+v, %v", bound.Run.WorkflowSnapshot, err)
+	if err == nil {
+		t.Fatal("unsupported native preference silently selected another environment")
+	}
+	bound, err = gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{SandboxID: "business"})
+	if err != nil || bound.Run.WorkflowSnapshot.SandboxProfileID != "business" {
+		t.Fatalf("explicit private Docker fallback = %+v, %v", bound.Run.WorkflowSnapshot, err)
 	}
 }
 
 func TestConversationWorkspaceReusesDefaultSandboxAliases(t *testing.T) {
-	h, _, s := chatSandboxFixture(t)
+	h, owner, s := chatSandboxFixture(t)
 	gateway := agentToolGateway{deps: h.deps}
 	s.SandboxProfileID = "GENERIC-DOCKER"
+	if _, err := gateway.bindConversationWorkspace(t.Context(), s, workspaceOpenChoice{}); err == nil || len(h.repo.Runs()) != 0 {
+		t.Fatal("new workspace borrowed a generic alias")
+	}
+	// Old workspaces retain the frozen generic environment, including aliases.
+	legacy := domain.Run{ID: "legacy-default-workspace", Kind: domain.RunKindWorkspace, Status: "waiting",
+		ExecutionContext: domain.TelemetryContext{ProjectID: s.ProjectID, ResponsibleUserID: owner.ID},
+		WorkflowSnapshot: domain.WorkflowDefinition{SandboxProfileID: repo.DefaultSandboxProfileID, SandboxSnapshot: domain.RunnerSandbox(repo.GenericDockerSandbox())},
+		Nodes:            map[string]*domain.NodeRun{}}
+	if err := h.repo.PutRun(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.SetAssistantSessionWorkspaceRun(owner.ID, s.ChatSessionID, s.ProjectID, legacy.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	open := func(choice workspaceOpenChoice) conversationWorkspaceBinding {
 		t.Helper()
 		bound, err := gateway.bindConversationWorkspace(t.Context(), s, choice)
@@ -176,7 +208,7 @@ func TestConversationWorkspaceReusesDefaultSandboxAliases(t *testing.T) {
 		return bound
 	}
 	first := open(workspaceOpenChoice{})
-	if !first.Created || first.Run.WorkflowSnapshot.SandboxProfileID != repo.DefaultSandboxProfileID {
+	if first.Created || first.Run.ID != legacy.ID || first.Run.WorkflowSnapshot.SandboxProfileID != repo.DefaultSandboxProfileID {
 		t.Fatalf("initial workspace = %+v", first)
 	}
 	if next := open(workspaceOpenChoice{}); !next.Reused || next.Run.ID != first.Run.ID {
@@ -200,16 +232,13 @@ func TestConversationSandboxHTTPValidatesScopeAndLocks(t *testing.T) {
 		h.sessionSandbox(c)
 		return rec.Code
 	}
-	for id, want := range map[string]int{"private": 400, "local": 400, "missing": 400, "business": 200, "shared": 200, "": 200} {
+	for id, want := range map[string]int{"private": 400, "local": 400, "missing": 400, "business": 200, "shared": 400, "shared-copy": 200, "": 200} {
 		if got := selectEnvironment(id, user); got != want {
 			t.Errorf("%s: got %d want %d", id, got, want)
 		}
 	}
-	if code := selectEnvironment("GENERIC-DOCKER", user); code != 200 {
+	if code := selectEnvironment("GENERIC-DOCKER", user); code != 400 {
 		t.Fatalf("default alias: %d", code)
-	}
-	if saved, _ := h.repo.AssistantSession(user.ID, s.ChatSessionID); saved.SandboxProfileID != repo.DefaultSandboxProfileID {
-		t.Fatalf("saved default alias remains noncanonical: %q", saved.SandboxProfileID)
 	}
 	other := user
 	other.ID += 100
@@ -228,10 +257,10 @@ func TestConversationSandboxHTTPValidatesScopeAndLocks(t *testing.T) {
 	if err := h.repo.PutProject(project); err != nil {
 		t.Fatal(err)
 	}
-	if got := selectEnvironment("shared", peer); got != 200 {
+	if got := selectEnvironment("shared-copy", peer); got != 200 {
 		t.Fatalf("project participant cannot select shared conversation environment: %d", got)
 	}
-	if stored, _ := h.repo.AssistantSession(user.ID, s.ChatSessionID); stored.SandboxProfileID != "shared" || stored.UserID != user.ID {
+	if stored, _ := h.repo.AssistantSession(user.ID, s.ChatSessionID); stored.SandboxProfileID != "shared-copy" || stored.UserID != user.ID {
 		t.Fatalf("participant changed conversation ownership or lost environment: %+v", stored)
 	}
 	if got := selectEnvironment("business", peer); got != 200 {
@@ -250,7 +279,7 @@ func TestConversationSandboxHTTPValidatesScopeAndLocks(t *testing.T) {
 	if err := h.repo.BeginAssistantGeneration(g); err != nil {
 		t.Fatal(err)
 	}
-	if got := selectEnvironment("shared", user); got != 409 {
+	if got := selectEnvironment("shared-copy", user); got != 409 {
 		t.Fatalf("changed during generation: %d", got)
 	}
 	after, _ = h.repo.AssistantSession(user.ID, s.ChatSessionID)
@@ -339,8 +368,8 @@ func TestMainBotSwitchesConversationWorkspaces(t *testing.T) {
 	}
 
 	// Another environment opens a new workspace and releases the one it leaves.
-	second := bind(workspaceOpenChoice{SandboxID: "shared"})
-	if !second.Created || second.Run.ID == first.Run.ID || second.Previous != first.Run.ID || second.Run.WorkflowSnapshot.SandboxProfileID != "shared" {
+	second := bind(workspaceOpenChoice{SandboxID: "shared-copy"})
+	if !second.Created || second.Run.ID == first.Run.ID || second.Previous != first.Run.ID || second.Run.WorkflowSnapshot.SandboxProfileID != "shared-copy" {
 		t.Fatalf("second workspace = %+v", second)
 	}
 	if meta, ok := h.repo.WorkspaceCheckpoint(first.Run.ID); !ok || !meta.Released() {
@@ -440,12 +469,12 @@ func TestTurnContextOffersWorkspacesAndLinksIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{SandboxID: "shared"})
+	second, err := gateway.bindConversationWorkspace(context.Background(), s, workspaceOpenChoice{SandboxID: "shared-copy"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	note = h.workspaceTurnContext(&assistantRequest{ProjectID: "workbench", SessionID: "sandbox-chat", Messages: []assistantMessage{{Role: "user"}}}, user)
-	for _, want := range []string{"当前绑定的工作区：对话工作区 " + second.Run.ID + "（运行环境 shared", own.Run.ID + "（运行环境 business", "new-done-sop"} {
+	for _, want := range []string{"当前绑定的工作区：对话工作区 " + second.Run.ID + "（运行环境 shared-copy", own.Run.ID + "（运行环境 business", "new-done-sop"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("turn context lacks %q: %s", want, note)
 		}

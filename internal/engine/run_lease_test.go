@@ -160,9 +160,9 @@ func TestStaleAttemptFailureIsIgnored(t *testing.T) {
 
 func TestControlPlaneEnqueuesWithoutExecute(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "enqueue-only", Name: "enqueue", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "enqueue-only", Name: "enqueue", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "approval", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -192,9 +192,9 @@ func TestControlPlaneEnqueuesWithoutExecute(t *testing.T) {
 
 func TestControlPlaneCancelRequestsRunningWorker(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "cancel-handoff", Name: "cancel", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "cancel-handoff", Name: "cancel", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -242,9 +242,9 @@ func TestControlPlaneCancelRequestsRunningWorker(t *testing.T) {
 
 func TestControlPlaneCancelNotifiesWorkerOverHTTP(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "cancel-fast", Name: "cancel", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "cancel-fast", Name: "cancel", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -298,9 +298,9 @@ func TestControlPlaneCancelNotifiesWorkerOverHTTP(t *testing.T) {
 
 func TestInterruptRequiresDurableControlFlag(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "interrupt-guard", Name: "guard", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "interrupt-guard", Name: "guard", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -347,9 +347,9 @@ func interruptServer(t *testing.T, worker *Engine, hits *atomic.Int32) *httptest
 
 func TestControlPlaneCancelRoutesToOwningWorker(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "cancel-owner", Name: "cancel", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "cancel-owner", Name: "cancel", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -462,9 +462,9 @@ func waitRun(t *testing.T, s *repo.Store, runID string, timeout time.Duration, o
 
 func TestAPIResumePausedIsClaimedOnlyByBoundWorker(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "pause-sticky", Name: "pause", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "pause-sticky", Name: "pause", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -518,9 +518,9 @@ func TestAPIResumePausedIsClaimedOnlyByBoundWorker(t *testing.T) {
 
 func TestAPIRetryIsClaimedOnlyByBoundWorker(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "retry-sticky", Name: "retry", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "retry-sticky", Name: "retry", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "fail", Name: "fail", Type: "command", Command: "false", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -567,9 +567,9 @@ func TestAPIRetryIsClaimedOnlyByBoundWorker(t *testing.T) {
 
 func TestStartInsertsLeasedRunAndBlocksOtherResume(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "lease-start", Name: "lease start", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "lease-start", Name: "lease start", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -639,9 +639,9 @@ func TestResumeStillSkipsLiveForeignWorkspaceBindWithoutRequest(t *testing.T) {
 
 func TestSameInstanceResumeDoesNotStartSecondExecute(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "lease-same", Name: "lease same", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "lease-same", Name: "lease same", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "sleep 30", MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {
@@ -806,9 +806,9 @@ func TestRenewRunLeaseStopsOnLost(t *testing.T) {
 
 func TestDrainParksRunningRunForResume(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
-	wf := domain.WorkflowDefinition{ID: "drain-park", Name: "drain park", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "drain-park", Name: "drain park", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "wait", Name: "wait", Type: "command", Command: "echo hit >> drain.marker; if [ $(wc -l < drain.marker) -eq 1 ]; then sleep 30; fi", MaxAttempts: 3,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {

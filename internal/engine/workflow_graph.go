@@ -185,6 +185,9 @@ func validateWithStore(st *repo.Store, wf domain.WorkflowDefinition) error {
 	if err := domain.ValidateWorkflowKnowledge(wf); err != nil {
 		return err
 	}
+	if err := domain.ValidateWorkflowRepository(wf); err != nil {
+		return err
+	}
 	if err := domain.ValidateWorkflowPreparation(wf); err != nil {
 		return err
 	}

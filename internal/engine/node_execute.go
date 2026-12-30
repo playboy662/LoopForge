@@ -592,6 +592,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			e.requeueInterruptedNode(runID, node.ID, executionAttempt, executionGeneration)
 			return
 		}
+		if node.Type == "agent" && !dispatched {
+			// Preparation failures have no terminal verdict or command gate
+			// action. RejectTo alone cannot authorize upstream rework.
+			allowReject = false
+		}
 		e.nodeFailedAt(runID, node, executionAttempt, executionGeneration, err, allowReject)
 	}
 	if localOutcomeUnknown {
@@ -686,17 +691,13 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		return
 	}
 	if node.Type == "approval" {
-		if node.ReviewSource != "" {
-			stored, ok := e.repo.RunState(runID)
-			if !ok {
-				failNode(fmt.Errorf("无法读取本轮原件"), false)
-				return
-			}
-			if _, err := checkReviewReceipt(stored, node.ReviewSource); err != nil {
+		if len(node.ReviewDocuments) > 0 {
+			if err := e.prepareConfiguredReview(ctx, runID, node, executionGeneration, executionAttempt); err != nil {
 				failNode(err, false)
-				return
 			}
+			return
 		}
+
 		auto := false
 		e.updateRun(runID, func(r *domain.Run) {
 			if r.SandboxID != "" {
@@ -846,9 +847,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	runnerID := e.defaultExecutionRunner(current)
 	runner, runnerFound := e.repo.Runner(runnerID)
 	legacyRunner := runnerID != "" && !runner.SupportsArtifactTransfer()
-	// Review receipts require the original bytes, including chunked members.
-	// Progress is intentionally metadata-only.
-	fullInputs := legacyRunner || managedDelivery(wf)
+	// Legacy runners need inline bodies. Current transports load only the
+	// declared artifact bodies through their frozen references.
+	fullInputs := legacyRunner
 	if fullInputs {
 		var ok bool
 		current, ok = e.repo.RunState(runID)
@@ -859,28 +860,18 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	} else {
 		e.loadHandoffText(&current, wf, node.ID)
 	}
-	if managedDelivery(wf) {
-		if err := validateConfirmedInputs(current); err != nil {
-			failNode(err, false)
-			return
-		}
-		if legacyRunner {
-			failNode(errors.New("执行机器不支持已确认原件传输，请升级后再执行"), false)
-			return
-		}
-	}
+
 	gitCredentials := sb.credentialSnapshot()
-	if !current.IsWorkspace() && !current.ExecutionContext.IsEvolutionReplay() && e.requiresGitDelivery(wf) {
-		for _, rc := range current.RepositoryContexts() {
-			if err := e.checkGitDelivery(ctx, current.ExecutionContext.ResponsibleUserID, rc, gitCredentials.GitHTTPCredentials, runnerID == ""); err != nil {
-				failNode(err, false)
+	gitWriteRepositories, err := e.checkGitDeliveryNode(ctx, current, node.ID, gitCredentials.GitHTTPCredentials, runnerID == "")
+	if err != nil {
+		failNode(err, false)
+		return
+	}
+	for _, rc := range gitWriteRepositories {
+		if runnerID == "" && !rc.ReadOnly && !rc.AlignOnly {
+			if err := gitwork.ProbeHTTPDelivery(ctx, "", rc.CloneURL, gitCredentials.GitHTTPCredentials); err != nil {
+				failNode(fmt.Errorf("%s: %w", rc.Name, err), false)
 				return
-			}
-			if runnerID == "" && !rc.ReadOnly && !rc.AlignOnly {
-				if err := gitwork.ProbeHTTPDelivery(ctx, "", rc.CloneURL, gitCredentials.GitHTTPCredentials); err != nil {
-					failNode(fmt.Errorf("%s: %w", rc.Name, err), false)
-					return
-				}
 			}
 		}
 	}
@@ -1083,50 +1074,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	}
 	gates := make([]verificationRun, 0)
 	effectiveNode := node
-	if node.ReviewKind != "" {
-		if !managedDelivery(wf) || len(node.ArtifactOutputs) != 1 || node.Type != "script" {
-			failNode(fmt.Errorf("审核收件节点配置错误"), false)
-			return
-		}
-		effectiveNode.ArtifactOutputs = append([]domain.ArtifactContract(nil), node.ArtifactOutputs...)
-		effectiveNode.ArtifactOutputs[0].Path = reviewPackagePath(runID, node.ReviewKind)
-	}
-	testing := managedDelivery(wf) && (repo.IsProjectTestingStage(wf) || wf.ID == repo.DeliveryTestingTemplateID)
-	accepting := managedDelivery(wf) && wf.ID == repo.DeliveryAcceptanceID
-	if accepting {
-		if _, err := e.deliveryReceipt(current, runnerID, nil); err != nil {
-			failNode(err, false)
-			return
-		}
-	}
-	if accepting && (node.ID == "mr" || node.ID == "deliver" || node.ID == "finish" || node.ID == "handoff") {
-		if gate := current.Nodes["accept"]; gate == nil || gate.Status != "succeeded" || gate.Attempt <= 0 {
-			failNode(errors.New("验收未通过，未交付。请处理退回意见后重新送审"), false)
-			return
-		}
-	}
-	if accepting && node.ID == "deliver" {
-		if err := e.verifyDeliveryMerge(current, gitTok); err != nil {
-			failNode(err, false)
-			return
-		}
-	}
-	inspectCheckout := func(evidence []domain.Artifact) error {
-		command, err := deliveryCheckoutCommand(current, node.ID, evidence...)
-		if err != nil {
-			return err
-		}
-		target := executionTarget{Scope: domain.ExecutionScopeRun, Repositories: current.RepositoryContexts()}
-		if runnerID != "" {
-			_, err = e.dispatchWorkspaceCommand(ctx, runnerID, runID, executionGeneration, node.ID, runnerWorkspaceRel(current, node.ID), bindExecutionTarget(command, target), nil, false)
-		} else {
-			_, err = gateExec(command, target, func(domain.TelemetryEvent) {})
-		}
-		if err != nil {
-			return fmt.Errorf("受测工作区核验失败: %w", err)
-		}
-		return nil
-	}
+
 	maxIterations := 1
 	loopOnExhausted := "fail"
 	loopFeedback := ""
@@ -1146,40 +1094,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				reported.reset()
 			}
 			script := node.Script
-			if node.ReviewCleanup != "" {
-				state, ok := e.repo.RunState(runID)
-				if !ok {
-					return "", fmt.Errorf("送审文件尚未完整接收")
-				}
-				if _, err := checkReviewReceipt(state, node.ReviewCleanup); err != nil {
-					return "", err
-				}
-				script = "expected=" + shellSingleQuote(state.Nodes[node.ReviewCleanup].ReviewBatch.Digest) + "\n" + script
-			}
-			if accepting && node.ID == "environment" {
-				if runnerID == "" || node.ScriptLanguage != "python" {
-					return "", errors.New("验收必须回到原实测执行端")
-				}
-				// The application is intentionally absent from the checkout container.
-				// The Runner verifies its isolated service and binds the authenticated preview.
-				script = strings.Replace(script, ` with socket.create_connection(("127.0.0.1",port),timeout=5): pass`, ` print("Runner 将核验隔离应用",port)`, 1)
-			}
+
 			language := node.ScriptLanguage
 			if node.Type == "command" {
 				script = node.Command
 				language = "shell"
-			}
-			if current.ExecutionContext.ProductTarget != nil {
-				if err := node.CheckModuleScript(); err != nil {
-					return "", err
-				}
-				bound, err := productDeliveryCommand(current.ExecutionContext.ProductTarget, current.RepositoryContexts())
-				if err != nil {
-					return "", err
-				}
-				script, language = bound, "shell"
-			} else if strings.TrimSpace(script) == domain.ProductDeliveryCommand {
-				return "", fmt.Errorf("产品交付需要已确认的业务模块")
 			}
 			started := time.Now()
 			command := script
@@ -1193,19 +1112,13 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				command = "mkdir -p " + shellSingleQuote(filepath.Dir(routeFile)) + " && rm -f " + shellSingleQuote(routeFile) + " && export LOOPFORGE_ROUTE_FILE=\"$PWD/" + routeFile + "\"\n" + command
 				outputContracts = append(append([]domain.ArtifactContract{}, outputContracts...), domain.ArtifactContract{Name: "__loopforge_route", Path: routeFile})
 			}
-			if testing || accepting || (node.ID == "receive" && current.ExecutionContext.ParentRunID == "" && (repo.IsProjectTestingStage(wf) || wf.ID == repo.DeliveryAcceptanceID)) {
-				check, err := deliveryCheckoutCommand(current, node.ID)
+
+			rawOutput, runErr := executeForTargets(current, node.ExecutionScope, func(target executionTarget) (string, error) {
+				guarded, err := e.guardDualRepoRepositories(current, node.ID, command)
 				if err != nil {
 					return "", err
 				}
-				if testing || accepting {
-					command = check + " || exit 1\n" + command
-				} else {
-					command = check + " && " + command
-				}
-			}
-			rawOutput, runErr := executeForTargets(current, node.ExecutionScope, func(target executionTarget) (string, error) {
-				bound := e.bindScriptContext(current, node.ID, bindExecutionTarget(command, target))
+				bound := e.bindScriptContext(current, node.ID, bindExecutionTarget(guarded, target))
 				targetSink := executionTargetSink(sink, target)
 				scriptAssets := e.resolveRunScriptMCPAssets(current)
 				if execMachine := e.defaultExecutionRunner(current); execMachine != "" {
@@ -1312,11 +1225,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					return "", repo.ErrRunDecisionStale
 				}
 			}
-			if (testing && node.ID == "test") || (accepting && node.ID == "mr") {
-				if err := inspectCheckout(nil); err != nil {
-					return "", err
-				}
-			}
+
 			attempt := 1
 			resumeSessionID := ""
 			resumeFeedback := ""
@@ -1329,18 +1238,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			invocationID := nextInvocationID()
 			rendered := applyPromptPlaceholders(e.repo, wf, effectiveNode, &agent, current)
-			if accepting && node.ID == "mr" {
-				if invocationSeq != 1 || attempt != 1 || ctx.Value(runnerReceiptKey{}) != nil {
-					return "", errors.New("合并请求已尝试，请核对原回执，禁止重发")
-				}
-				receipt, err := e.mergeDeliveryProject(ctx, current, runnerID)
-				if err != nil {
-					return "", err
-				}
-				if receipt != "" {
-					rendered = receipt
-				}
-			}
+
 			hadCatalog := strings.Contains(rendered, "{{artifacts}}")
 			prompt := strings.ReplaceAll(rendered, "{{artifacts}}", artifactContext)
 			if !hadCatalog && artifactContext != "" {
@@ -1348,9 +1246,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			if repositoryPreview == nil {
 				checkouts := current.RepositoryContexts()
-				if managedDelivery(wf) && !(wf.ID == repo.DeliveryDevelopmentID && node.ID == "implement") {
-					checkouts = nil
-				}
+
 				prompt = appendArtifactContract(prompt, effectiveNode, checkouts)
 			}
 			if feedback != "" {
@@ -1429,6 +1325,16 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 			options := runtime.InvocationOptions{Language: current.ExecutionContext.Language, LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
+			if node.PrototypeArtifact != "" {
+				if !wf.BrowserVerification || current.ExecutionContext.IsEvolutionReplay() {
+					return "", fmt.Errorf("离线原型需要当前流程启用浏览器验证")
+				}
+				output, err := domain.PrototypeOutput(effectiveNode)
+				if err != nil {
+					return "", err
+				}
+				options.Prototype = &domain.PrototypeBinding{ProjectID: current.ExecutionContext.ProjectID, RunID: runID, NodeID: node.ID, InvocationID: invocationID, AgentID: agent.ID, Path: output.Path}
+			}
 			if ex.Kind == "codex" {
 				if !current.IsWorkspace() && !current.ExecutionContext.IsEvolutionReplay() {
 					policy, policyErr := runtime.ResolveCodexLoopPolicy(current.ExecutionContext.ProjectID, wf, node, agent, assets.MCPServers)
@@ -1446,16 +1352,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			if requiresSubmit {
 				options.GateResultPath = gateResultPath(nodeControlKey(current, node.ID), attempt)
-				if managedDelivery(wf) {
-					switch {
-					case wf.ID == repo.DeliveryArchitectureID && (node.ID == "architecture" || node.ID == "database"):
-						options.ReviewDraftKind = "technical"
-					case wf.ID == repo.DeliveryArchitectureID && node.ID == "cases":
-						options.ReviewDraftKind = "cases"
-					case wf.ID == repo.DeliveryProductID && (node.ID == "design" || node.ID == "prototype"):
-						options.ReviewDraftKind = "product"
-					}
-				}
+
 			}
 			ex := ex
 			if cb := sb.credentialSnapshot().CodeBuddy; ex.Kind == "codebuddy" && cb.Sponsored {
@@ -1620,7 +1517,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		if err == nil {
 			live, _ := e.repo.RunProgress(runID)
 			var recovered []string
-			if !managedDelivery(wf) && (reported != nil || repositoryPreview == nil) {
+			if reported != nil || repositoryPreview == nil {
 				recovered = recoverNodeOutputs(outputs, sb.Workspace(), live.Repository.LocalPath, effectiveNode)
 			}
 			if len(recovered) > 0 {
@@ -1628,7 +1525,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			if validateErr := validateArtifactOutputs(outputs, live, effectiveNode); validateErr != nil {
 				err = fmt.Errorf("artifact contract: %w", validateErr)
-			} else if len(effectiveNode.ArtifactOutputs) > 0 && node.ReviewKind == "" {
+			} else if len(effectiveNode.ArtifactOutputs) > 0 {
 				observeValidated()
 			}
 		}
@@ -1832,57 +1729,15 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		current, _ = e.repo.RunProgress(runID)
 	}
 	var artifacts []domain.Artifact
-	var batch *domain.ReviewBatch
-	var transfer string
-	if node.ReviewKind != "" {
-		// A review package existing does not establish that its members are valid.
-		artifacts, batch, transfer, err = readReviewBatch(current, effectiveNode, outputs)
-		if err == nil {
-			observeValidated()
-		}
-	} else if managedDelivery(wf) && len(effectiveNode.ArtifactOutputs) == 0 {
-		// Intermediate script output and role traces are not deliverables.
-		err = nil
-	} else {
-		artifacts, err = collectArtifactsMode(outputs, current, effectiveNode, output, false, func(warning string) {
-			sink(domain.TelemetryEvent{Category: "artifact", Name: "artifact.optional.skipped", Phase: "finish", Level: "warn", Message: warning})
-		})
-	}
+	artifacts, err = collectArtifactsMode(outputs, current, effectiveNode, output, false, func(warning string) {
+		sink(domain.TelemetryEvent{Category: "artifact", Name: "artifact.optional.skipped", Phase: "finish", Level: "warn", Message: warning})
+	})
 	if err != nil {
 		e.markNodeKnowledgeReads(runID, node.ID, executionGeneration, executionAttempt, output, nil)
 		failNode(fmt.Errorf("artifact contract: %w", err), nodeRejects(node) && !isArtifactHandoffFailure(err))
 		return
 	}
-	if accepting && node.ID == "handoff" {
-		var result struct{ Delivered bool }
-		body, readErr := outputs.readFile("delivery/delivery.json")
-		archived := false
-		for _, a := range artifacts {
-			if a.Path == "delivery/delivery.json" && a.RepositoryDir == "" && a.SHA256 == sha256Hex(body) {
-				archived = true
-			}
-		}
-		if readErr != nil || !archived || json.Unmarshal(body, &result) != nil || !result.Delivered {
-			failNode(errors.New("交付回执未确认成功，未交付"), false)
-			return
-		}
-	}
-	if testing && node.ID == "test" || (testing || accepting) && node.ID == "handoff" {
-		if node.ID == "test" && len(artifacts) == 0 {
-			failNode(errors.New("缺少本轮实测报告"), false)
-			return
-		}
-		if testing {
-			if _, err := e.deliveryReceipt(current, runnerID, artifacts); err != nil {
-				failNode(err, false)
-				return
-			}
-		}
-		if err := inspectCheckout(artifacts); err != nil {
-			failNode(err, false)
-			return
-		}
-	}
+
 	var route domain.RouteValues
 	if nr := current.Nodes[node.ID]; nr != nil && nr.GateResult != nil {
 		route = nr.GateResult.Route
@@ -1913,19 +1768,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		return
 	}
 	var counts struct{ Executed, Total int }
-	if managedDelivery(wf) && repo.IsProjectTestingStage(wf) && node.ID == "test" {
-		for _, a := range artifacts {
-			if a.Path != "delivery/results.json" {
-				continue
-			}
-			if raw, readErr := outputs.readFile(a.Path); readErr == nil && sha256Hex(raw) == a.SHA256 {
-				var c struct{ Executed, Total int }
-				if json.Unmarshal(raw, &c) == nil && c.Executed > 0 && c.Total >= c.Executed {
-					counts = c
-				}
-			}
-		}
-	}
+
 	var outcomeNode *domain.NodeRun
 	commit := func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
@@ -1934,11 +1777,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		}
 		outcomeNode = nr
 		nr.TestedCases, nr.TotalCases = counts.Executed, counts.Total
-		if batch != nil {
-			nr.ReviewRetryTask = ""
-			nr.ReviewBatch = batch
-			r.DiscardTransfer = transfer
-		}
+
 		r.Artifacts = append(r.Artifacts, artifacts...)
 		nr.RouteDecision = decision
 		nr.Output = output
@@ -1958,7 +1797,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	commitErr := e.updateRunErr(runID, commit)
 	if commitErr != nil && outcomeNode != nil && ctx.Err() == nil && !errors.Is(commitErr, repo.ErrRunLeaseLost) {
 		required := requiredNodeArtifacts(wf, effectiveNode, artifacts)
-		if batch == nil && len(required) < len(artifacts) {
+		if len(required) < len(artifacts) {
 			cause := commitErr
 			artifacts = required
 			outcomeNode = nil

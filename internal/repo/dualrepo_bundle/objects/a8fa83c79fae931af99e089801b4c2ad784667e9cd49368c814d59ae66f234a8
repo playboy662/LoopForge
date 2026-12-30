@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/bmad-code-org/BMAD-METHOD",
+  "commit": "bab9082c3e884e0d72c759bcd1a6d90bcc01be84",
+  "path": "web-bundles/product-brief-coach",
+  "license": "MIT",
+  "loopforgeEntrypoint": "bmad/skills/bmad-product-brief/SKILL.md"
+}

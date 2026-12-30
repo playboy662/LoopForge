@@ -102,6 +102,7 @@ var ErrSkillChanged = errors.New("skill changed")
 
 // CreateSkill stores an optional initial body as SKILL.md in the file table.
 func (r *CatalogRepo) CreateSkill(v domain.SkillDefinition) error {
+	v.CopyOrigin = nil
 	v.FileRefs = nil
 	if v.Content == "" {
 		v.UpdatedAt = time.Now().UTC()
@@ -126,6 +127,13 @@ func insertSkill(tx *gorm.DB, v domain.SkillDefinition) error {
 // half-replaced files. Creation requires a new id. Updates require the
 // authorized snapshot to still match the stored project and revision.
 func (r *CatalogRepo) PutSkillSnapshot(v domain.SkillDefinition, files []SkillFileInput, create bool) error {
+	v.CopyOrigin = nil
+	return r.putSkillSnapshot(v, files, create)
+}
+
+// The copy transaction supplies trusted provenance. Public snapshot/import
+// writes clear it on create and retain the stored provenance on update.
+func (r *CatalogRepo) putSkillSnapshot(v domain.SkillDefinition, files []SkillFileInput, create bool) error {
 	if v.ID == "" || v.Name == "" {
 		return errors.New("skill id and name are required")
 	}
@@ -157,6 +165,7 @@ func (r *CatalogRepo) PutSkillSnapshot(v domain.SkillDefinition, files []SkillFi
 			}
 			v.ID = row.ID
 			v.Disabled = current.Disabled
+			v.CopyOrigin = current.CopyOrigin
 			if err := tx.Model(&row).Updates(map[string]any{
 				"name": v.Name, "payload": mustJSON(v), "updated_at": timePtr(now),
 			}).Error; err != nil {

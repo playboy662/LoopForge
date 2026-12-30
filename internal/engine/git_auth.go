@@ -226,34 +226,6 @@ func applyWorkspaceGitAuth(ctx context.Context, workspace string) error {
 	return nil
 }
 
-// Require a token only for workflows declaring authenticated delivery.
-// Unrelated credentials must not turn the target green.
-func (e *Engine) requiresGitDelivery(wf domain.WorkflowDefinition) bool {
-	if wf.Generic && (wf.ID == repo.DeliveryDevelopmentID || wf.ID == repo.DeliveryAcceptanceID) {
-		return true
-	}
-	for _, req := range wf.Requirements {
-		if req.Key == repo.RequirementGongfengGitToken {
-			return true
-		}
-	}
-	for _, node := range wf.Nodes {
-		if node.AgentID == "" {
-			continue
-		}
-		agent, ok := workflowAgent(e.repo, wf, node.AgentID)
-		if !ok {
-			continue
-		}
-		for _, gate := range agent.Verification {
-			if gate.Required && strings.EqualFold(gate.Mode, domain.VerificationModeMR) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (e *Engine) checkGitDelivery(ctx context.Context, uid int64, rc domain.RepositoryContext, snapshot map[string]domain.GitHTTPExecutionCredential, checkSnapshot bool) error {
 	if rc.ReadOnly || rc.AlignOnly {
 		return nil
@@ -278,14 +250,31 @@ func (e *Engine) checkGitDelivery(ctx context.Context, uid int64, rc domain.Repo
 	return nil
 }
 
-func (e *Engine) preflightGitDelivery(ctx context.Context, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext) error {
-	if ec.IsEvolutionReplay() || len(repositories) == 0 || !e.requiresGitDelivery(wf) {
-		return nil
+// Explicit Git writes use the approved configured scope. Ordinary workflows
+// retain their existing repository authentication requirements.
+func (e *Engine) gitDeliveryNodeRepositories(run domain.Run, nodeID string) ([]domain.RepositoryContext, error) {
+	if node := reviewNode(run.WorkflowSnapshot, nodeID); node.GitWrite != nil {
+		targets, _, _, err := e.configuredGitWriteTargets(run, node)
+		if err == nil && node.GitWrite.CredentialPolicy != "http-token" {
+			// Repository authentication and the real on-host receive-pack probe
+			// still apply. Only an explicitly configured policy adds HTTP-only
+			// token admission to the official repository authentication path.
+			return nil, nil
+		}
+		return targets, err
 	}
-	for _, rc := range repositories {
-		if err := e.checkGitDelivery(ctx, ec.ResponsibleUserID, rc, nil, false); err != nil {
-			return err
+	return nil, nil
+}
+
+func (e *Engine) checkGitDeliveryNode(ctx context.Context, run domain.Run, nodeID string, snapshot map[string]domain.GitHTTPExecutionCredential, checkSnapshot bool) ([]domain.RepositoryContext, error) {
+	targets, err := e.gitDeliveryNodeRepositories(run, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, rc := range targets {
+		if err := e.checkGitDelivery(ctx, run.ExecutionContext.ResponsibleUserID, rc, snapshot, checkSnapshot); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return targets, nil
 }

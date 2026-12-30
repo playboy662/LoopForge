@@ -10,7 +10,7 @@ const ctx = {
   projectCacheRevisions:new Map(),
   isPlatformAdmin:()=>false,
   state:{currentUser:{id:1},projectFilter:"pay",projectDraft:null,data:{projects:[project],repositories:[],workflows:[
-    {id:"new-sop",name:"New LOOP",projectId:"pay"},
+    {id:"new-sop",name:"New LOOP",projectId:"pay",status:"published"},
     {id:"foreign",name:"Foreign",projectId:"other"},
     {id:"generic-backend-delivery",name:"Backend",generic:true},
   ]}},
@@ -21,7 +21,7 @@ const ctx = {
   api:async(url,init)=>{const body=JSON.parse(init.body);requests.push({url,body});return body;},
 };
 vm.createContext(ctx);
-for(const name of ["retainedTemplate","catalogGeneric","workflowTemplateSource","hydrateWorkflowStages","boundWorkflowStage","canManageProjectSettings","workflowDisplayName","defaultNewProjectWorkflowId","projectDefaultSOPField","applyProjectDefaultSOP","buildProjectPayload","validateProjectPayload","storeSavedProject","persistProject","saveProjectAdmin"]){
+for(const name of ["resourceIdProblem","catalogGeneric","workflowTemplateSource","hydrateWorkflowStages","boundWorkflowStage","canManageProjectSettings","workflowDisplayName","defaultNewProjectWorkflowId","projectWorkflowAvailable","projectDefaultSOPField","applyProjectDefaultSOP","buildProjectPayload","validateProjectPayload","storeSavedProject","persistProject","saveProjectAdmin"]){
   const start=source.search(new RegExp("^(?:async )?function "+name+"\\(","m"));
   assert.ok(start>=0,name);
   const rest=source.slice(start),next=/\n(?:async )?function \w+\(/.exec(rest);
@@ -29,25 +29,34 @@ for(const name of ["retainedTemplate","catalogGeneric","workflowTemplateSource",
 }
 const html=ctx.projectDefaultSOPField(project);
 assert.match(html,/select name="workflowId"/);
-assert.match(html,/已失效：deleted-sop/);
+assert.match(html,/deleted-sop.*原绑定/);
 assert.match(html,/value="new-sop"/);
-assert.match(html,/value="generic-backend-delivery"/);
+assert.doesNotMatch(html,/value="generic-backend-delivery"/);
 assert.ok(!html.includes('value="foreign"'));
-assert.match(ctx.projectDefaultSOPField({}),/value="generic-backend-delivery" selected/);
+assert.doesNotMatch(ctx.projectDefaultSOPField({}),/generic-backend-delivery/);
 
 const previous = ctx.state.data.workflows;
 const full = {id:"generic-full-delivery",name:"00 完整交付",generic:true,status:"published"};
 ctx.state.data.workflows = [{id:"shared",shared:true}, {...full,id:"disabled",disabled:true}, {...full,id:"old",status:"archived"},full];
-assert.equal(ctx.defaultNewProjectWorkflowId(),full.id);
+assert.equal(ctx.defaultNewProjectWorkflowId(),"");
 assert.doesNotMatch(ctx.projectDefaultSOPField({}),/generic-backend-delivery|value="disabled"|value="old"/);
 const saved = {...project,workflowId:"generic-backend-delivery"};
-assert.match(ctx.projectDefaultSOPField(saved),/value="generic-backend-delivery" selected data-i18n-skip/);
+ctx.state.data.projects=[saved];
+assert.match(ctx.projectDefaultSOPField(saved),/value="generic-backend-delivery" selected.*原绑定/);
 assert.equal(ctx.validateProjectPayload(saved,{workflows:ctx.state.data.workflows,saved}),null);
 assert.equal(ctx.validateProjectPayload(saved,{workflows:ctx.state.data.workflows,saved:project}).field,"workflowId");
 ctx.state.data.workflows.pop();
 ctx.state.data.workflows.push({...full,id:full.id+"-product"});
 assert.equal(ctx.defaultNewProjectWorkflowId(),"");
 ctx.state.data.workflows = previous;
+ctx.state.data.projects=[project];
+for(const workflow of [{id: "s", shared:true, projectId:"pay"}, {id:"g",generic:true}, {id:"a",projectId:"pay",status:"archived"}, {id:"d",projectId:"pay",disabled:true}, {id:"draft",projectId:"pay",status:"draft"}, {id:"f",projectId:"other"}, {id:"u"}]){
+  assert.equal(ctx.projectWorkflowAvailable(workflow,"pay"),false);
+  assert.equal(ctx.validateProjectPayload({...project,workflowId:workflow.id},{workflows:[workflow],saved:project}).field,"workflowId");
+}
+assert.equal(ctx.projectWorkflowAvailable(previous[0],"pay"),true);
+assert.equal(ctx.validateProjectPayload({...project,workflowId:""},{creating:true,workflows:previous}),null);
+assert.equal(ctx.validateProjectPayload({...project,workflowId:"new-sop",businessModules:[{name:"M",workflowId:"foreign"}]},{workflows:previous,saved:project}).field,"workflowId");
 
 for(const p of [
   {sopBindings:[{workflowId:"old",order:1},{workflowId:"next",order:2}]},

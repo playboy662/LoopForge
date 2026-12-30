@@ -16,19 +16,19 @@ import (
 // 子 LOOP 直接在父流程的工作区里干活：父流程前面节点的改动子流程看得到，子流程的改动父流程后面节点也看得到，不经过远端分支。
 func TestSOPChildWorksInParentWorkspace(t *testing.T) {
 	t.Parallel()
-	s, err := repo.OpenTest()
+	s, err := openPrivateExecutionTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	child := domain.WorkflowDefinition{
+	child := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "child-edit", Name: "Child", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{
 			ID: "edit", Name: "Edit", Type: "script", ScriptLanguage: "shell",
 			Script: "test -f pre.txt && printf child > child.txt", MaxAttempts: 1,
 		}},
 	}
-	parent := domain.WorkflowDefinition{
+	parent := domain.WorkflowDefinition{ProjectID: "platform",
 		ID: "parent-edit", Name: "Parent", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "pre", Name: "Pre", Type: "script", ScriptLanguage: "shell", Script: "printf pre > pre.txt", MaxAttempts: 1},
@@ -95,10 +95,10 @@ func TestDeadBoundHostWithRepositoryIsLost(t *testing.T) {
 // 没有代码仓库的 run：绑定 host 已经没有存活 worker 时，从节点重跑由当前 worker 接管并重建工作区。
 func TestRetryOnDeadBoundHostIsTakenOverByLiveWorker(t *testing.T) {
 	t.Parallel()
-	s, _ := repo.OpenTest()
+	s, _ := openPrivateExecutionTestStore()
 	defer s.Close()
 	marker := filepath.Join(t.TempDir(), "ready")
-	wf := domain.WorkflowDefinition{ID: "retry-takeover", Name: "retry", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
+	wf := domain.WorkflowDefinition{ProjectID: "platform", ID: "retry-takeover", Name: "retry", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{
 		ID: "work", Name: "work", Type: "command", Command: "test -e " + marker, MaxAttempts: 1,
 	}}}
 	if err := s.PutWorkflow(wf); err != nil {

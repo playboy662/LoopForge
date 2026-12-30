@@ -1,11 +1,9 @@
 package repo
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -45,6 +43,12 @@ func decodeGenericTemplate(raw []byte) (GenericTemplate, error) {
 }
 
 func (r *CatalogRepo) putGenericTemplate(template GenericTemplate) error {
+	if err := domain.ValidateWorkflowRepository(template.Workflow); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowReviewDocuments(template.Workflow); err != nil {
+		return err
+	}
 	id := strings.TrimSpace(template.Workflow.ID)
 	if id == "" {
 		return errors.New("generic template workflow id is required")
@@ -109,6 +113,9 @@ func (r *CatalogRepo) updateGenericWorkflow(workflow domain.WorkflowDefinition) 
 		return domain.WorkflowDefinition{}, errors.New("generic template not found")
 	}
 	old := template.Workflow
+	if old.BuiltinOrigin != nil {
+		workflow.BuiltinOrigin = old.BuiltinOrigin
+	}
 	workflow.Disabled = old.Disabled
 	if workflow.Revision != old.Revision {
 		return domain.WorkflowDefinition{}, fmt.Errorf("workflow revision conflict: current revision is %d", old.Revision)
@@ -408,100 +415,4 @@ func (r *CatalogRepo) GenericWorkflows() []domain.WorkflowDefinition {
 		out = append(out, template.Workflow)
 	}
 	return out
-}
-
-// Only the QA stage can register defects. It must be a real, private project
-// definition, never a generic definition impersonating the caller's project.
-func DeliveryTestingID(projectID string) string {
-	return fmt.Sprintf("delivery-qa-%.12x", sha256.Sum256([]byte(projectID)))
-}
-
-func IsProjectTestingStage(w domain.WorkflowDefinition) bool {
-	return w.ProjectID != "" && w.ID == DeliveryTestingID(w.ProjectID) &&
-		slices.Contains(w.Tags, "generic-source:"+DeliveryTestingTemplateID)
-}
-
-// With a missing or incomplete installation, never use a colliding project
-// workflow as a fallback for an internal stage.
-func (r *CatalogRepo) deliveryStage(projectID string) (domain.WorkflowDefinition, error) {
-	main, ok := r.GenericWorkflowByID(GenericFullDeliveryWorkflowID)
-	if !ok || main.Disabled || main.Status != "published" {
-		return domain.WorkflowDefinition{}, errors.New("00 完整交付未安装、未发布或已禁用")
-	}
-	var qa domain.WorkflowDefinition
-	seen := map[string]bool{}
-	for _, n := range main.Nodes {
-		if n.Type != "sop" {
-			continue
-		}
-		w, ok := r.GenericWorkflowByID(n.SOPWorkflowID)
-		if !ok || !IsDeliveryStage(n.SOPWorkflowID) || w.ID != n.SOPWorkflowID || w.Disabled || w.Status != "published" {
-			return qa, fmt.Errorf("完整交付的内部阶段 %q 不可用，请检查模板安装及启用状态", n.SOPWorkflowID)
-		}
-		seen[w.ID] = true
-		if w.ID == DeliveryTestingTemplateID {
-			qa = w
-		}
-	}
-	if len(seen) != 5 || projectID == "" {
-		return qa, errors.New("完整交付需要目标项目和完整的 01–05 模板")
-	}
-	return r.installTestingStage(projectID, qa)
-}
-
-func (r *CatalogRepo) installTestingStage(projectID string, qa domain.WorkflowDefinition) (domain.WorkflowDefinition, error) {
-	id := DeliveryTestingID(projectID)
-	if existing, ok := r.Workflow(id); ok {
-		if !IsProjectTestingStage(existing) || existing.ProjectID != projectID || existing.Shared || existing.Generic || existing.Disabled || existing.Status != "published" {
-			return qa, errors.New("项目测试阶段 ID 已占用或不可用，未覆盖已有流程")
-		}
-		return existing, nil
-	}
-	qa.ID, qa.ProjectID, qa.Generic, qa.Shared = id, projectID, false, false
-	qa.SourceTemplateVersion = qa.Version
-	qa.Tags = append(qa.Tags, "generic-source:"+DeliveryTestingTemplateID)
-	qa.Revision, qa.PublishedRevision = 0, 0
-	return qa, r.putWorkflow(qa, true)
-}
-
-// BindDeliveryProject installs the private dependency only on selection.
-// Both writes roll back together, including on stale project edits.
-func (r *CatalogRepo) BindDeliveryProject(project domain.Project, createOnly, full bool) error {
-	return r.DB.Transaction(func(tx *gorm.DB) error {
-		catalog := *r
-		catalog.deps = &deps{DB: tx}
-		projects := *r.projects
-		projects.deps = catalog.deps
-		if err := projects.writeProject(project, createOnly); err != nil {
-			return err
-		}
-		if !full {
-			qa, ok := catalog.GenericWorkflowByID(DeliveryTestingTemplateID)
-			if !ok || qa.Disabled || qa.Status != "published" {
-				return errors.New("04 测试与缺陷未安装、未发布或已禁用")
-			}
-			_, err := catalog.installTestingStage(project.ID, qa)
-			return err
-		}
-		_, err := catalog.deliveryStage(project.ID)
-		return err
-	})
-}
-
-// CopyDeliveryWorkflow shares the read-only stages but pins QA to this project.
-func (r *CatalogRepo) CopyDeliveryWorkflow(w domain.WorkflowDefinition, sourceProjectID string) error {
-	return r.DB.Transaction(func(tx *gorm.DB) error {
-		catalog := *r
-		catalog.deps = &deps{DB: tx}
-		qa, err := catalog.deliveryStage(w.ProjectID)
-		if err != nil {
-			return err
-		}
-		for i, n := range w.Nodes {
-			if n.SOPWorkflowID == DeliveryTestingTemplateID || (sourceProjectID != "" && n.SOPWorkflowID == DeliveryTestingID(sourceProjectID)) {
-				w.Nodes[i].SOPWorkflowID = qa.ID
-			}
-		}
-		return catalog.putWorkflow(w, false)
-	})
 }

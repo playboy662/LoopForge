@@ -29,6 +29,35 @@ func TestScriptReceivesInvocationIdentityWithoutIssueBinding(t *testing.T) {
 	}
 }
 
+func TestScriptDeliveryModeFollowsAdmittedWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, owner, want string
+		repository              bool
+	}{
+		{name: "independent", mode: workspaceDeliveryMode, want: "workspace_v1|child"},
+		{name: "nested", mode: workspaceDeliveryMode, owner: "parent", want: "workspace_v1|parent"},
+		{name: "git", mode: gitDeliveryMode, repository: true, want: "git_v1|child"},
+		{name: "ordinary", want: "|"},
+		{name: "workspace with repository", mode: workspaceDeliveryMode, repository: true, want: "|"},
+		{name: "git without repository", mode: gitDeliveryMode, want: "|"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Engine{}
+			run := domain.Run{ID: "child", WorkflowSnapshot: domain.WorkflowDefinition{ID: "arbitrary"}, ExecutionContext: domain.TelemetryContext{DeliveryMode: tc.mode, WorkspaceRunID: tc.owner}}
+			if tc.repository {
+				run.Repositories = []domain.RepositoryContext{{RepositoryID: "source"}}
+			}
+			command := e.bindScriptContext(run, "renamed", `printf '%s|%s' "${AGENTFLOW_DELIVERY_MODE-}" "${AGENTFLOW_WORKSPACE_OWNER-}"`)
+			cmd := exec.Command("sh", "-c", command)
+			cmd.Env = []string{"PATH=/usr/bin:/bin"}
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != tc.want {
+				t.Fatalf("mode/owner = %q, want %q: %v", out, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestAcceptanceRejectionRequiresReasonAndReplaysDevelopment(t *testing.T) {
 	e, _ := cvEEngine(t)
 	e.executeRuns = false

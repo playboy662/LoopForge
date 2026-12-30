@@ -321,27 +321,7 @@ func (e *Engine) planSOPExecutorSteps(wf domain.WorkflowDefinition, ec domain.Te
 	}
 	// The delivery entry contains SOP nodes only. Report its actual role
 	// requirements at selection time, before a child acquires a workspace.
-	if preflight && repo.IsFullDelivery(wf) {
-		for _, node := range wf.Nodes {
-			if node.Type != "sop" || !(repo.IsDeliveryStage(node.SOPWorkflowID) || node.SOPWorkflowID == repo.DeliveryTestingID(ec.ProjectID)) {
-				continue
-			}
-			child, ok := e.repo.Workflow(node.SOPWorkflowID)
-			if !ok || repo.IsFullDelivery(child) || (!child.Generic && child.ProjectID != ec.ProjectID) {
-				return nil, nil, fmt.Errorf("交付阶段 %q 不可用", node.Name)
-			}
-			_, nested, err := e.planSOPExecutors(child, ec, true)
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, req := range nested {
-				if !seen[req.Kind] {
-					requirements = append(requirements, req)
-					seen[req.Kind] = true
-				}
-			}
-		}
-	}
+	
 	return selected, requirements, nil
 }
 

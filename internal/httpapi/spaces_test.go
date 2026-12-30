@@ -25,7 +25,7 @@ import (
 func TestConversationLifecycle(t *testing.T) {
 	t.Setenv("AGENTFLOW_SESSION_SECRET", "space-test-session-secret")
 	root := t.TempDir()
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func authedRequest(t *testing.T, req *http.Request, user domain.User) *http.Requ
 
 func TestConversationRequirementIsExplicit(t *testing.T) {
 	t.Setenv("AGENTFLOW_SESSION_SECRET", "space-test-session-secret")
-	s, err := repo.OpenTest()
+	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -86,8 +86,8 @@ func TestRunnerTaskListDropsCloneURLCredentials(t *testing.T) {
 }
 
 func TestLegacyCloneURLCredentialsStayOutOfPromptAndRunViews(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
-	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "legacy-flow", Name: "Legacy flow", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
+	f := cvBNewPrivateHTTPFixture(t)
+	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ProjectID: "platform", ID: "legacy-flow", Name: "Legacy flow", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	const legacyURL = "https://user:s3cret-token@github.com/acme/app.git"
@@ -121,7 +121,7 @@ func TestLegacyCloneURLCredentialsStayOutOfPromptAndRunViews(t *testing.T) {
 		}
 	}
 
-	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ID: "legacy-generic", Name: "Legacy generic", Generic: true, SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
+	if err := f.s.PutWorkflow(domain.WorkflowDefinition{ProjectID: "platform", ID: "legacy-generic", Name: "Legacy private", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approval", Name: "Approval", Type: "approval", MaxAttempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	project, ok := f.s.Project("platform")
@@ -132,7 +132,7 @@ func TestLegacyCloneURLCredentialsStayOutOfPromptAndRunViews(t *testing.T) {
 	if err := f.s.PutProject(project); err != nil {
 		t.Fatal(err)
 	}
-	rec = cvBRequest(t, f, http.MethodPost, "/api/runs", map[string]any{"workflowId": "legacy-generic", "input": "x", "projectId": "platform"}, true)
+	rec = cvBRequest(t, f, http.MethodPost, "/api/runs", map[string]any{"workflowId": "legacy-generic", "input": "x", "projectId": "platform", "repositoryId": "legacy-run"}, true)
 	if rec.Code != http.StatusCreated || strings.Contains(rec.Body.String(), "s3cret-token") || !strings.Contains(rec.Body.String(), "https://github.com/acme/app.git") {
 		t.Fatalf("POST /api/runs = %d leaks or drops the clone URL: %s", rec.Code, rec.Body.String())
 	}

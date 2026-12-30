@@ -386,13 +386,13 @@ func (h *spacesHandlers) catalog(c *gin.Context) {
 		Sandboxes []sandboxItem `json:"sandboxes"`
 	}{[]wfItem{}, []agentItem{}, []sandboxItem{}}
 	for _, wf := range h.repo.Workflows() {
-		if wf.Status == "archived" || wf.Disabled || (!wf.Generic && !catalogVisible(wf.ProjectID, wf.Shared, room.ProjectID)) {
+		if wf.Status == "archived" || wf.Disabled || !domain.CatalogPrivate(wf.ProjectID, wf.Shared || wf.Generic, room.ProjectID) {
 			continue
 		}
 		out.Workflows = append(out.Workflows, wfItem{ID: wf.ID, Name: wf.Name, Description: wf.Description, Status: wf.Status, SOPLane: wf.SOPLane, Nodes: len(wf.Nodes), ProjectID: wf.ProjectID})
 	}
 	for _, a := range h.repo.Agents() {
-		if !a.Disabled && catalogVisible(a.ProjectID, a.Shared, room.ProjectID) {
+		if !a.Disabled && domain.CatalogPrivate(a.ProjectID, a.Shared, room.ProjectID) {
 			out.Agents = append(out.Agents, agentItem{ID: a.ID, Name: a.Name, Description: a.Description})
 		}
 	}
@@ -400,7 +400,7 @@ func (h *spacesHandlers) catalog(c *gin.Context) {
 		if s.Disabled {
 			continue
 		}
-		if catalogVisible(s.ProjectID, s.Shared, room.ProjectID) {
+		if domain.CatalogPrivate(s.ProjectID, s.Shared, room.ProjectID) {
 			out.Sandboxes = append(out.Sandboxes, sandboxItem{ID: s.ID, Name: fallbackName(s.Name, s.ID)})
 		}
 	}
@@ -526,12 +526,9 @@ func (h *spacesHandlers) flowWorkflow(room domain.ChatRoom, req spaceFlowRequest
 			if s.Disabled {
 				continue
 			}
-			if s.ProjectID == room.ProjectID {
+			if domain.CatalogPrivate(s.ProjectID, s.Shared, room.ProjectID) {
 				wf.SandboxProfileID = s.ID
 				break
-			}
-			if wf.SandboxProfileID == "" && s.Shared {
-				wf.SandboxProfileID = s.ID
 			}
 		}
 		if wf.SandboxProfileID == "" {
@@ -550,7 +547,7 @@ func (h *spacesHandlers) flowWorkflow(room domain.ChatRoom, req spaceFlowRequest
 		switch n.Type {
 		case "agent":
 			agent, ok := h.repo.Agent(n.AgentID)
-			if !ok || !catalogVisible(agent.ProjectID, agent.Shared, room.ProjectID) {
+			if !ok || !domain.CatalogPrivate(agent.ProjectID, agent.Shared, room.ProjectID) && prevAgents[id] != agent.ID {
 				return wf, fmt.Sprintf("第 %d 步「%s」还没有选定可用的角色", i+1, node.Name)
 			}
 			if agent.Disabled && prevAgents[id] != agent.ID {

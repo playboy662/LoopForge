@@ -10,14 +10,15 @@ import (
 )
 
 type RuleDefinition struct {
-	Disabled    bool   `json:"disabled,omitempty"`
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	ProjectID   string `json:"projectId,omitempty"`
-	Shared      bool   `json:"shared,omitempty"`
-	Description string `json:"description"`
-	Content     string `json:"content"`
-	Priority    int    `json:"priority"`
+	CopyOrigin  *CatalogCopyOrigin `json:"copyOrigin,omitempty"`
+	Disabled    bool               `json:"disabled,omitempty"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	ProjectID   string             `json:"projectId,omitempty"`
+	Shared      bool               `json:"shared,omitempty"`
+	Description string             `json:"description"`
+	Content     string             `json:"content"`
+	Priority    int                `json:"priority"`
 	// Global marks the rule as a workflow-wide constraint. When true, every
 	// node of a workflow listed in WorkflowIDs receives this rule at run time,
 	// in addition to the rules already bound on that node's role.
@@ -27,14 +28,15 @@ type RuleDefinition struct {
 }
 
 type SkillDefinition struct {
-	Disabled    bool              `json:"disabled,omitempty"`
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	ProjectID   string            `json:"projectId,omitempty"`
-	Shared      bool              `json:"shared,omitempty"`
-	Description string            `json:"description"`
-	Content     string            `json:"content,omitempty"` // Legacy catalog input and embedded template content.
-	Files       map[string]string `json:"files,omitempty"`
+	CopyOrigin  *CatalogCopyOrigin `json:"copyOrigin,omitempty"`
+	Disabled    bool               `json:"disabled,omitempty"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	ProjectID   string             `json:"projectId,omitempty"`
+	Shared      bool               `json:"shared,omitempty"`
+	Description string             `json:"description"`
+	Content     string             `json:"content,omitempty"` // Legacy catalog input and embedded template content.
+	Files       map[string]string  `json:"files,omitempty"`
 	// FileRefs is the manifest of binary assets stored in the skill_files
 	// table (one row per file). Only metadata travels in the payload; the
 	// content is loaded on demand when a run is dispatched.
@@ -141,22 +143,23 @@ type DockerfileDefinition struct {
 }
 
 type SandboxProfile struct {
-	Disabled        bool              `json:"disabled,omitempty"`
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	Description     string            `json:"description,omitempty"`
-	Toolchain       string            `json:"toolchain,omitempty"`
-	ProjectID       string            `json:"projectId,omitempty"`
-	Shared          bool              `json:"shared,omitempty"`
-	Driver          string            `json:"driver"` // native, docker (seatbelt / bwrap are resolved native values)
-	ReadOnlyRootFS  bool              `json:"readOnlyRootFS"`
-	DependencyCache bool              `json:"dependencyCache,omitempty"`
-	Privileged      bool              `json:"privileged,omitempty"`
-	NetworkDisabled bool              `json:"networkDisabled,omitempty"`
-	CPUMillicores   int64             `json:"cpuMillicores,omitempty"`
-	MemoryMiB       int64             `json:"memoryMiB,omitempty"`
-	StorageMiB      int64             `json:"storageMiB,omitempty"`
-	Environment     map[string]string `json:"environment,omitempty"`
+	CopyOrigin      *CatalogCopyOrigin `json:"copyOrigin,omitempty"`
+	Disabled        bool               `json:"disabled,omitempty"`
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	Description     string             `json:"description,omitempty"`
+	Toolchain       string             `json:"toolchain,omitempty"`
+	ProjectID       string             `json:"projectId,omitempty"`
+	Shared          bool               `json:"shared,omitempty"`
+	Driver          string             `json:"driver"` // native, docker (seatbelt / bwrap are resolved native values)
+	ReadOnlyRootFS  bool               `json:"readOnlyRootFS"`
+	DependencyCache bool               `json:"dependencyCache,omitempty"`
+	Privileged      bool               `json:"privileged,omitempty"`
+	NetworkDisabled bool               `json:"networkDisabled,omitempty"`
+	CPUMillicores   int64              `json:"cpuMillicores,omitempty"`
+	MemoryMiB       int64              `json:"memoryMiB,omitempty"`
+	StorageMiB      int64              `json:"storageMiB,omitempty"`
+	Environment     map[string]string  `json:"environment,omitempty"`
 	// NativeWritablePaths lists extra host directories a native sandbox may
 	// write, in addition to the run workspace and the other built-in paths.
 	NativeWritablePaths []string `json:"nativeWritablePaths,omitempty"`

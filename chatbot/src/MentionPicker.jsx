@@ -9,6 +9,7 @@ import React, {
 import HarnessIcon from "./HarnessIcon";
 import { api } from "./api";
 import { referenceTypes } from "./mentions.js";
+import { uiText } from "./display-copy.js";
 import { usePanelPresence } from "./usePanelPresence";
 import "./mention-context.css";
 
@@ -147,7 +148,11 @@ export default forwardRef(function MentionPicker(
       );
       if (version !== request.current || !openRef.current) return;
       const items = (data.items || data).filter((item) =>
-        !item.disabled && referenceTypes.some((reference) => reference.type === item.type),
+        (item.type !== "issue" || (projectId && item.projectId === projectId)) &&
+        !item.disabled && !(item.type === "sop" && item.status === "archived") &&
+        (!(item.type === "sop" || item.type === "agent" || item.type === "skill") ||
+          (projectId && item.projectId === projectId && !item.shared && !item.generic)) &&
+        referenceTypes.some((reference) => reference.type === item.type),
       );
       setRows((old) => offset ? [...old, ...items] : items);
       setNext(data.nextOffset || 0);
@@ -363,6 +368,9 @@ export default forwardRef(function MentionPicker(
       <div role="listbox" aria-label="平台对象" className="mention-options">
         {options.map((option, index) => {
           const icon = icons[option.type] || "doc";
+          const namedProject = !option.generic && !option.shared && option.projectName;
+          const origin = option.generic ? uiText("内置", "Built-in")
+            : namedProject || uiText("共享", "Shared");
           return (
             <button
               type="button"
@@ -384,8 +392,8 @@ export default forwardRef(function MentionPicker(
                     <>
                       {referenceTypes.find((x) => x.type === option.type)?.label}
                       {" · "}
-                      <span data-i18n-skip={option.projectName ? "" : undefined}>
-                        {option.projectName || "共享"}
+                      <span data-i18n-skip={namedProject ? "" : undefined}>
+                        {origin}
                       </span>
                       {" · "}
                       <span data-i18n-skip="">{option.id}</span>

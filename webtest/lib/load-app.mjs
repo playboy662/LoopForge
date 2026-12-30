@@ -152,7 +152,7 @@ function defaultPayload(pathname, method) {
 
 export function sampleBootstrap() {
   const project = { id: 'project-1', name: 'Atlas', identifier: 'ATL', description: 'Test project',
-    status: 'active', defaultRepositoryId: 'repo-1', businessDomainId: 'domain-1', memberCount: 2 };
+    status: 'active', workflowId: 'flow-1', defaultRepositoryId: 'repo-1', businessDomainId: 'domain-1', memberCount: 2 };
   const repository = { id: 'repo-1', projectId: project.id, name: 'atlas-web', provider: 'gongfeng',
     gongfengProjectId: '1001', webUrl: 'https://git.example/atlas', cloneUrl: 'git@example:atlas.git',
     defaultBranch: 'main', integrateBranch: 'develop', localPath: '/workspace/atlas' };

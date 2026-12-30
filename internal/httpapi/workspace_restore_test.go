@@ -345,7 +345,7 @@ func TestSOPWorkspaceRestoresConversationCheckpoint(t *testing.T) {
 			en.ConfigureExecution("restore-api", "restore-api", time.Minute, false)
 			a.engine = en
 			ctx := domain.TelemetryContext{ProjectID: project.ID, ResponsibleUserID: owner.ID, ExecutionPinned: true}
-			workspace, err := en.StartConversationWorkspace("Conversation", ctx, repo.TestNativeSandboxID)
+			workspace, err := en.StartConversationWorkspace("Conversation", ctx, privateHTTPNativeSandbox(t, a.repo, "workbench"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -478,7 +478,7 @@ func TestSOPWorkspaceActivityTouchesConversationOwner(t *testing.T) {
 	en.ConfigureExecution("activity-api", "activity-api", time.Minute, false)
 	a.engine = en
 	ctx := domain.TelemetryContext{ProjectID: "workbench", ResponsibleUserID: owner.ID, ExecutionPinned: true}
-	workspace, err := en.StartConversationWorkspace("Conversation", ctx, repo.TestNativeSandboxID)
+	workspace, err := en.StartConversationWorkspace("Conversation", ctx, privateHTTPNativeSandbox(t, a.repo, "workbench"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +490,7 @@ func TestSOPWorkspaceActivityTouchesConversationOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx.WorkspaceRunID = workspace.ID
-	sop := domain.Run{ID: "settled-sop", Status: "succeeded", WorkspaceCleanedAt: time.Now().UTC(), ExecutionContext: ctx}
+	sop := domain.Run{ID: "settled-sop", Status: "succeeded", WorkflowID: "legacy-workspace-sop", WorkflowSnapshot: domain.WorkflowDefinition{ID: "legacy-workspace-sop", ProjectID: "workbench"}, WorkspaceCleanedAt: time.Now().UTC(), ExecutionContext: ctx}
 	if err := a.repo.PutRun(sop); err != nil {
 		t.Fatal(err)
 	}

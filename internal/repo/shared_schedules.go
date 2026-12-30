@@ -84,8 +84,11 @@ func (r *CatalogRepo) PublishSharedSchedule(jobID, projectID string, v domain.Sh
 		if baseVersion != latest.Version {
 			return ErrSharedScheduleVersionConflict
 		}
-		if err := checkNewBindings(tx, job, nil); err != nil {
-			return err
+		// Publishing a reusable blueprint is not execution admission. Lock and
+		// check its direct references here; the sharing path checks ownership
+		// and dependency visibility without admitting a project run.
+		if err := checkNewBindings(tx, domain.SharedScheduleVersion{References: job.References}, nil); err != nil {
+			return fmt.Errorf("%w：%w", ErrSharedScheduleReferences, err)
 		}
 		refs, err := catalog.directScheduleReferences(job.References)
 		if err != nil {

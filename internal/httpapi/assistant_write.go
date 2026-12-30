@@ -125,6 +125,12 @@ func (h *assistantHandlers) applyAssistantDrafts(ctx context.Context, user domai
 	out := make([]assistantDraft, 0, len(drafts))
 	for _, draft := range drafts {
 		applied := draft
+		// A failed dispatch is a durable outcome, not a fresh confirmation.
+		// Explicit recovery belongs to the issue and its original task.
+		if draft.Tool == "issues_dispatch" && draft.SaveError != "" {
+			out = append(out, applied)
+			continue
+		}
 		args := map[string]any{}
 		if draft.Path != nil {
 			args["path"] = draft.Path

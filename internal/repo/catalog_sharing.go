@@ -7,8 +7,8 @@ import (
 	"agentflow/internal/domain"
 )
 
-// PutAgentWithSharing preserves the catalog save path: a shared agent shares
-// its owned rules and skills before its definition is saved.
+// PutAgentWithSharing preserves the catalog save entry point. Dependencies
+// must already be shared explicitly; a role save never publishes them.
 func (r *CatalogRepo) PutAgentWithSharing(v domain.AgentDefinition) error {
 	return r.putAgent(v, true)
 }
@@ -94,7 +94,7 @@ func (r *CatalogRepo) privateWorkflowAgents(workflow domain.WorkflowDefinition) 
 			return nil, fmt.Errorf("角色 %q 不存在", agentID)
 		}
 		owner := strings.TrimSpace(agent.ProjectID)
-		if owner == "" || (owner != projectID && !agent.Shared) {
+		if (owner == "" || owner != projectID) && !agent.Shared {
 			return nil, fmt.Errorf("角色 %q 不属于当前项目且尚未共享", agent.Name)
 		}
 		if !agent.Shared && !seen[agentID] {

@@ -7,6 +7,9 @@ import "fmt"
 func ValidateWorkflowDAG(wf WorkflowDefinition) error {
 	indegree := make(map[string]int, len(wf.Nodes))
 	for _, node := range wf.Nodes {
+		if node.RequireExecution && node.Type != "script" && node.Type != "command" {
+			return fmt.Errorf("步骤 %s 只有脚本可要求必须执行成功", node.ID)
+		}
 		if node.ID == "" {
 			return fmt.Errorf("node id is required")
 		}

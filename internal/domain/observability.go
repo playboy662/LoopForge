@@ -25,10 +25,20 @@ type TelemetrySource struct {
 
 // TelemetryContext correlates all three platform layers plus product context.
 type TelemetryContext struct {
+	// InputRunIDs is a caller's explicit source selection, validated against
+	// the workflow declarations before WorkflowInputs is frozen by the server.
+	InputRunIDs    map[string]string      `json:"inputRunIds,omitempty"`
+	InputRevision  string                 `json:"inputRevision,omitempty"`
+	WorkflowInputs []WorkflowInputBinding `json:"workflowInputs,omitempty"`
+	// DeliveryMode is frozen from the workflow repository policy and
+	// available repositories, never selected by an executor.
+	DeliveryMode string `json:"deliveryMode,omitempty"`
 	// Passed only between issue dispatch and admission. The accepted text
 	// is frozen in run input and handoff files, never in telemetry.
-	ConfirmedRequirement string          `json:"-"`
-	ProductTarget        *BusinessModule `json:"productTarget,omitempty"`
+	ConfirmedRequirement string `json:"-"`
+	// BusinessModule freezes the selected label as prompt data only. It does
+	// not select commands, artifact paths or repository write permissions.
+	BusinessModule string `json:"businessModule,omitempty"`
 	// Language is pinned when the run starts so retries and child runs use the same language.
 	Language        string `json:"language,omitempty"`
 	ExecutionPinned bool   `json:"executionPinned,omitempty"`

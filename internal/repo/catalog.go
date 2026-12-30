@@ -176,13 +176,15 @@ func (r *CatalogRepo) putAgent(v domain.AgentDefinition, share bool) error {
 	})
 }
 
-func (r *CatalogRepo) saveAgent(v domain.AgentDefinition, share bool) error {
+// normalizeAgentDefinition is shared by ordinary saves and catalog copies.
+// It validates executable contracts before either path persists a definition.
+func normalizeAgentDefinition(v domain.AgentDefinition) (domain.AgentDefinition, error) {
 	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
-		return errors.New("agent id and name are required")
+		return v, errors.New("agent id and name are required")
 	}
 	if v.Loop.Enabled {
 		if v.Loop.MaxIterations < 1 || v.Loop.MaxIterations > 12 {
-			return errors.New("agent loop maxIterations must be between 1 and 12")
+			return v, errors.New("agent loop maxIterations must be between 1 and 12")
 		}
 		if v.Loop.ExitCondition == "" {
 			v.Loop.ExitCondition = "all_gates_pass"
@@ -191,13 +193,13 @@ func (r *CatalogRepo) saveAgent(v domain.AgentDefinition, share bool) error {
 	for _, output := range v.ArtifactOutputs {
 		clean := filepath.Clean(strings.TrimSpace(output.Path))
 		if output.Name == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("invalid agent artifact contract %q", output.Name)
+			return v, fmt.Errorf("invalid agent artifact contract %q", output.Name)
 		}
 	}
 	validStages := map[string]bool{"before_execution": true, "after_execution": true, "before_publish": true, "on_failure": true}
 	for _, point := range v.Interventions {
 		if point.ID == "" || point.Name == "" || !validStages[point.Stage] {
-			return fmt.Errorf("invalid agent intervention point %q", point.ID)
+			return v, fmt.Errorf("invalid agent intervention point %q", point.ID)
 		}
 	}
 	validHookEvents := map[string]bool{"SessionStart": true, "UserPromptSubmit": true, "PreToolUse": true, "PostToolUse": true, "Stop": true}
@@ -210,32 +212,46 @@ func (r *CatalogRepo) saveAgent(v domain.AgentDefinition, share bool) error {
 		hook.Language = strings.ToLower(strings.TrimSpace(hook.Language))
 		hook.Script = strings.TrimSpace(hook.Script)
 		if hook.ID == "" || hook.ID == "." || hook.ID == ".." || filepath.Base(hook.ID) != hook.ID || strings.ContainsAny(hook.ID, " \\/") {
-			return fmt.Errorf("invalid agent hook id %q", hook.ID)
+			return v, fmt.Errorf("invalid agent hook id %q", hook.ID)
 		}
 		if hookIDs[hook.ID] {
-			return fmt.Errorf("duplicate agent hook %q", hook.ID)
+			return v, fmt.Errorf("duplicate agent hook %q", hook.ID)
 		}
 		hookIDs[hook.ID] = true
 		if hook.Name == "" || !validHookEvents[hook.Event] {
-			return fmt.Errorf("invalid agent hook %q", hook.ID)
+			return v, fmt.Errorf("invalid agent hook %q", hook.ID)
 		}
 		if hook.Language != "shell" && hook.Language != "python" {
-			return fmt.Errorf("agent hook %q has invalid language %q", hook.ID, hook.Language)
+			return v, fmt.Errorf("agent hook %q has invalid language %q", hook.ID, hook.Language)
 		}
 		if hook.Script == "" {
-			return fmt.Errorf("agent hook %q script is required", hook.ID)
+			return v, fmt.Errorf("agent hook %q script is required", hook.ID)
 		}
 		if hook.TimeoutSec == 0 {
 			hook.TimeoutSec = 10
 		}
 		if hook.TimeoutSec < 1 || hook.TimeoutSec > 600 {
-			return fmt.Errorf("agent hook %q timeoutSec must be between 1 and 600", hook.ID)
+			return v, fmt.Errorf("agent hook %q timeoutSec must be between 1 and 600", hook.ID)
 		}
+	}
+	return v, nil
+}
+
+func (r *CatalogRepo) saveAgent(v domain.AgentDefinition, _ bool) error {
+	var err error
+	v, err = normalizeAgentDefinition(v)
+	if err != nil {
+		return err
 	}
 	v.UpdatedAt = time.Now().UTC()
 	v.Rules = normalizeRefs(v.Rules, "rules/")
 	v.Skills = normalizeRefs(v.Skills, "skills/")
+	v.CopyOrigin = nil
 	old, exists := payloadOne[domain.AgentDefinition](r.locking(r.DB), "agents", v.ID)
+	if exists {
+		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
+		v.CopyOrigin = old.CopyOrigin
+	}
 	if err := checkNewBindings(r.DB, v, old); err != nil {
 		return err
 	}
@@ -245,11 +261,8 @@ func (r *CatalogRepo) saveAgent(v domain.AgentDefinition, share bool) error {
 	if err := r.ValidateAgentAssetsEnabled(v, old, v.ProjectID); err != nil {
 		return err
 	}
-	if share && v.Shared {
-		if err := r.ShareAgentAssets(v); err != nil {
-			return err
-		}
-	}
+	// Sharing never changes dependency visibility. New shared bindings were
+	// checked above; retained historical bindings remain untouched.
 	if exists {
 		// Ordinary edits must not undo a separate status change.
 		v.Disabled = old.Disabled
@@ -268,14 +281,35 @@ func (r *CatalogRepo) saveAgent(v domain.AgentDefinition, share bool) error {
 // that omit disabled. Read the latest value under the same lock as the write.
 func (r *CatalogRepo) putAsset(table, id, name string, value any, disabled *bool, updated *time.Time) error {
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+		// Only CopyCatalog assigns provenance. Ordinary writes may preserve a
+		// stored origin but cannot invent one, including on first creation.
+		switch v := value.(type) {
+		case *domain.RuleDefinition:
+			v.CopyOrigin = nil
+		case *domain.SkillDefinition:
+			v.CopyOrigin = nil
+		case *domain.SandboxProfile:
+			v.CopyOrigin = nil
+		}
 		var row payloadRow
 		err := r.locking(tx.Table(table)).Select("payload").Where("id = ?", id).Take(&row).Error
 		if err == nil {
-			var current struct{ Disabled bool }
+			var current struct {
+				Disabled   bool
+				CopyOrigin *domain.CatalogCopyOrigin
+			}
 			if err := json.Unmarshal(row.Payload, &current); err != nil {
 				return err
 			}
 			*disabled = current.Disabled
+			switch v := value.(type) {
+			case *domain.RuleDefinition:
+				v.CopyOrigin = current.CopyOrigin
+			case *domain.SkillDefinition:
+				v.CopyOrigin = current.CopyOrigin
+			case *domain.SandboxProfile:
+				v.CopyOrigin = current.CopyOrigin
+			}
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -308,13 +342,8 @@ func (r *CatalogRepo) SetAssetDisabled(kind, id, project, scope string, owner in
 	case "mcp-servers":
 		table = "mcp_servers"
 	case "sandboxes":
-		reserved, err := r.IsReservedSandboxID(id)
-		if err != nil {
-			return err
-		}
-		if reserved || strings.EqualFold(id, "local") {
-			return errors.New("内置沙箱不能切换状态")
-		}
+		// System IDs remain protected from deletion and ownership edits. A
+		// stored profile may be toggled by its authorized administrator.
 	default:
 		return errors.New("不支持的资产类型")
 	}
@@ -617,6 +646,13 @@ func (r *CatalogRepo) SetWorkflowDisabled(id string, disabled bool) (domain.Work
 			return err
 		}
 		saved = normalizeWorkflowDefinition(saved)
+		catalog := *r
+		catalog.deps = &deps{DB: tx}
+		if !disabled {
+			if err := catalog.ValidateConfiguredWorkflowReady(saved); err != nil {
+				return err
+			}
+		}
 		if saved.Status == "archived" {
 			return errors.New("已归档的 LOOP 不能切换启用状态，请先恢复")
 		}
@@ -972,18 +1008,13 @@ func (r *CatalogRepo) Workflows() []domain.WorkflowDefinition {
 	out := make([]domain.WorkflowDefinition, 0, len(stored)+len(generic))
 	for _, workflow := range stored {
 		workflow = normalizeWorkflowDefinition(workflow)
-		if reserved[workflow.ID] || IsProjectTestingStage(workflow) {
+		if reserved[workflow.ID] {
 			continue
 		}
 		out = append(out, workflow)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
-	// Reserve every installed id, including private stages and retired
-	// templates. Old defaults and snapshots still resolve through Workflow.
 	for _, template := range generic {
-		if reserved[GenericFullDeliveryWorkflowID] && isLegacyDelivery(template.ID) {
-			continue
-		}
 		out = append(out, template)
 	}
 	return out
@@ -1085,8 +1116,24 @@ func (r *CatalogRepo) publishStoredWorkflow(id string) (domain.WorkflowDefinitio
 }
 
 func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) error {
+	return r.putWorkflowDefinition(v, publishing, false)
+}
+
+func (r *CatalogRepo) putWorkflowDefinition(v domain.WorkflowDefinition, publishing, systemBaseline bool) error {
 	if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
 		return errors.New("workflow id and name are required")
+	}
+	if err := domain.ValidateWorkflowRepository(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowInputs(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowGitWrite(v); err != nil {
+		return err
+	}
+	if err := domain.ValidateWorkflowReviewDocuments(v); err != nil {
+		return err
 	}
 	if err := domain.ValidateWorkflowPreparation(v); err != nil {
 		return err
@@ -1100,18 +1147,35 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 	if err := domain.ValidateWorkflowApprovers(v); err != nil {
 		return err
 	}
-	v = normalizeWorkflowDefinition(v)
 	if publishing || v.Status == "published" {
 		if err := domain.ValidateWorkflowDAG(v); err != nil {
 			return err
 		}
 	}
+	v.CopyOrigin = nil
 	old, ok := payloadOne[domain.WorkflowDefinition](r.locking(r.DB), "workflows", v.ID)
 	if ok {
+		v.ProjectID = domain.KeepCatalogProjectID(v.ProjectID, old.ProjectID)
+		v.CopyOrigin = old.CopyOrigin
 		old = normalizeWorkflowDefinition(old)
+		if old.BuiltinOrigin != nil {
+			if v.ProjectID != old.ProjectID || v.Generic != old.Generic || v.Shared {
+				return errors.New("内置副本不能更改项目归属或共享")
+			}
+			v.BuiltinOrigin = old.BuiltinOrigin
+		}
 	}
-	if err := checkNewBindings(r.DB, v, old); err != nil {
-		return err
+	if ok && !old.Disabled {
+		if err := r.ValidateConfiguredWorkflowReady(v); err != nil {
+			return err
+		}
+	}
+
+	v = normalizeWorkflowDefinition(v)
+	if !systemBaseline {
+		if err := checkNewBindings(r.DB, v, old); err != nil {
+			return err
+		}
 	}
 	if !v.AutoSelectSandbox {
 		profile, found := r.Sandbox(v.SandboxProfileID)
@@ -1144,14 +1208,8 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 		}
 	}
 	if v.Shared && !v.Generic {
-		roles, err := r.privateWorkflowAgents(v)
-		if err != nil {
+		if _, err := r.privateWorkflowAgents(v); err != nil {
 			return err
-		}
-		for _, id := range roles {
-			if err := r.ShareAgent(id); err != nil {
-				return fmt.Errorf("share LOOP role %q: %w", id, err)
-			}
 		}
 	}
 	if ok {
@@ -1572,9 +1630,20 @@ func bindDefaultWorkflow(v *domain.Issue, projectWorkflowID, projectIssueWorkflo
 		return
 	}
 	v.WorkflowID = strings.TrimSpace(projectWorkflowID)
-	if v.WorkflowID == "" {
-		v.WorkflowID = requirementWorkflowID
+}
+
+// AvailableDefaultWorkflowID only resolves named defaults. Never choose an
+// arbitrary catalog entry, a deleted definition or another project's private LOOP.
+func (r *CatalogRepo) AvailableDefaultWorkflowID(projectID string, candidates ...string) string {
+	for _, id := range candidates {
+		id = strings.TrimSpace(id)
+		w, ok := r.Workflow(id)
+		if ok && !w.Disabled && (w.Status == "" || w.Status == "published") &&
+			r.ValidateProjectPrivateAsset("workflows", id, projectID) == nil {
+			return id
+		}
 	}
+	return ""
 }
 
 // ProjectIssueWorkflowID is the conventional per-project defect LOOP id.
@@ -1614,7 +1683,11 @@ func normalizeWorkflowDefinition(workflow domain.WorkflowDefinition) domain.Work
 	if workflow.AutoSelectSandbox {
 		workflow.SandboxProfileID = ""
 	} else if strings.TrimSpace(workflow.SandboxProfileID) == "" {
-		workflow.SandboxProfileID = DefaultSandboxProfileID
+		if workflow.ProjectID != "" && !workflow.Generic && !workflow.Shared {
+			workflow.AutoSelectSandbox = true
+		} else {
+			workflow.SandboxProfileID = DefaultSandboxProfileID
+		}
 	}
 	for index := range workflow.Nodes {
 		node := &workflow.Nodes[index]

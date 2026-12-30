@@ -15,6 +15,13 @@ import {
 import { actionName } from "../src/platform.js";
 import { collectArtifacts } from "../src/api.js";
 
+test("dispatch failure survives collection without becoming a pending confirmation", () => {
+  const draft = { tool: "issues_dispatch", path: { id: "issue" }, body: { workflowId: "flow" }, auto: true, saveError: "沙箱镜像准备失败" };
+  const artifacts = collectArtifacts({ id: "session", messages: [{ role: "assistant", content: JSON.stringify({ message: "启动未完成", drafts: [draft] }) }] });
+  assert.equal(artifacts[0].source, "启动失败");
+  assert.deepEqual(artifacts[0].draft, draft);
+});
+
 test("mentions replace only the active token and retain the surrounding user text", () => {
   const text = "请参考@排版继续分析";
   const range = mentionAt(text, 6);
@@ -190,10 +197,9 @@ test("every write tool's card shows the chat's project only for project resource
   }
 });
 test("delivery confirmations describe only the workflow chosen by the server", () => {
-  for (const [suffix, range] of [["", "产品、技术"], ["-product", "仅产品"], ["-architecture", "仅技术"],
-    ["-development", "仅开发"], ["-testing", "仅测试"], ["-delivery", "仅验收"]]) {
-    const workflowId = "generic-full-delivery" + suffix;
-    const references = [{ type: "sop", id: workflowId, name: "实际名称" }];
+  for (const [suffix, range] of [["a", "内容审核"], ["b", "原型试用"], ["c", "数据检查"]]) {
+    const workflowId = "custom-" + suffix;
+    const references = [{ type: "sop", id: workflowId, name: "实际名称", executionSummary: range }];
     for (const tool of ["issues_save", "issues_dispatch"]) {
       const body = { title: "完整交付", workflowId, clarification: "明确范围" };
       const draft = { tool, body };

@@ -37,7 +37,8 @@ func TestFirstTurnMentioningAnIssueLinksItAndStarts(t *testing.T) {
 			}
 			issue := tc.issue
 			if issue.WorkflowID != "" {
-				if err := h.repo.PutGenericTemplate(repo.GenericTemplate{Workflow: domain.WorkflowDefinition{ID: issue.WorkflowID, Name: "Generic", AutoSelectSandbox: true}}); err != nil {
+				issue.WorkflowID = "private-bound-loop"
+				if err := h.repo.PutWorkflow(domain.WorkflowDefinition{ID: issue.WorkflowID, Name: "Bound LOOP", ProjectID: "workbench", SandboxProfileID: privateHTTPNativeSandbox(t, h.repo, "workbench")}); err != nil {
 					t.Fatal(err)
 				}
 			}

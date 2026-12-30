@@ -441,7 +441,7 @@ func TestRetryReconnectDistinguishesSOPFromAgent(t *testing.T) {
 			if tc.recover {
 				child := domain.Run{
 					ID: "child-run", WorkflowID: node.SOPWorkflowID, Status: "succeeded",
-					ExecutionContext: domain.TelemetryContext{ParentRunID: run.ID, ParentNodeID: node.ID},
+					ExecutionContext: domain.TelemetryContext{ParentRunID: run.ID, ParentNodeID: node.ID, WorkspaceRunID: run.ID},
 				}
 				if err := s.PutRun(child); err != nil {
 					t.Fatal(err)

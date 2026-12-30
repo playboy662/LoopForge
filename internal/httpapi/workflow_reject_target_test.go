@@ -8,7 +8,6 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
@@ -16,7 +15,7 @@ import (
 // Issue #2: saving or publishing a LOOP refuses a failure route that does
 // not point at an upstream node.
 func TestWorkflowSaveRejectsNonAncestorRejectTo(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}

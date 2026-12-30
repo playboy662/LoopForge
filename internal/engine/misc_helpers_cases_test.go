@@ -279,7 +279,7 @@ func TestNodeOutcomeDecisionAndTransitionBranches(t *testing.T) {
 		t.Fatal("reject-on-failure decision")
 	}
 	agent := domain.WorkflowNode{Type: "agent", RejectTo: "upstream"}
-	if !allowRejectOnFailure(agent, nil, true) || allowRejectOnFailure(agent, errors.New("without a terminal result"), false) || allowRejectOnFailure(agent, runtime.ErrMaxTurns, false) || !allowRejectOnFailure(agent, errors.New("verification gate failed"), false) {
+	if !allowRejectOnFailure(agent, nil, true) || !allowRejectOnFailure(agent, errors.New("verification gate failed"), true) || allowRejectOnFailure(agent, errors.New("without a terminal result"), false) || allowRejectOnFailure(agent, runtime.ErrMaxTurns, false) || allowRejectOnFailure(agent, errors.New("verification gate failed"), false) {
 		t.Fatal("agent reject-on-failure decision")
 	}
 	merged := mergeArtifactContracts(

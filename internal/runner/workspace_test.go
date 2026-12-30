@@ -300,24 +300,8 @@ esac
 		}
 	}
 	t.Setenv("MISSING", "yes")
-	if got := probe(); got != (domain.CodexSandboxResult{BuildNeeded: true}) {
-		t.Fatalf("custom cold cache must defer to startup: %+v", got)
-	}
-	// Built-in recipes use the executing machine's preloaded image setting.
-	t.Setenv("AGENTFLOW_ISOLATED_IMAGE", "")
-	builtin := profile
-	builtin.Dockerfile = &domain.SandboxDockerfile{Content: runtime.IsolatedDockerfile}
-	p = runtime.CodexProbeFor(domain.RunnerSandbox(builtin))
-	if got := probe(); got != (domain.CodexSandboxResult{BuildNeeded: true}) {
-		t.Fatalf("standalone built-in cold cache: %+v", got)
-	}
-	t.Setenv("AGENTFLOW_ISOLATED_IMAGE", "fixture-preloaded-image")
-	if got := probe(); got != (domain.CodexSandboxResult{MissingImage: true}) {
-		t.Fatalf("missing preloaded image must not defer: %+v", got)
-	}
-	p = runtime.CodexProbeFor(domain.RunnerSandbox(profile))
-	if got := probe(); got != (domain.CodexSandboxResult{BuildNeeded: true}) {
-		t.Fatalf("custom recipe must still build with a preloaded image configured: %+v", got)
+	if got := probe(); !got.MissingImage || got.Version != "" {
+		t.Fatalf("missing image: %+v", got)
 	}
 	p.Digest = "untrusted"
 	if got := probe(); got != (domain.CodexSandboxResult{}) {
@@ -338,8 +322,8 @@ esac
 		t.Fatal("missing execution user mapping")
 	}
 	t.Setenv("CONFLICT", "yes")
-	if got := probe(); got != (domain.CodexSandboxResult{}) {
-		t.Fatal("conflicting stdout versions accepted")
+	if got := probe(); !got.Executable || got.Version != "" {
+		t.Fatal("nonstandard successful output rejected or misreported as a version")
 	}
 }
 

@@ -19,6 +19,8 @@ import (
 	"agentflow/internal/domain"
 )
 
+const prototypePath = "design/preview/page.html"
+
 const prototypeScopeFixture = "demo/run-2/run-1/designer"
 
 func prototypeTaskFixture() domain.RunnerTask {
@@ -26,54 +28,74 @@ func prototypeTaskFixture() domain.RunnerTask {
 		Sandbox: &domain.RunnerSandboxSpec{Profile: domain.SandboxProfile{Driver: "docker"}},
 		Invocation: &domain.RunnerInvocation{RunID: "run-2", NodeID: "ui", InvocationID: "run-2--ui-1-1", GateResultPath: ".agentflow/gate-results/run-2--ui/attempt-1.json", LoopProjectID: "demo",
 			Executor: domain.ExecutorDefinition{Kind: "codex"}, Agent: domain.AgentDefinition{ID: "designer", ProjectID: "demo"},
+			Prototype:      &domain.PrototypeBinding{ProjectID: "demo", RunID: "run-2", NodeID: "ui", InvocationID: "run-2--ui-1-1", AgentID: "designer", Path: prototypePath},
 			CodexMCPPolicy: &domain.CodexMCPPolicy{ProjectID: "demo", BrowserVerification: true}}}
 }
 
 func TestPrototypeScope(t *testing.T) {
-	valid := prototypeTaskFixture()
-	if !prototypeAllowed(valid, valid.RunnerID, prototypeScopeFixture) {
-		t.Fatal("approved UI rejected")
+	ctx := WithLoopProjectCredentials(t.Context(), "demo", nil)
+	check := func(v *domain.RunnerInvocation) bool {
+		return prototypeAllowed(ctx, v.InvocationID, v.Executor, v.Agent, InvocationOptions{RunID: v.RunID, NodeID: v.NodeID, Prototype: v.Prototype, CodexMCPPolicy: v.CodexMCPPolicy, DisableBrowser: v.DisableBrowser})
 	}
-	retry := prototypeTaskFixture()
-	retry.Invocation.InvocationID = "run-2--ui-2-1"
-	if prototypeAllowed(retry, valid.RunnerID, prototypeScopeFixture) {
-		t.Fatal("different gate attempt accepted")
-	}
-	retry.Invocation.GateResultPath = ".agentflow/gate-results/run-2--ui/attempt-2.json"
-	if !prototypeAllowed(retry, valid.RunnerID, prototypeScopeFixture) {
-		t.Fatal("new task for approved UI retry rejected")
-	}
-	for _, scope := range []string{"", "*", prototypeScopeFixture + "/", "demo/run-3/run-1/designer", "demo/run-2/run-2/designer", "demo/run-2/run-1/other"} {
-		if prototypeAllowed(valid, valid.RunnerID, scope) {
-			t.Fatal("incorrect scope", scope)
+	for _, node := range []string{"ui", "interaction-draft", "standalone", "nested"} {
+		v := prototypeTaskFixture().Invocation
+		v.NodeID, v.Prototype.NodeID = node, node
+		v.InvocationID, v.Prototype.InvocationID = "task-"+node, "task-"+node
+		if !check(v) {
+			t.Fatal("configured renamed task rejected", node)
 		}
 	}
-	for i, mutate := range []func(*domain.RunnerTask){
-		func(v *domain.RunnerTask) { v.Invocation = nil },
-		func(v *domain.RunnerTask) { v.Invocation.CodexMCPPolicy = nil },
-		func(v *domain.RunnerTask) { v.Invocation.CodexMCPPolicy.BrowserVerification = false },
-		func(v *domain.RunnerTask) { v.Invocation.CodexMCPPolicy.ProjectID = "other" },
-		func(v *domain.RunnerTask) { v.Invocation.LoopProjectID = "other" },
-		func(v *domain.RunnerTask) { v.Invocation.Agent.ProjectID = "other" },
-		func(v *domain.RunnerTask) { v.Invocation.Agent.ID = "other" },
-		func(v *domain.RunnerTask) { v.NodeID = "review" },
-		func(v *domain.RunnerTask) { v.Invocation.NodeID = "review" },
-		func(v *domain.RunnerTask) { v.Invocation.RunID = "other" },
-		func(v *domain.RunnerTask) { v.RunnerID = "other" },
-		func(v *domain.RunnerTask) { v.Provider = "other" },
-		func(v *domain.RunnerTask) { v.Invocation.Executor.Kind = "other" },
-		func(v *domain.RunnerTask) { v.Invocation.DisableBrowser = true },
-		func(v *domain.RunnerTask) { v.Invocation.GateResultPath = "" },
-		func(v *domain.RunnerTask) { v.Invocation.InvocationID = "run-2--ui-../../" },
-		func(v *domain.RunnerTask) { v.Sandbox.Profile.Privileged = true },
-		func(v *domain.RunnerTask) { v.Sandbox.Profile.Driver = "local" },
-		func(v *domain.RunnerTask) { v.Workspace = "runs/other/../run-1/workspace" },
+	for _, kind := range append([]string{"codex", "claude-code", "codebuddy"}, AgentCLIKinds...) {
+		v := prototypeTaskFixture().Invocation
+		v.Executor.Kind = kind
+		if !check(v) {
+			t.Fatal("supported MCP executor rejected", kind)
+		}
+	}
+	for i, mutate := range []func(*domain.RunnerInvocation){
+		func(v *domain.RunnerInvocation) { v.Prototype = nil },
+		func(v *domain.RunnerInvocation) { v.Prototype.ProjectID = "other" },
+		func(v *domain.RunnerInvocation) { v.Prototype.RunID = "other" },
+		func(v *domain.RunnerInvocation) { v.Prototype.NodeID = "other" },
+		func(v *domain.RunnerInvocation) { v.Prototype.AgentID = "other" },
+		func(v *domain.RunnerInvocation) { v.Prototype.InvocationID = "other" },
+		func(v *domain.RunnerInvocation) { v.Prototype.Path = "../other.html" },
+		func(v *domain.RunnerInvocation) {
+			v.InvocationID = "../other"
+			v.Prototype.InvocationID = v.InvocationID
+		},
+		func(v *domain.RunnerInvocation) { v.CodexMCPPolicy.BrowserVerification = false },
+		func(v *domain.RunnerInvocation) { v.DisableBrowser = true },
+		func(v *domain.RunnerInvocation) { v.Executor.Kind = "shell" },
 	} {
-		v := prototypeTaskFixture()
-		mutate(&v)
-		v.Prompt = prototypeScopeFixture + " " + prototypePath
-		if prototypeAllowed(v, valid.RunnerID, prototypeScopeFixture) {
-			t.Fatalf("mutation %d accepted", i)
+		v := prototypeTaskFixture().Invocation
+		mutate(v)
+		if check(v) {
+			t.Fatal("invalid binding accepted", i)
+		}
+	}
+}
+
+func TestPrototypeDomainIdentifiersAndLongChildInvocation(t *testing.T) {
+	for _, role := range []string{"Design-Team", "画图师", strings.Repeat("d", 64)} {
+		for _, node := range []string{"map_preview", "customer-prototype-draft", strings.Repeat("step-", 20)} {
+			v := prototypeTaskFixture().Invocation
+			v.LoopProjectID, v.Prototype.ProjectID, v.Agent.ProjectID = "custom_TEST", "custom_TEST", "custom_TEST"
+			v.CodexMCPPolicy.ProjectID = "custom_TEST"
+			v.Agent.ID, v.Prototype.AgentID = role, role
+			v.RunID = "run-1798603204439349479--" + node
+			v.NodeID, v.Prototype.NodeID = node, node
+			v.InvocationID = v.RunID + "--" + node + "-1-1"
+			v.Prototype.RunID, v.Prototype.InvocationID = v.RunID, v.InvocationID
+			ctx := WithLoopProjectCredentials(t.Context(), "custom_TEST", nil)
+			if !prototypeAllowed(ctx, v.InvocationID, v.Executor, v.Agent, InvocationOptions{RunID: v.RunID, NodeID: v.NodeID, Prototype: v.Prototype, CodexMCPPolicy: v.CodexMCPPolicy}) {
+				t.Fatal(role, node, "rejected")
+			}
+		}
+	}
+	for _, bad := range []string{"", "../other", "a/b", "a\\b", "line\n", "bad\x00", strings.Repeat("a", 4097)} {
+		if prototypeTaskID(bad) {
+			t.Fatal("invalid compound id accepted", bad)
 		}
 	}
 }
@@ -94,10 +116,10 @@ func TestPrototypeVersion(t *testing.T) {
 				}
 			}
 			must(os.MkdirAll(filepath.Dir(file), 0700))
-			f, err := prototypeFile(workspace, nil)
+			f, err := prototypeFile(workspace, nil, "")
 			must(err)
 			defer f.Close()
-			src := prototypeSource{root: f}
+			src := prototypeSource{relative: prototypePath, root: f}
 			if mode == "empty" {
 				must(os.WriteFile(file, nil, 0600))
 			} else if mode != "missing" {
@@ -164,12 +186,12 @@ func TestPrototypeLargeDocument(t *testing.T) {
 	if err := os.Chtimes(file, stamp, stamp); err != nil {
 		t.Fatal(err)
 	}
-	root, err := prototypeFile(dir, nil)
+	root, err := prototypeFile(dir, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	src := prototypeSource{root: root}
+	src := prototypeSource{relative: prototypePath, root: root}
 	received := sha256.New()
 	err = src.read(t.Context(), func(size int64) (io.Writer, error) {
 		if size != int64(len(page)) {
@@ -229,12 +251,12 @@ func sparsePrototype(t testing.TB, size int64) (*prototypeSource, string) {
 	if err != nil || closeErr != nil {
 		t.Fatalf("create fixture: %v / %v", err, closeErr)
 	}
-	root, err := prototypeFile(dir, nil)
+	root, err := prototypeFile(dir, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	return &prototypeSource{root: root}, path
+	return &prototypeSource{relative: prototypePath, root: root}, path
 }
 
 // A receiver on the end of the wire, without access to the workspace. No
@@ -359,8 +381,9 @@ func BenchmarkPrototypeTransfer(b *testing.B) {
 
 func TestPrototypePolicy(t *testing.T) {
 	v := prototypeTaskFixture().Invocation
-	opts := InvocationOptions{RunID: v.RunID, NodeID: "ui", CodexMCPPolicy: v.CodexMCPPolicy, BrowserMCP: &domain.MCPServerDefinition{ID: BrowserMCPServerID, Transport: "http", URL: "http://127.0.0.1:8931/mcp"}}
-	opts.prototype = &domain.MCPServerDefinition{ID: prototypeServer, Transport: "stdio", Command: "python3", Args: []string{"-IBS", "-c", prototypePipe, "test", "one-use-secret"}}
+	opts := InvocationOptions{RunID: v.RunID, NodeID: "ui", Prototype: v.Prototype, CodexMCPPolicy: v.CodexMCPPolicy, BrowserMCP: &domain.MCPServerDefinition{ID: BrowserMCPServerID, Transport: "http", URL: "http://127.0.0.1:8931/mcp"}}
+	opts.prototypeToken = "one-use-secret"
+	opts.prototype = &domain.MCPServerDefinition{ID: prototypeServer, Transport: "stdio", Command: "python3", Args: []string{"-IBS", "-c", prototypePipe, "test", "client"}}
 	compile := func() string {
 		root := t.TempDir()
 		c, err := materializeInvocationForDriver(root, v.InvocationID, v.Executor, v.Agent, domain.AgentAssetBundle{}, opts, "docker")
@@ -392,10 +415,11 @@ func TestPrototypePolicy(t *testing.T) {
 			t.Fatal("missing UI tool or prompt", tool)
 		}
 	}
-	if !strings.Contains(cmd, "再次调用 prototype_open") || !strings.Contains(cmd, "仅最终同版复测") || !strings.Contains(cmd, prototypePath) || !strings.Contains(cmd, "1600") || strings.Contains(cmd, "browser_click") || strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") {
+	if !strings.Contains(cmd, "可选无参 prototype_reload") || !strings.Contains(cmd, "documentId") || !strings.Contains(cmd, "再次调用 prototype_open") || !strings.Contains(cmd, "最终版本回执") || !strings.Contains(cmd, prototypePath) || strings.Contains(cmd, "browser_click") || strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") {
 		t.Fatal("wrong UI policy")
 	}
 	opts.prototype = nil
+	opts.Prototype = nil
 	cmd = compile()
 	if strings.Contains(cmd, prototypeServer) || !strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") || strings.Count(cmd, ".approval_mode=") != 4 {
 		t.Fatal("changed shared browser")
@@ -422,7 +446,6 @@ func TestPrototypeDocker(t *testing.T) {
 		t.Fatal("invalid prototype sandbox image: use a local, pinned image ID")
 	}
 	t.Setenv("AGENTFLOW_BROWSER_IMAGE", image)
-	t.Setenv("LOOPFORGE_PROTOTYPE_SCOPE", prototypeScopeFixture)
 	t.Setenv("AGENTFLOW_BROWSER", "always")
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
 	defer cancel()
@@ -488,6 +511,11 @@ func TestPrototypeDocker(t *testing.T) {
 	run := func(t *testing.T, html string, check func(string, invoke)) {
 		t.Helper()
 		task := prototypeTaskFixture()
+		task.RunID, task.Invocation.RunID, task.Invocation.Prototype.RunID = "run-1798603204439349479", "run-1798603204439349479", "run-1798603204439349479"
+		task.NodeID, task.Invocation.NodeID, task.Invocation.Prototype.NodeID = "customer-prototype-draft", "customer-prototype-draft", "customer-prototype-draft"
+		task.Invocation.InvocationID = task.RunID + "--" + task.NodeID + "-1-1"
+		task.Invocation.Prototype.InvocationID = task.Invocation.InvocationID
+		task.Invocation.Agent.ID, task.Invocation.Prototype.AgentID = "画图师", "画图师"
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -500,14 +528,14 @@ func TestPrototypeDocker(t *testing.T) {
 		if err := os.WriteFile(file, []byte(html), 0600); err != nil {
 			t.Fatal(err)
 		}
-		opts := InvocationOptions{RunID: task.RunID, NodeID: task.NodeID, CodexMCPPolicy: task.Invocation.CodexMCPPolicy, BrowserMCP: &domain.MCPServerDefinition{ID: BrowserMCPServerID}}
-		stop, err := AttachPrototypeBrowser(ctx, box, task, task.RunnerID, &opts)
+		opts := InvocationOptions{RunID: task.RunID, NodeID: task.NodeID, Prototype: task.Invocation.Prototype, CodexMCPPolicy: task.Invocation.CodexMCPPolicy, BrowserMCP: &domain.MCPServerDefinition{ID: BrowserMCPServerID}}
+		stop, err := AttachPrototypeBrowser(ctx, box, task.Invocation.InvocationID, task.Invocation.Executor, task.Invocation.Agent, &opts)
 		if err != nil || stop == nil {
 			t.Fatal("bind", err)
 		}
 		defer stop()
 		m := opts.prototype
-		c := exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", name, m.Command}, m.Args...)...)
+		c := exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", "-e", "LOOPFORGE_PROTOTYPE_TOKEN=" + opts.prototypeToken, name, m.Command}, m.Args...)...)
 		in, err := c.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -539,11 +567,23 @@ func TestPrototypeDocker(t *testing.T) {
 			return res.Result
 		}
 		rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
-		var list struct{ Tools []struct{ Name string } }
+		var list struct {
+			Tools []struct {
+				Name        string
+				InputSchema struct {
+					Properties           map[string]any
+					Required             []string
+					AdditionalProperties bool
+				}
+			}
+		}
 		if json.Unmarshal(rpc("tools/list", map[string]any{}), &list) != nil || len(list.Tools) != len(prototypeTools) {
 			t.Fatal("bad list")
 		}
 		for i, tool := range list.Tools {
+			if tool.Name == "prototype_reload" && (len(tool.InputSchema.Properties) != 0 || len(tool.InputSchema.Required) != 0 || tool.InputSchema.AdditionalProperties) {
+				t.Fatal("reload must have no arguments")
+			}
 			if tool.Name != prototypeTools[i] {
 				t.Fatal("wrong tool", tool.Name)
 			}
@@ -609,13 +649,86 @@ func TestPrototypeDocker(t *testing.T) {
 			call("prototype_screenshot", nil, true)
 			call("prototype_snapshot", nil, true)
 			call("prototype_key", map[string]any{"key": "Control+L"}, false)
-			call("prototype_viewport", map[string]any{"width": 1920}, false)
+			call("prototype_viewport", map[string]any{"width": 1920, "height": 1080}, true)
+			call("prototype_viewport", map[string]any{"width": 4000}, false)
 			call("prototype_click", map[string]any{"selector": "button"}, false)
 			call("prototype_screenshot", map[string]any{"filename": "other"}, false)
 			call("browser_evaluate", map[string]any{"script": "1"}, false)
 		})
 	})
 	// Each subtest uses one task, one Docker relay, one MCP initialization.
+	t.Run("reload", func(t *testing.T) {
+		const html = `<!doctype html><button>Add</button><output></output><script>
+let rows=0
+function show() {
+ document.querySelector("output").textContent = [rows,localStorage.item||"empty",sessionStorage.item||"empty",innerWidth,performance.getEntriesByType("navigation")[0].type].join("/")
+}
+document.querySelector("button").onclick=()=>{rows++;localStorage.item="local";sessionStorage.item="session";show()}
+window.onresize=show
+show()
+</script>`
+		run(t, html, func(file string, call invoke) {
+			var lastRef int
+			verify := func(text, expected string, generation, doc, width int) {
+				t.Helper()
+				var result struct {
+					Generation, DocumentID int
+					VisibleText            string
+					Viewport               struct{ Width int }
+					Controls               []struct{ Ref int }
+				}
+				if json.Unmarshal([]byte(text), &result) != nil || result.Generation != generation || result.DocumentID != doc || result.Viewport.Width != width || !strings.Contains(result.VisibleText, expected) || len(result.Controls) != 1 || result.Controls[0].Ref <= lastRef {
+					t.Fatal(text)
+				}
+				lastRef = result.Controls[0].Ref
+				t.Log(text)
+			}
+			call("prototype_reload", nil, false)
+			verify(call("prototype_open", nil, true), "0/empty/empty/1280/navigate", 1, 1, 1280)
+			call("prototype_reload", map[string]any{"url": "https://prototype.invalid/index.html"}, false)
+			verify(call("prototype_click", map[string]any{"ref": lastRef}, true), "1/local/session/1280/navigate", 1, 1, 1280)
+			stale := lastRef
+			verify(call("prototype_reload", nil, true), "0/local/session/1280/reload", 1, 2, 1280)
+			call("prototype_click", map[string]any{"ref": stale}, false)
+			verify(call("prototype_viewport", map[string]any{"width": 1600}, true), "0/local/session/1600/reload", 1, 2, 1600)
+			verify(call("prototype_click", map[string]any{"ref": lastRef}, true), "1/local/session/1600/reload", 1, 2, 1600)
+			verify(call("prototype_reload", nil, true), "0/local/session/1600/reload", 1, 3, 1600)
+			if err := os.WriteFile(file, []byte(html+"<!--edit-->"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := call("prototype_reload", nil, false); !strings.Contains(got, "prototype_open") {
+				t.Fatal(got)
+			}
+			call("prototype_snapshot", nil, false)
+			verify(call("prototype_open", nil, true), "0/empty/empty/1280/navigate", 2, 1, 1280)
+			verify(call("prototype_reload", nil, true), "0/empty/empty/1280/reload", 2, 2, 1280)
+		})
+	})
+	t.Run("reload_redirect", func(t *testing.T) {
+		run(t, `<body>ok<script>if (sessionStorage.opened) location.reload();sessionStorage.opened="yes"</script>`, func(_ string, call invoke) {
+			call("prototype_open", nil, true)
+			call("prototype_reload", nil, false)
+			call("prototype_snapshot", nil, false)
+			call("prototype_open", nil, true)
+		})
+	})
+	t.Run("during_reload", func(t *testing.T) {
+		run(t, `<body>discard<script>if (sessionStorage.opened) {const end=performance.now()+1200;while(performance.now()<end){}}sessionStorage.opened="yes"</script>`, func(file string, call invoke) {
+			call("prototype_open", nil, true)
+			done := make(chan error, 1)
+			go func() { time.Sleep(350 * time.Millisecond); done <- os.WriteFile(file, []byte(fixture), 0600) }()
+			text := call("prototype_reload", nil, false)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(text, "操作期间") || strings.Contains(text, "discard") {
+				t.Fatal(text)
+			}
+			call("prototype_snapshot", nil, false)
+			call("prototype_open", nil, true)
+			call("prototype_reload", nil, true)
+		})
+	})
 	t.Run("reopen", func(t *testing.T) {
 		run(t, fixture, func(file string, call invoke) {
 			call("prototype_open", nil, true)
@@ -726,11 +839,14 @@ func TestPrototypeDocker(t *testing.T) {
 		})
 	})
 	for name, script := range map[string]string{
-		"file":     "location.href='file:///etc/passwd'",
-		"post":     "let f=document.createElement('form');f.action='https://example.invalid/';f.method='post';document.body.append(f);f.submit()",
-		"loopback": "fetch('http://127.0.0.1:8931/mcp')",
-		"dialog":   "alert(1)",
-		"fetch":    "fetch('https://example.invalid/api')", "frame": "document.body.append(document.createElement('iframe'))", "popup": "open('about:blank')", "navigation": "location.href='https://example.invalid/'", "socket": "new WebSocket('wss://example.invalid/socket')", "hash": "location.hash='other'"} {
+		"self_reload":       "location.reload()",
+		"same_url":          "location.href=location.href",
+		"navigation_reload": "navigation.reload()",
+		"file":              "location.href='file:///etc/passwd'",
+		"post":              "let f=document.createElement('form');f.action='https://example.invalid/';f.method='post';document.body.append(f);f.submit()",
+		"loopback":          "fetch('http://127.0.0.1:8931/mcp')",
+		"dialog":            "alert(1)",
+		"fetch":             "fetch('https://example.invalid/api')", "frame": "document.body.append(document.createElement('iframe'))", "popup": "open('about:blank')", "navigation": "location.href='https://example.invalid/'", "socket": "new WebSocket('wss://example.invalid/socket')", "hash": "location.hash='other'"} {
 		t.Run(name, func(t *testing.T) {
 			run(t, `<button>try</button><script>document.querySelector('button').onclick=()=>{`+script+`}</script>`, func(_ string, call invoke) {
 				call("prototype_open", nil, true)

@@ -60,6 +60,21 @@ test('creating an SOP from a built-in template in the wizard reloads the roles a
   assertAdoptedRolesResolve(app);
 });
 
+test('wizard reuse preserves the existing project copy metadata', async t => {
+  const app = await adoptionApp(t);
+  const existing = {...adoptedCopy({id:'existing-copy',projectId:'project-1'}),name:'Edited locally',description:'Keep this',tags:['local-tag'],disabled:false};
+  app.router.post('/api/workflows/generic-delivery/clone', existing);
+  app.router.get('/api/bootstrap',()=>({...sampleBootstrap(),workflows:[template,existing],agents:[adoptedRole],rules:[adoptedRule]}));
+  app.evaluate('openSOPWizard()');
+  const form = app.document.querySelector('#sopCreateForm');
+  form.elements.name.value='Different name';form.elements.description.value='Different description';
+  await app.evaluate('createSOPFromWizard').call(null,{preventDefault(){},currentTarget:form});
+  assert.equal(app.router.calls.filter(c=>c.method==='PUT'&&c.path==='/api/workflows').length,0);
+  assert.equal(app.evaluate('state.workflow.name'),'Edited locally');
+  assert.equal(app.evaluate('state.workflow.description'),'Keep this');
+  assert.equal(app.evaluate('state.workflow.disabled'),false);
+});
+
 test('duplicating a built-in template from the designer reloads the roles and rules it brought', async t => {
   const app = await adoptionApp(t);
   app.evaluate(`afPrompt=async({defaultValue}={})=>defaultValue||'交付 SOP - 副本'`);

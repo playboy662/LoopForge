@@ -2,12 +2,44 @@ package repo
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"agentflow/internal/domain"
 )
+
+func TestWorkflowReviewDocumentsRoundTrip(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	w := domain.WorkflowDefinition{ID: "review-documents", Name: "原件审核", AutoSelectSandbox: true, Status: "draft", Nodes: []domain.WorkflowNode{
+		{ID: "writer", Type: "script", ArtifactOutputs: []domain.ArtifactContract{{Name: "design", Path: "draft/技术方案.md", MediaType: "text/markdown"}, {Name: "ddl", Path: "draft/建表.sql", MediaType: "text/plain"}}},
+		{ID: "review", Type: "approval", ReviewSource: "writer", ReviewDocuments: []domain.WorkflowArtifactRef{{NodeID: "writer", Name: "design"}, {NodeID: "writer", Name: "ddl"}}},
+	}, Edges: []domain.WorkflowEdge{{Source: "writer", Target: "review", When: "success"}}}
+	if err := s.PutWorkflow(w); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := s.Workflow(w.ID)
+	if !ok || !reflect.DeepEqual(got.Nodes[1].ReviewDocuments, w.Nodes[1].ReviewDocuments) {
+		t.Fatal("project save lost ordered review originals")
+	}
+	w.ID = "generic-review-documents"
+	if err := s.PutGenericTemplate(GenericTemplate{Workflow: w}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok = s.Workflow(w.ID)
+	if !ok || !reflect.DeepEqual(got.Nodes[1].ReviewDocuments, w.Nodes[1].ReviewDocuments) {
+		t.Fatal("template save lost ordered review originals")
+	}
+	got.Nodes[1].ReviewDocuments[0].Name = "undeclared"
+	if _, err := s.UpdateGenericWorkflow(got); err == nil {
+		t.Fatal("template update accepted undeclared output")
+	}
+}
 
 func TestWorkflowOptimisticRevisionPreventsLostUpdate(t *testing.T) {
 	s, err := OpenTest()

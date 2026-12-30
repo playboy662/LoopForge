@@ -102,6 +102,7 @@ func (h *assistantHandlers) workbenchReference(ref domain.AssistantReference, pr
 		}
 		v = v.LocalizedTemplate(lang)
 		ref.Name = v.Name
+		ref.RequiresIssue, ref.ExecutionSummary = v.RequiresIssue, v.ExecutionSummary
 		roleKB := map[string]bool{}
 		for _, n := range v.Nodes {
 			if n.Type == "agent" && n.AgentID != "" {
@@ -166,6 +167,9 @@ func (h *assistantHandlers) accessibleWorkbenchReference(c *gin.Context, userID 
 	case "issue":
 		if v, ok := h.repo.Issue(ref.ID); ok {
 			project = v.ProjectID
+		}
+		if currentProject == "" || project != currentProject {
+			return ref, "", errForeignReference
 		}
 	case "run":
 		if v, ok := h.repo.RunState(ref.ID); ok {
@@ -331,7 +335,7 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 		return resolved
 	}
 	roleAvailable := func(role domain.AgentDefinition) bool {
-		return !role.Disabled && h.repo.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, req.ProjectID) == nil
+		return !role.Disabled && h.repo.ValidateProjectPrivateAsset("agents", role.ID, req.ProjectID) == nil && h.repo.ValidateAgentAssetsEnabled(role, domain.AgentDefinition{}, req.ProjectID) == nil
 	}
 	// Make project roles available for explicit or enabled proactive dispatch.
 	// Shared roles join once mentioned.
@@ -351,12 +355,12 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 			if i != len(req.Messages)-1 {
 				// Shared roles and skills mentioned earlier stay available for follow-ups.
 				if ref.Type == "agent" {
-					if role, ok := h.repo.Agent(ref.ID); ok && req.ProjectID != "" && (role.ProjectID == req.ProjectID || role.Shared) && (req.RunID != "" || roleAvailable(role)) {
+					if role, ok := h.repo.Agent(ref.ID); ok && req.ProjectID != "" && (req.RunID != "" || domain.CatalogPrivate(role.ProjectID, role.Shared, req.ProjectID)) && (req.RunID != "" || roleAvailable(role)) {
 						addRole(role)
 					}
 				}
 				if ref.Type == "skill" {
-					if skill, ok := h.repo.Skill(ref.ID); ok && !skill.Disabled && (req.ProjectID == "" || skill.ProjectID == req.ProjectID || skill.Shared) {
+					if skill, ok := h.repo.Skill(ref.ID); ok && !skill.Disabled && (req.RunID != "" || domain.CatalogPrivate(skill.ProjectID, skill.Shared, req.ProjectID)) {
 						addSkill(skill)
 					}
 				}
@@ -375,6 +379,14 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 				r, ok := h.repo.RunState(req.RunID)
 				if !ok || !h.taskReferenceAllowed(r, ref.Type, ref.ID) {
 					return fmt.Errorf("只能引用当前任务的角色、需求、LOOP 和仓库")
+				}
+			}
+			if req.RunID == "" {
+				kind := map[string]string{"agent": "agents", "skill": "skills", "sop": "workflows"}[ref.Type]
+				if kind != "" {
+					if err := h.repo.ValidateProjectPrivateAsset(kind, ref.ID, req.ProjectID); err != nil {
+						return err
+					}
 				}
 			}
 			canonical, text, err := h.accessibleWorkbenchReference(c, user.ID, ref, req.ProjectID)
@@ -426,7 +438,7 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 				}
 				if req.ProjectID != "" {
 					if issue, ok := h.repo.Issue(ref.ID); ok && issue.ProjectID == req.ProjectID && issue.WorkflowID != "" {
-						if wf, ok := h.repo.Workflow(issue.WorkflowID); ok && (wf.Generic || wf.ProjectID == req.ProjectID || wf.Shared) {
+						if wf, ok := h.repo.Workflow(issue.WorkflowID); ok && (req.RunID != "" || engine.ValidateWorkflowEnabledForProject(h.repo, wf, req.ProjectID, req.language) == nil) {
 							issueSOPs = append(issueSOPs, wf.LocalizedTemplate(req.language))
 						}
 					}
@@ -474,7 +486,7 @@ func (h *assistantHandlers) buildWorkbenchContext(c *gin.Context, req *assistant
 	var boundSkills []domain.SkillDefinition
 	for _, id := range prefs.Skills {
 		// A project's skills stay inside its conversations.
-		if skill, ok := h.repo.Skill(id); ok && !skill.Disabled && (skill.Shared || (req.ProjectID != "" && skill.ProjectID == req.ProjectID)) {
+		if skill, ok := h.repo.Skill(id); ok && !skill.Disabled && domain.CatalogPrivate(skill.ProjectID, skill.Shared, req.ProjectID) {
 			addSkill(skill)
 			boundSkills = append(boundSkills, skill)
 		}
@@ -673,7 +685,7 @@ func (h *assistantHandlers) resolveMentionedKnowledgeRefs(userID int64, projectI
 		switch ref.Type {
 		case "agent":
 			ag, ok := h.repo.Agent(ref.ID)
-			if !ok || !allowed(ag.ProjectID, ag.Shared) {
+			if !ok || !allowed(ag.ProjectID, ag.Shared) || h.repo.ValidateProjectPrivateAsset("agents", ag.ID, projectID) != nil {
 				continue
 			}
 			if ag.KnowledgeBase {
@@ -681,7 +693,7 @@ func (h *assistantHandlers) resolveMentionedKnowledgeRefs(userID int64, projectI
 			}
 		case "sop":
 			wf, ok := h.repo.Workflow(ref.ID)
-			if !ok || !(wf.Generic || allowed(wf.ProjectID, wf.Shared)) {
+			if !ok || engine.ValidateWorkflowEnabledForProject(h.repo, wf, projectID, locale.Chinese) != nil {
 				continue
 			}
 			addSOPKnowledge(wf)
@@ -691,7 +703,7 @@ func (h *assistantHandlers) resolveMentionedKnowledgeRefs(userID int64, projectI
 				continue
 			}
 			wf, ok := h.repo.Workflow(issue.WorkflowID)
-			if !ok || !(wf.Generic || allowed(wf.ProjectID, wf.Shared)) {
+			if !ok || engine.ValidateWorkflowEnabledForProject(h.repo, wf, projectID, locale.Chinese) != nil {
 				continue
 			}
 			addSOPKnowledge(wf)
@@ -748,6 +760,16 @@ func equalKnowledgeRefSlice(a, b []domain.KnowledgeRef) bool {
 	return true
 }
 
+// Picker metadata is separate from persisted message references. Historical
+// context resolution keeps its existing behavior when a LOOP is retired.
+type workbenchReferenceOption struct {
+	domain.AssistantReference
+	Generic  bool   `json:"generic,omitempty"`
+	Shared   bool   `json:"shared,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+}
+
 func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 	u, ok := h.requestUser(c.Request, true)
 	if !ok {
@@ -760,6 +782,19 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 		return
 	}
 	out := []domain.AssistantReference{}
+	workflowOptions := map[string]workbenchReferenceOption{}
+	options := func(refs []domain.AssistantReference) []workbenchReferenceOption {
+		items := make([]workbenchReferenceOption, 0, len(refs))
+		for _, ref := range refs {
+			item := workflowOptions[ref.ID]
+			if ref.Type != "sop" {
+				item = workbenchReferenceOption{}
+			}
+			item.AssistantReference = ref
+			items = append(items, item)
+		}
+		return items
+	}
 	var task *domain.Run
 	if runID := strings.TrimSpace(c.Query("runId")); runID != "" {
 		r, exists := h.repo.RunState(runID)
@@ -780,6 +815,12 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 		projectNames[p.ID] = p.Name
 	}
 	add := func(kind, id, name, objectProject string, shared bool) {
+		if kind == "issue" && (project == "" || objectProject != project) {
+			return
+		}
+		if task == nil && (kind == "agent" || kind == "sop" || kind == "skill") && !domain.CatalogPrivate(objectProject, shared, project) {
+			return
+		}
 
 		if objectProject != "" && !allowedProjects[objectProject] {
 			return
@@ -800,7 +841,13 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 		if q != "" && !(kind == "sop" && listWorkflows) && !strings.Contains(strings.ToLower(name+" "+id+" "+projectNames[objectProject]), q) {
 			return
 		}
-		out = append(out, domain.AssistantReference{Type: kind, ID: id, Name: name, ProjectID: objectProject, ProjectName: projectNames[objectProject]})
+		ref := domain.AssistantReference{Type: kind, ID: id, Name: name, ProjectID: objectProject, ProjectName: projectNames[objectProject]}
+		if kind == "sop" {
+			if wf, ok := h.repo.Workflow(id); ok {
+				ref.RequiresIssue, ref.ExecutionSummary = wf.RequiresIssue, wf.ExecutionSummary
+			}
+		}
+		out = append(out, ref)
 	}
 	// A typed lookup (the confirmation card names one LOOP, repository or
 	// target at a time) reads only that kind's table.
@@ -815,9 +862,10 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 	}
 	if wants("sop") {
 		for _, v := range h.repo.Workflows() {
-			if task == nil && v.Disabled {
+			if task == nil && (v.Disabled || v.Status == "archived") {
 				continue
 			}
+			workflowOptions[v.ID] = workbenchReferenceOption{Generic: v.Generic, Shared: v.Shared, Status: v.Status, Disabled: v.Disabled}
 			add("sop", v.ID, v.Name, v.ProjectID, v.Shared || v.Generic)
 		}
 	}
@@ -857,10 +905,10 @@ func (h *assistantHandlers) workbenchReferences(c *gin.Context) {
 	if global {
 		offset, _ := strconv.Atoi(c.Query("offset"))
 		items, next := pageAssistantReferences(out, offset, workbenchReferencePageSize)
-		c.JSON(200, gin.H{"items": items, "nextOffset": next})
+		c.JSON(200, gin.H{"items": options(items), "nextOffset": next})
 		return
 	}
-	c.JSON(200, out)
+	c.JSON(200, options(out))
 }
 
 // workflowKindQuery reports whether a lowercased reference query names the

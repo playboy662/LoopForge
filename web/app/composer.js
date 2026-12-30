@@ -171,10 +171,11 @@ function fillReqWorkflow(preferred){
   const opts=runnableWorkflowOptions();
   const moduleName=$('#reqModuleSelect')?.value;
   const recommended=moduleName&&currentProject()?.businessModules?.find(m=>m.name===moduleName)?.workflowId;
-  const preferredId=String(preferred||recommended||select.value||'').trim();
+  const explicit=preferred!==undefined&&preferred!==null;
+  const preferredId=String(explicit?preferred:(select.value||recommended||'')).trim();
   // Keep a missing draft or module choice explicit instead of switching to full delivery.
   const available=opts.some(w=>w.id===preferredId);
-  const needsChoice=!available&&(preferredId||retainedTemplate(currentProject()?.workflowId));
+  const needsChoice=!available&&(explicit||preferredId);
   const fallback=defaultSOPForIssue({projectId:state.projectFilter,kind:'requirement'});
   const selected=available?preferredId:!needsChoice&&opts.some(w=>w.id===fallback)?fallback:'';
   const placeholder=!selected&&opts.length?`<option value="" disabled selected>${lfT('请手动选择可用 LOOP','Choose an available LOOP')}</option>`:'';
@@ -526,7 +527,7 @@ function applyRequirementComposerDraft(raw){
   if(Array.isArray(raw.repoIds))setReqRepositoryIds(raw.repoIds);
   const baseBranch=$('#reqBaseBranch');if(baseBranch)baseBranch.value=baseBranch.disabled?'':(raw.baseBranch||'');
   renderReqRepoChip();
-  fillReqWorkflow(raw.workflowId||raw.playbookId);
+  fillReqWorkflow(raw.workflowId??raw.playbookId);
   renderReqDelivery();
   const title=$('#reqTitle');if(title)title.value=typeof raw.title==='string'?raw.title:'';
   const input=$('#chatInput');if(input)input.value=raw.input||'';

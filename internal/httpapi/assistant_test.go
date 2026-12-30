@@ -121,7 +121,7 @@ func assistantBatchJSON(n int) string {
 }
 
 func TestAssistantAuthenticationAndCredentialIsolation(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,8 @@ func TestAssistantAuthenticationAndCredentialIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.PutProject(domain.Project{ID: "p", Name: "P", GitToken: "project-secret"}); err != nil {
+	alice, _ := st.UserByLoginName("alice")
+	if err := st.PutProject(domain.Project{ID: "p", Name: "P", OwnerID: alice.ID, GitToken: "project-secret"}); err != nil {
 		t.Fatal(err)
 	}
 	h := &assistantHandlers{deps: &deps{repo: st}, generate: func(ctx context.Context, prompt string, u domain.User) (string, error) {

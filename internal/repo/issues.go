@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -206,6 +207,10 @@ func (r *IssuesRepo) CreateDefectIssue(ctx context.Context, issue domain.Issue, 
 // ReserveIssueDispatch holds the issue row lock through task reservation so
 // dispatch and the final delete cannot both succeed.
 func (r *IssuesRepo) ReserveIssueDispatch(task domain.Task) (domain.Task, bool, error) {
+	return r.reserveIssueDispatch(task, nil)
+}
+
+func (r *IssuesRepo) reserveIssueDispatch(task domain.Task, guard func(*gorm.DB) error) (domain.Task, bool, error) {
 	var stored domain.Task
 	var created bool
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
@@ -221,6 +226,37 @@ func (r *IssuesRepo) ReserveIssueDispatch(task domain.Task) (domain.Task, bool, 
 			var existing taskRow
 			err := tx.Select("id").Where("issue_id = ?", task.IssueID).Take(&existing).Error
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if task.RetryOfTaskID != "" {
+			var rows []taskRow
+			if err := tx.Where("issue_id = ?", task.IssueID).Order("created_at DESC, id DESC").Find(&rows).Error; err != nil {
+				return err
+			}
+			latest := ""
+			for _, row := range rows {
+				var current domain.Task
+				if err := json.Unmarshal(row.Payload, &current); err != nil {
+					return err
+				}
+				if current.WorkflowID != task.WorkflowID {
+					continue
+				}
+				if latest == "" {
+					latest = current.ID
+				}
+				if current.ID == task.RetryOfTaskID && (current.Status != "failed" || current.RunID != "" || current.StartFailure == nil || current.DispatchInput == nil || current.ScheduleJobID != "" || current.DispatchMode == "scheduled" || (current.TriggerOrigin != "" && current.TriggerOrigin != "manual" && current.TriggerOrigin != "manual_run")) {
+					return ErrIssueRecoveryStale
+				}
+				if current.Status == "queued" || current.Status == "dispatched" || current.Status == "running" {
+					return ErrIssueRecoveryStale
+				}
+			}
+			if latest != task.RetryOfTaskID || guard == nil {
+				return ErrIssueRecoveryStale
+			}
+			if err := guard(tx); err != nil {
 				return err
 			}
 		}
@@ -462,7 +498,7 @@ func (r *IssuesRepo) projectWorkflowID(projectID string) string {
 		return ""
 	}
 	if p, ok := payloadOne[domain.Project](r.DB, "projects", projectID); ok {
-		return strings.TrimSpace(p.WorkflowID)
+		return r.catalog.AvailableDefaultWorkflowID(projectID, p.WorkflowID, requirementWorkflowID)
 	}
 	return ""
 }
@@ -472,11 +508,7 @@ func (r *IssuesRepo) projectIssueWorkflowID(projectID string) string {
 	if id == "" {
 		return ""
 	}
-	if wf, ok := payloadOne[domain.WorkflowDefinition](r.DB, "workflows", id); ok &&
-		(wf.ProjectID == projectID || wf.ProjectID == "" || wf.Shared) && !wf.Disabled && wf.Status == "published" {
-		return id
-	}
-	return ""
+	return r.catalog.AvailableDefaultWorkflowID(projectID, id)
 }
 
 func (r *IssuesRepo) IssueHasTask(issueID string) bool {

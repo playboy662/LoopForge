@@ -16,7 +16,7 @@ import (
 // draft. A LOOP the model saves without projectId must still land in the
 // chat's project, or it never shows up in that project's LOOP templates.
 func TestAssistantDirectSaveKeepsTheChatProject(t *testing.T) {
-	st, err := repo.OpenTest()
+	st, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestAssistantDirectSaveKeepsExistingAssetProject(t *testing.T) {
 
 	// A new asset still lands in the chat's project.
 	save(assistantMCPCall{Tool: "workflows_save", Body: map[string]any{
-		"id": "wf-new-b", "name": "项目 B 新建", "sandboxProfileId": repo.TestNativeSandboxID,
+		"id": "wf-new-b", "name": "项目 B 新建", "sandboxProfileId": privateHTTPNativeSandbox(t, st, "proj-b"),
 	}})
 	if wf, ok := st.Workflow("wf-new-b"); !ok || wf.ProjectID != "proj-b" {
 		t.Fatalf("new LOOP from project B chat = %+v", wf)
@@ -143,7 +143,7 @@ func TestAssistantDirectSaveKeepsExistingAssetProject(t *testing.T) {
 	// save handler goes by body.id, so the target is looked up the same way.
 	save(assistantMCPCall{Tool: "workflows_save", Arguments: map[string]any{
 		"path": map[string]any{"id": "wf-new-path"},
-		"body": map[string]any{"id": "wf-new-path", "name": "带 path.id 新建", "sandboxProfileId": repo.TestNativeSandboxID},
+		"body": map[string]any{"id": "wf-new-path", "name": "带 path.id 新建", "sandboxProfileId": privateHTTPNativeSandbox(t, st, "proj-b")},
 	}})
 	if wf, ok := st.Workflow("wf-new-path"); !ok || wf.ProjectID != "proj-b" {
 		t.Fatalf("new LOOP saved with path.id = %+v", wf)

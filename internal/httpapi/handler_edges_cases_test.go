@@ -639,6 +639,7 @@ func TestAssistantTaskGenerationAndWriterBranches(t *testing.T) {
 	_ = st.PutProject(domain.Project{ID: projectID, Name: "P"})
 	_ = st.PutUser(domain.User{LoginName: "cva-r3-task", CodeBuddyAPIKey: "key"})
 	user, _ := st.UserByLoginName("cva-r3-task")
+	joinScheduledProject(t, st, projectID, user.ID)
 	h := &assistantHandlers{deps: &deps{repo: st}}
 
 	task := assistantTask{ID: "cva-r3-empty", Name: "Empty", Prompt: "P", ProjectID: projectID, Enabled: true, IntervalSec: 60}
@@ -1171,7 +1172,7 @@ func TestRunnerAdditionalSuccessAndDecodePaths(t *testing.T) {
 }
 
 func TestCatalogWorkflowOperations(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	const sandboxID = "cvb-r2-ops-sandbox"
 	if err := f.s.PutSandbox(domain.SandboxProfile{ID: sandboxID, Name: "Ops sandbox", ProjectID: "platform", Driver: "native"}); err != nil {
 		t.Fatal(err)
@@ -1202,7 +1203,7 @@ func TestCatalogWorkflowOperations(t *testing.T) {
 		{http.MethodGet, "/api/workflows/" + wf.ID + "/revisions/" + revisions[0].ID, nil, http.StatusOK},
 		{http.MethodGet, "/api/workflows/" + wf.ID + "/revisions/missing", nil, http.StatusNotFound},
 		{http.MethodPost, "/api/workflows/" + wf.ID + "/clone", map[string]any{}, http.StatusBadRequest},
-		{http.MethodPost, "/api/workflows/" + wf.ID + "/clone", map[string]any{"id": "cvb-r2-clone", "name": "Clone"}, http.StatusCreated},
+		{http.MethodPost, "/api/workflows/" + wf.ID + "/clone", map[string]any{"id": "cvb-r2-clone", "name": "Clone", "projectId": "platform"}, http.StatusCreated},
 		{http.MethodPost, "/api/workflows/" + wf.ID + "/publish", nil, http.StatusOK},
 	}
 	for _, tc := range cases {

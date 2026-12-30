@@ -10,8 +10,12 @@ import (
 )
 
 func TestDispatchEarlyErrorsAndHandoff(t *testing.T) {
-	f := cvBNewHTTPFixture(t)
+	f := cvBNewPrivateHTTPFixture(t)
 	d := &deps{repo: f.s, engine: f.e}
+	wf := domain.WorkflowDefinition{ID: "dispatch-errors", Name: "Dispatch errors", ProjectID: "platform", Status: "published", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{{ID: "approve", Type: "approval"}}}
+	if err := f.s.PutWorkflow(wf); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := dispatchIssue(d, dispatchRequest{IssueID: "missing"}); cvBHTTPStatusRound2(err) != http.StatusNotFound {
 		t.Fatalf("missing issue = %v", err)
 	}
@@ -30,7 +34,7 @@ func TestDispatchEarlyErrorsAndHandoff(t *testing.T) {
 		t.Fatal("ownerless issue dispatched")
 	}
 	invalidRepo := domain.Issue{ID: "cvb-r2-invalid-repo", ProjectID: "platform", Title: "Bad repo", Status: "todo",
-		Kind: "bug", AssigneeUserID: f.user.ID, WorkflowID: "default", RepositoryIDs: []string{"missing"}}
+		Kind: "bug", AssigneeUserID: f.user.ID, WorkflowID: wf.ID, RepositoryIDs: []string{"missing"}}
 	if err := f.s.PutIssue(invalidRepo); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +46,15 @@ func TestDispatchEarlyErrorsAndHandoff(t *testing.T) {
 	if err := f.s.PutProject(domain.Project{ID: "cvb-r2-owned", Name: "Owned", OwnerID: f.user.ID}); err != nil {
 		t.Fatal(err)
 	}
+	setTestDispatchRepository(t, f.s, "cvb-r2-owned")
+	f.e.ConfigureExecution("", "", 0, false)
+	wf.ID, wf.ProjectID = "owned-dispatch-errors", "cvb-r2-owned"
+	wf.SandboxProfileID = privateHTTPNativeSandbox(t, f.s, wf.ProjectID)
+	if err := f.s.PutWorkflow(wf); err != nil {
+		t.Fatal(err)
+	}
 	unassigned := domain.Issue{ID: "cvb-r2-unassigned", ProjectID: "cvb-r2-owned", Title: "Unassigned", Status: "todo",
-		Kind: "bug", WorkflowID: "default", RepositoryIDs: []string{"missing"}}
+		Kind: "bug", WorkflowID: wf.ID}
 	if err := f.s.PutIssue(unassigned); err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +64,10 @@ func TestDispatchEarlyErrorsAndHandoff(t *testing.T) {
 	if stored, _ := f.s.Issue(unassigned.ID); stored.AssigneeUserID != 0 {
 		t.Fatalf("precondition: legacy issue assignee = %d", stored.AssigneeUserID)
 	}
-	if _, err := dispatchIssue(d, dispatchRequest{IssueID: unassigned.ID}); cvBHTTPStatusRound2(err) != http.StatusBadRequest {
-		t.Fatalf("unassigned issue with invalid repository = %v", err)
+	if task, err := dispatchIssue(d, dispatchRequest{IssueID: unassigned.ID}); err != nil {
+		t.Fatalf("unassigned issue with valid approval workflow = %v", err)
+	} else {
+		t.Cleanup(func() { _ = f.e.Cancel(task.RunID) })
 	}
 	if stored, ok := f.s.Issue(unassigned.ID); !ok || stored.AssigneeUserID != f.user.ID {
 		t.Fatalf("dispatch assignee = %+v (found=%v), want project owner %d", stored.AssigneeUserID, ok, f.user.ID)
