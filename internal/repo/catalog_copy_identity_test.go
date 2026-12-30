@@ -245,11 +245,13 @@ func TestCatalogCopySevenGraphReceiptsMatchActualNewAndReusedAssets(t *testing.T
 		reused += result.Reused
 		if result.Dependencies == 49 && result.Reused == 0 {
 			first++
-		} else if result.Dependencies != 0 || result.Reused != 50 {
+		} else if result.Dependencies != 0 || result.Reused != 1 {
 			t.Fatalf("repeat receipt: %+v", result)
 		}
 	}
-	if count()-before != 50 || newDependencies != 49 || reused != 150 || first != 1 {
+	// Reusing the root preserves its existing graph without revisiting or
+	// recounting descendants, exactly like every other ordinary catalog copy.
+	if count()-before != 50 || newDependencies != 49 || reused != 3 || first != 1 {
 		t.Fatalf("inserted=%d deps=%d reused=%d first=%d", count()-before, newDependencies, reused, first)
 	}
 	if err := s.PutRule(domain.RuleDefinition{ID: "mixed-bundle-rule", Name: "Independent", Shared: true}); err != nil {
@@ -260,7 +262,7 @@ func TestCatalogCopySevenGraphReceiptsMatchActualNewAndReusedAssets(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Count != 2 || result.Dependencies != 0 || result.Reused != 50 || count()-before != 1 {
+	if result.Count != 2 || result.Dependencies != 0 || result.Reused != 1 || count()-before != 1 {
 		t.Fatalf("mixed receipt: %+v inserted=%d", result, count()-before)
 	}
 }

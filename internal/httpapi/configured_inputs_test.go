@@ -71,6 +71,12 @@ func TestConfiguredInputsPublishedReviewAndExecutionHTTP(t *testing.T) {
 	batch := producer.Nodes["check-originals"].ReviewBatch
 	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/runs/"+producer.ID+"/approve", domain.HumanDecision{NodeID: "authorize-note", Expected: &domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: batch.Files}}, 200)
 	producer = waitRun(source.ID, "succeeded")
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		stored, _ := f.s.Issue(issue.ID)
+		if stored.DeliveryLocked() {
+			break
+		}
+	}
 	// Reopen through the normal issue update; a completed work item cannot
 	// dispatch another stage until its owner explicitly reopens it.
 	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/issues/"+issue.ID+"/reopen", nil, 200)

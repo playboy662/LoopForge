@@ -3,20 +3,17 @@ package repo
 import (
 	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"sort"
-	"strings"
 	"time"
 
 	"agentflow/internal/domain"
 	"gorm.io/gorm"
 )
 
-const DualRepoBundle = "8307324a24bb2bd20a0baa3f443fb30285a9e96cab7803a36377baef2585b1ed"
+const DualRepoBundle = "b942b727f538d6c1dcc939a28ed1ec8fa0b1a60b7a480445a5039c6f04e0d594"
 const DualRepoFull = "generic-dualrepo-full"
 
 // This is an explicit administrator installation, never a startup seed. The
@@ -28,7 +25,7 @@ var dualRepoFiles embed.FS
 
 type dualRepoPackage struct {
 	Templates []GenericTemplate
-	Sandbox   domain.SandboxProfile
+	Sandboxes []domain.SandboxProfile
 }
 
 func IsDualRepo(w domain.WorkflowDefinition) bool {
@@ -51,12 +48,18 @@ func ReleasedDualRepoWorkflow(id string) (domain.WorkflowDefinition, error) {
 }
 
 func loadDualRepoPackage(files fs.FS) (dualRepoPackage, error) {
+	return loadTemplatePackage(files, DualRepoBundle)
+}
+
+// The trusted digest is supplied by the installed release, never by a request.
+// Manifest order and declared references determine the package shape.
+func loadTemplatePackage(files fs.FS, expectedDigest string) (dualRepoPackage, error) {
 	var result dualRepoPackage
 	raw, err := fs.ReadFile(files, "manifest.json")
 	if err != nil {
 		return result, err
 	}
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != DualRepoBundle {
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != expectedDigest {
 		return result, errors.New("内置包清单摘要不匹配")
 	}
 	var manifest struct {
@@ -88,7 +91,13 @@ func loadDualRepoPackage(files fs.FS) (dualRepoPackage, error) {
 	}
 	byID := map[string]GenericTemplate{}
 	allFiles := map[string][]SkillFileInput{}
+	seenAssets := map[string]bool{}
 	for _, a := range manifest.Assets {
+		key := a.Kind + "/" + a.ID
+		if a.ID == "" || seenAssets[key] {
+			return result, errors.New("内置资产标识为空或重复")
+		}
+		seenAssets[key] = true
 		switch a.Kind {
 		case "skills":
 			var total int64
@@ -123,9 +132,17 @@ func loadDualRepoPackage(files fs.FS) (dualRepoPackage, error) {
 				return result, err
 			}
 			if a.Kind == "sandboxes" {
-				if err := json.Unmarshal(b, &result.Sandbox); err != nil {
+				var sandbox domain.SandboxProfile
+				if err := json.Unmarshal(b, &sandbox); err != nil {
 					return result, err
 				}
+				if sandbox.ID != a.ID {
+					return result, errors.New("内置沙箱标识不匹配")
+				}
+				if err := domain.ValidateSandboxAssets(sandbox); err != nil {
+					return result, err
+				}
+				result.Sandboxes = append(result.Sandboxes, sandbox)
 				continue
 			}
 			var t GenericTemplate
@@ -135,20 +152,23 @@ func loadDualRepoPackage(files fs.FS) (dualRepoPackage, error) {
 			if t.Workflow.ID != a.ID {
 				return result, errors.New("内置流程标识不匹配")
 			}
-			t.Workflow.BuiltinOrigin = &domain.BuiltinOrigin{Bundle: DualRepoBundle, Source: a.ID}
+			t.Workflow.BuiltinOrigin = &domain.BuiltinOrigin{Bundle: expectedDigest, Source: a.ID}
 			byID[a.ID] = t
 		default:
 			return result, errors.New("不支持的内置资产类型")
 		}
 	}
-	if len(byID) != 7 || len(allFiles) != 34 || result.Sandbox.ID != "generic-dualrepo-java21-node22" {
+	if len(byID) == 0 || len(manifest.Order) != len(byID) {
 		return result, errors.New("内置包不完整")
 	}
+	ordered := map[string]bool{}
 	for _, id := range manifest.Order {
 		t, ok := byID[id]
-		if !ok {
+		if !ok || ordered[id] {
 			return result, errors.New("内置包顺序无效")
 		}
+		ordered[id] = true
+		t.Sandboxes = append([]domain.SandboxProfile(nil), result.Sandboxes...)
 		t.SkillFiles = map[string][]SkillFileInput{}
 		for _, s := range t.Skills {
 			ff, ok := allFiles[s.ID]
@@ -190,7 +210,7 @@ func (r *CatalogRepo) installDualRepoTemplates(p dualRepoPackage) error {
 				return fmt.Errorf("内置ID已被项目流程占用：%s", t.Workflow.ID)
 			}
 			if old, ok := catalog.GenericTemplateByWorkflow(t.Workflow.ID); ok {
-				if !IsDualRepo(old.Workflow) {
+				if old.Workflow.BuiltinOrigin == nil || t.Workflow.BuiltinOrigin == nil || *old.Workflow.BuiltinOrigin != *t.Workflow.BuiltinOrigin {
 					return fmt.Errorf("内置ID冲突：%s", t.Workflow.ID)
 				}
 				continue
@@ -213,255 +233,4 @@ func (r *CatalogRepo) installDualRepoTemplates(p dualRepoPackage) error {
 		}
 		return nil
 	})
-}
-
-// remapDualRepo rewrites structured references and references inside role
-// prompts/scripts, including skill mount names. JSON is decoded before any
-// replacement, so quotes, escaping and executable text remain intact.
-func remapDualRepo[T any](input T, ids map[string]string) T {
-	keys := make([]string, 0, len(ids))
-	for k := range ids {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
-	pairs := []string{}
-	for _, k := range keys {
-		pairs = append(pairs, k, ids[k])
-	}
-	replacer := strings.NewReplacer(pairs...)
-	var visit func(any) any
-	visit = func(v any) any {
-		switch x := v.(type) {
-		case string:
-			return replacer.Replace(x)
-		case []any:
-			for i := range x {
-				x[i] = visit(x[i])
-			}
-			return x
-		case map[string]any:
-			out := map[string]any{}
-			for k, v := range x {
-				out[replacer.Replace(k)] = visit(v)
-			}
-			return out
-		default:
-			return v
-		}
-	}
-	var value any
-	_ = json.Unmarshal(mustJSON(input), &value)
-	var out T
-	_ = json.Unmarshal(mustJSON(visit(value)), &out)
-	return out
-}
-
-// CopyDualRepoTemplates makes one independent project group. Locking the
-// project serializes same-project copies across engines. A repeated request
-// returns the existing root, preserving every subsequent local edit.
-func (r *CatalogRepo) CopyDualRepoTemplates(id, name, owner, projectID string) (domain.WorkflowDefinition, error) {
-	var result domain.WorkflowDefinition
-	p, err := releasedDualRepoPackage()
-	if err != nil {
-		return result, err
-	}
-	err = r.DB.Transaction(func(tx *gorm.DB) error {
-		catalog := *r
-		catalog.deps = &deps{DB: tx}
-		if err := r.projects.lockProjectInTx(tx, projectID); err != nil {
-			return err
-		}
-		project, err := r.projects.projectWithMembersInTx(tx, projectID)
-		if err != nil || project.ArchivedAt != nil {
-			return errors.New("目标项目不存在或已归档")
-		}
-		stored := payloadList[domain.WorkflowDefinition](tx, "workflows", "")
-		for _, w := range stored {
-			if w.ProjectID == projectID && IsDualRepo(w) && w.BuiltinOrigin.Source == DualRepoFull {
-				sources := map[string]bool{}
-				for _, member := range stored {
-					if IsDualRepo(member) && member.BuiltinOrigin.Group == w.ID && member.ProjectID == projectID {
-						if member.Generic || member.Shared || sources[member.BuiltinOrigin.Source] {
-							return errors.New("已有项目副本不完整或来源冲突，未覆盖")
-						}
-						sources[member.BuiltinOrigin.Source] = true
-					}
-				}
-				for _, t := range p.Templates {
-					if !sources[t.Workflow.ID] {
-						return errors.New("已有项目七图不完整，未覆盖")
-					}
-				}
-				result = w
-				return nil
-			}
-		}
-		if id == "" || name == "" {
-			return errors.New("复制需要名称和标识")
-		}
-		if _, ok := catalog.Workflow(id); ok {
-			return errors.New("复制目标ID已占用")
-		}
-		ids := map[string]string{DualRepoFull: id}
-		projectHash := sha256.Sum256([]byte(projectID))
-		prefix := "dualrepo-" + hex.EncodeToString(projectHash[:6]) + "-"
-		ids[p.Sandbox.ID] = prefix + "sandbox"
-		agents := map[string]domain.AgentDefinition{}
-		rules := map[string]domain.RuleDefinition{}
-		skills := map[string]domain.SkillDefinition{}
-		skillFiles := map[string][]SkillFileInput{}
-		for i, original := range p.Templates {
-			t, ok := catalog.GenericTemplateByWorkflow(original.Workflow.ID)
-			if !ok || !IsDualRepo(t.Workflow) {
-				return errors.New("七条内置未完整安装")
-			}
-			p.Templates[i] = t
-			if t.Workflow.ID != DualRepoFull {
-				ids[t.Workflow.ID] = id + "-" + strings.TrimPrefix(t.Workflow.ID, "generic-dualrepo-")
-			}
-			for _, a := range t.Agents {
-				agents[a.ID] = a
-				ids[a.ID] = prefix + strings.TrimPrefix(a.ID, "generic-dualrepo-")
-			}
-			for _, a := range t.Rules {
-				rules[a.ID] = a
-				ids[a.ID] = prefix + strings.TrimPrefix(a.ID, "generic-dualrepo-")
-			}
-			for _, a := range t.Skills {
-				skills[a.ID] = a
-				ids[a.ID] = prefix + strings.TrimPrefix(a.ID, "generic-dualrepo-")
-				skillFiles[a.ID] = t.SkillFiles[a.ID]
-			}
-		}
-		// All IDs must be free. Nothing silently reuses another group's asset.
-		for _, table := range []string{"workflows", "agents", "rules", "skills", "sandboxes"} {
-			var count int64
-			dest := []string{}
-			for _, v := range ids {
-				dest = append(dest, v)
-			}
-			if err := tx.Table(table).Where("id IN ?", dest).Count(&count).Error; err != nil {
-				return err
-			}
-			if count != 0 {
-				return errors.New("项目副本资产标识已占用，未覆盖")
-			}
-		}
-		sandbox := remapDualRepo(p.Sandbox, ids)
-		sandbox.ProjectID = projectID
-		sandbox.Shared = false
-		sandbox.Disabled = false
-		if err := catalog.PutSandbox(sandbox); err != nil {
-			return err
-		}
-		for _, a := range rules {
-			a = remapDualRepo(a, ids)
-			a.ProjectID = projectID
-			a.Shared = false
-			a.Disabled = false
-			if err := catalog.PutRule(a); err != nil {
-				return err
-			}
-		}
-		for source, a := range skills {
-			if len(skillFiles[source]) == 0 {
-				return fmt.Errorf("技能%s缺少文件快照", source)
-			}
-			a = remapDualRepo(a, ids)
-			a.ProjectID = projectID
-			a.Shared = false
-			a.Disabled = false
-			a.Source = nil
-			a.Content = ""
-			a.Files = nil
-			a.FileRefs = nil
-			files := skillFiles[source] // Preserve all approved bytes and Unix modes.
-
-			if err := catalog.PutSkillSnapshot(a, files, true); err != nil {
-				return err
-			}
-		}
-		for _, a := range agents {
-			a = remapDualRepo(a, ids)
-			a.ProjectID = projectID
-			a.Shared = false
-			a.Disabled = false
-			a.ExecutorID = ""
-			a.Model = ""
-			a.Effort = ""
-			a.ExecutionRunnerID = ""
-			a.MCPServers = nil
-			if err := catalog.PutAgent(a); err != nil {
-				return err
-			}
-		}
-		var copies []domain.WorkflowDefinition
-		for _, t := range p.Templates {
-			w := remapDualRepo(t.Workflow, ids)
-			w.BuiltinOrigin = &domain.BuiltinOrigin{Bundle: DualRepoBundle, Source: t.Workflow.ID, Group: id}
-			w.ProjectID = projectID
-			w.Generic = false
-			w.Shared = false
-			w.Sharing = nil
-			w.Owner = owner
-			w.Status = "draft"
-			w.Version = 1
-			w.Revision = 0
-			w.PublishedRevision = 0
-			w.CreatedAt = time.Time{}
-			w.UpdatedAt = time.Time{}
-			w.SourceTemplateVersion = t.Workflow.Version
-			w.ProjectCredentialIDs = nil
-			w.SandboxSnapshot = nil
-			w.Tags = append(w.Tags, "generic-source:"+t.Workflow.ID)
-			for i := range w.Nodes {
-				w.Nodes[i].ExecutionRunnerID = ""
-				if w.Nodes[i].Type == "approval" {
-					w.Nodes[i].Approvers = nil
-				}
-			}
-			if t.Workflow.ID == DualRepoFull {
-				w.Name = name
-			}
-			// Dependencies are staged in one transaction for the ordinary binding
-			// validator. None is visible until every copy is disabled below.
-			w.Disabled = false
-			if err := catalog.putWorkflow(w, false); err != nil {
-				return err
-			}
-			stored, _ := catalog.storedWorkflow(w.ID)
-			copies = append(copies, stored)
-		}
-		for _, w := range copies {
-			w.Disabled = true
-			if err := tx.Table("workflows").Where("id = ?", w.ID).Update("payload", mustJSON(w)).Error; err != nil {
-				return err
-			}
-			if w.ID == id {
-				result = w
-			}
-		}
-		// Installation and copying grant no project use. Keep every newly
-		// copied resource disabled until a project writer explicitly binds it.
-		for _, table := range []string{"agents", "rules", "skills", "sandboxes"} {
-			for _, target := range ids {
-				var row payloadRow
-				if err := tx.Table(table).Where("id = ?", target).Take(&row).Error; errors.Is(err, gorm.ErrRecordNotFound) {
-					continue
-				} else if err != nil {
-					return err
-				}
-				var value map[string]any
-				if err := json.Unmarshal(row.Payload, &value); err != nil {
-					return err
-				}
-				value["disabled"] = true
-				if err := tx.Table(table).Where("id = ?", target).Update("payload", mustJSON(value)).Error; err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
-	return result, err
 }

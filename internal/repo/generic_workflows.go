@@ -117,6 +117,9 @@ type GenericTemplate struct {
 	Agents     []domain.AgentDefinition
 	Rules      []domain.RuleDefinition
 	Skills     []domain.SkillDefinition
+	// Sandboxes are template-owned recipes, copied with the same dependency
+	// closure as roles and skills rather than installed into a project by ID.
+	Sandboxes []domain.SandboxProfile `json:",omitempty"`
 	// VerdictGateSeedVersion is retained so stored blobs keep decoding.
 	VerdictGateSeedVersion int
 	// PlaybookSeedVersion is retained so stored blobs keep decoding.

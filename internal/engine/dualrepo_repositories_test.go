@@ -116,7 +116,7 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 			if err = s.InstallDualRepoTemplates(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = s.CopyDualRepoTemplates("merge-root", "隔离合并测试", "", "platform"); err != nil {
+			if _, err = copyDualFixture(s, "merge-root", "隔离合并测试", "platform"); err != nil {
 				t.Fatal(err)
 			}
 			var w domain.WorkflowDefinition

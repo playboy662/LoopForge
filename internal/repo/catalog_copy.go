@@ -90,8 +90,6 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 		virtualFiles := map[string][]SkillFileInput{}
 		rootNames := map[catalogRef]string{}
 		roots := []catalogRef{}
-		bundledDependencies := 0
-		bundledReused := 0
 		var visit func(catalogRef) error
 		visit = func(key catalogRef) error {
 			if _, ok := graph[key]; ok || reused[key] {
@@ -130,6 +128,9 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 						for _, a := range t.Skills {
 							virtual[catalogRef{kind: "skills", id: a.ID}] = a
 							virtualFiles[a.ID] = t.SkillFiles[a.ID]
+						}
+						for _, sandbox := range t.Sandboxes {
+							virtual[catalogRef{kind: "sandboxes", id: sandbox.ID}] = sandbox
 						}
 					}
 				default:
@@ -248,49 +249,24 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 				if err := domain.ValidateResourceID(item.TargetID); err != nil {
 					return err
 				}
+				if key.kind == "workflows" {
+					if _, reserved := catalog.GenericTemplateByWorkflow(item.TargetID); reserved {
+						return errors.New("复制目标不能占用内置流程标识")
+					}
+				}
+				if key.kind == "sandboxes" {
+					if reserved, err := catalog.IsReservedSandboxID(item.TargetID); err != nil {
+						return err
+					} else if reserved || strings.EqualFold(item.TargetID, "local") {
+						return errors.New("复制目标不能占用系统沙箱标识")
+					}
+				}
 				if !reused[key] {
 					ids[key] = item.TargetID
 				}
 			}
 			if item.Name != "" {
 				rootNames[key] = item.Name
-			}
-			if key.kind == "workflows" {
-				if key.id == GenericFullDeliveryWorkflowID || IsDeliveryStage(key.id) {
-					return errors.New("旧五阶段组合不支持批量复制，请使用独立内置或新版00完整交付")
-				}
-				if w, ok := catalog.Workflow(key.id); ok && IsDualRepo(w) {
-					if !w.Generic || w.ID != DualRepoFull {
-						return errors.New("七图请从内置00整组复制，已有副本不会覆盖")
-					}
-					if canRead == nil || !canRead("", true) {
-						return apperr.New(apperr.Forbidden, "无权复制内置")
-					}
-					id := ids[key]
-					if id == "" {
-						id = copyID(req, key)
-					}
-					name := w.Name
-					existed := false
-					for _, previous := range payloadList[domain.WorkflowDefinition](tx, "workflows", "") {
-						if previous.ProjectID == req.ProjectID && IsDualRepo(previous) && previous.BuiltinOrigin.Source == DualRepoFull {
-							existed = true
-							break
-						}
-					}
-					copy, err := catalog.CopyDualRepoTemplates(id, name, "", req.ProjectID)
-					if err != nil {
-						return err
-					}
-					result.Items = append(result.Items, CatalogCopyItem{Kind: key.kind, ID: key.id, TargetID: copy.ID, Name: copy.Name})
-					dependencies := catalog.dualRepoCopyDependencies(copy.ID)
-					if existed {
-						bundledReused += dependencies + 1
-					} else {
-						bundledDependencies += dependencies
-					}
-					continue
-				}
 			}
 			roots = append(roots, key)
 			if err := visit(key); err != nil {
@@ -474,8 +450,8 @@ func (r *CatalogRepo) CopyCatalog(req CatalogCopyRequest, canRead func(string, b
 			}
 		}
 		result.Count = len(result.Items)
-		result.Reused = len(reused) + bundledReused
-		result.Dependencies = len(graph) - newRoots + bundledDependencies
+		result.Reused = len(reused)
+		result.Dependencies = len(graph) - newRoots
 		return nil
 	})
 	if err != nil {
@@ -515,27 +491,4 @@ func (r *CatalogRepo) catalogCopyOrigins(projectID string) (map[catalogRef][]cat
 		}
 	}
 	return result, nil
-}
-
-func (r *CatalogRepo) dualRepoCopyDependencies(group string) int {
-	items := map[catalogRef]bool{}
-	for _, w := range r.Workflows() {
-		if w.BuiltinOrigin == nil || w.BuiltinOrigin.Group != group {
-			continue
-		}
-		items[catalogRef{kind: "workflows", id: w.ID}] = true
-		for ref := range catalogBindings(w) {
-			ref.slot = ""
-			items[ref] = true
-			if ref.kind == "agents" {
-				a, _ := r.Agent(ref.id)
-				for dep := range catalogBindings(a) {
-					dep.slot = ""
-					items[dep] = true
-				}
-			}
-		}
-	}
-	delete(items, catalogRef{kind: "workflows", id: group})
-	return len(items)
 }

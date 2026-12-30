@@ -383,8 +383,8 @@ function sharedSOPCard(w,m={},counts={active:0,waiting:0,failing:0}){
   return `<article class="sop-card${w.disabled?' is-disabled':''}" data-sop="${escapeHTML(w.id)}" tabindex="0" role="button" data-i18n-skip-attrs="aria-label" aria-label="${sopDesignerLabel(w)}">${sopRunCardBody(w,m,counts)}<div class="sop-share-provenance" data-i18n-data>${escapeHTML(provenance)}</div><div class="sop-card-foot"><span class="sop-card-meta" title="${escapeHTML(meta)}">${escapeHTML(meta)}</span>${issueProjectWritable(state.projectFilter)&&!w.disabled?sopCardPrimary('data-clone-workflow',w.id,'复制到本项目','copy'):''}</div></article>`;
 }
 function genericProjectCopy(w){return (state.data?.workflows||[]).find(x=>!catalogGeneric(x)&&x.status!=='archived'&&x.projectId===state.projectFilter&&(x.tags||[]).includes(`generic-source:${w.id}`))}
-function dualRepoBuiltin(w){return Boolean(w?.generic&&w.builtinOrigin?.bundle&&w.id.startsWith('generic-dualrepo-'))}
-function genericCopyAvailable(w){return dualRepoBuiltin(w)?w.id==='generic-dualrepo-full':!w.disabled}
+function projectCopyTemplate(w){return Boolean(w?.generic&&w.requirePrivateProjectDependencies)}
+function genericCopyAvailable(w){return projectCopyTemplate(w)||!w.disabled}
 function genericVersionComparison(w,copy=genericProjectCopy(w)){
   const platform=`v${w.version||1}`;
   const labels=[lfT(`平台版 ${platform}`,`Platform ${platform}`)];
@@ -448,7 +448,7 @@ function sopCardMenuItems(w){
   if(!w)return [];
   if(catalogGeneric(w)){
     const actions=[];
-    if(canManageWorkflowStatus(w)&&!dualRepoBuiltin(w))actions.push({action:'toggleEnabled',label:w.disabled?lfT('启用','Enable'):lfT('禁用','Disable'),icon:w.disabled?'check':'close'});
+    if(canManageWorkflowStatus(w))actions.push({action:'toggleEnabled',label:w.disabled?lfT('启用','Enable'):lfT('禁用','Disable'),icon:w.disabled?'check':'close'});
     if(isPlatformAdmin())actions.push({action:'edit',label:'编辑模板',icon:'edit'});
     return actions;
   }
@@ -791,11 +791,11 @@ async function openGenericTemplateModal(id){
   $('#runGenericTemplateDirect').hidden=true;
   const delivery=requiresDeliveryIssue(w);
   $('#runGenericTemplateDirect').textContent=delivery?lfT('创建需求','Create requirement'):lfT('核对后运行','Review and run');
-  $('#genericTemplateActionHint').hidden=!writable||delivery||dualRepoBuiltin(w);
+  $('#genericTemplateActionHint').hidden=!writable||delivery||projectCopyTemplate(w);
   $('#genericTemplateTitle').textContent=writable
     ?lfT(`使用「${w.name}」`,`Use "${w.name}"`)
     :lfT(`查看「${w.name}」`,`View "${w.name}"`);
-  $('#genericTemplateIntro').textContent=(w.disabled&&!dualRepoBuiltin(w)?lfT('该通用模板已禁用，请先启用。','This built-in template is disabled. Enable it first.')+' ':'')+(w.description||lfT('平台提供的通用流程模板。','Built-in workflow template.'));
+  $('#genericTemplateIntro').textContent=(w.disabled&&!projectCopyTemplate(w)?lfT('该通用模板已禁用，请先启用。','This built-in template is disabled. Enable it first.')+' ':'')+(w.description||lfT('平台提供的通用流程模板。','Built-in workflow template.'));
   const nodes=w.nodes||[],agentCount=nodes.filter(n=>n.type==='agent').length,gates=nodes.filter(n=>n.type==='approval').length,children=nodes.filter(n=>n.type==='sop').length;
   $('#genericTemplateStructure').innerHTML=`<span>${escapeHTML(genericVersionComparison(w))}</span><span>${nodes.length} 个节点</span><span>${agentCount} 个角色节点</span><span>${gates} 个人工门禁</span>${children?`<span>${children} 个子流程</span>`:''}${nodes.some(n=>n.id==='mr')?'<span class="highlight">含「发起 MR」节点</span>':''}`;
   $('#genericTemplateModal').classList.add('open');
@@ -855,7 +855,7 @@ function sopCatalogEmptyMessage(scope, writable, hasDefault){
 function renderSOPCatalog(){
   const install=$('#installDualRepo');
   if(install){
-    install.hidden=state.sopScope!=='generic'||!isPlatformAdmin()||(state.data?.workflows||[]).some(w=>w.id==='generic-dualrepo-full'&&dualRepoBuiltin(w));
+    install.hidden=state.sopScope!=='generic'||!isPlatformAdmin();
     install.textContent=lfT('安装双仓交付','Install dual-repository delivery');
     install.onclick=async()=>{install.disabled=true;try{await api('/api/builtin-dualrepo/install',{method:'POST',body:'{}'});state.data.workflows=await api('/api/workflows');renderSOPCatalog()}catch(e){toast(e.message)}finally{install.disabled=false}};
   }

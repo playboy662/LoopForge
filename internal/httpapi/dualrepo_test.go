@@ -57,5 +57,8 @@ func TestDualRepoInstallAndCloneAuthorization(t *testing.T) {
 	if !stored.Disabled {
 		t.Fatal("copy enabled before required reviewers were configured")
 	}
-	requestJSONAuthed[map[string]any](t, h, owner, http.MethodPost, "/api/workflows/generic-dualrepo-testing/clone", map[string]string{"id": "unsafe-qa", "name": "qa", "projectId": "platform"}, 409)
+	qa := requestJSONAuthed[domain.WorkflowDefinition](t, h, owner, http.MethodPost, "/api/workflows/generic-dualrepo-testing/clone", map[string]string{"id": "independent-qa", "name": "qa", "projectId": "platform"}, 201)
+	if qa.ID == "" || !qa.Disabled || qa.Shared || qa.CopyOrigin == nil || qa.CopyOrigin.SourceID != "generic-dualrepo-testing" {
+		t.Fatal("independent stage must reuse its private disabled graph copy")
+	}
 }

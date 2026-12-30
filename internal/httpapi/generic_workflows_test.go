@@ -237,11 +237,13 @@ func TestGenericTemplateCloneCreatesProjectRolesAndRemapsNodes(t *testing.T) {
 	if again.ID != copied.ID || before != len(s.Agents())+len(s.Rules())+len(s.Skills()) {
 		t.Fatal("same request was not idempotent")
 	}
-	for _, w := range []domain.WorkflowDefinition{clone("alpha-second", "alpha"), clone("beta-copy", "beta")} {
-		for id := range check(w) {
-			if first[id] {
-				t.Fatal("independent copies share mutable dependencies", id)
-			}
+	second := clone("alpha-second", "alpha")
+	if second.ID != copied.ID {
+		t.Fatal("another request duplicated the same project source")
+	}
+	for id := range check(clone("beta-copy", "beta")) {
+		if first[id] {
+			t.Fatal("different projects share mutable dependencies", id)
 		}
 	}
 	requestJSON[map[string]any](t, h, http.MethodPost, "/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone", map[string]string{"id": "orphan", "name": "Orphan"}, http.StatusBadRequest)
@@ -416,8 +418,8 @@ func TestGenericTemplatesAndCopiesRunWithoutRepository(t *testing.T) {
 	}
 }
 
-// First adoption binds the platform default Gongfeng MCP. Re-adopting must
-// not overwrite a role that already has a binding — that may be a local edit.
+// Retrying a source copy must preserve the target project's explicit MCP
+// binding. Copying to another project must never carry that authorization.
 func TestGenericTemplateReadoptKeepsLocalMCPBinding(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
 	clone := func(id string) domain.WorkflowDefinition {
@@ -448,11 +450,23 @@ func TestGenericTemplateReadoptKeepsLocalMCPBinding(t *testing.T) {
 		t.Fatal("retry overwrote a local binding")
 	}
 	second := clone("alpha-second")
+	if second.ID != copied.ID {
+		t.Fatal("new request duplicated an existing project copy")
+	}
 	for _, n := range second.Nodes {
 		if n.ID == "mr" {
 			role, _ := s.Agent(n.AgentID)
+			if n.AgentID != mrID || len(role.MCPServers) != 1 || role.MCPServers[0] != "custom-mcp" {
+				t.Fatal("source retry lost the existing project authorization")
+			}
+		}
+	}
+	other := requestJSON[domain.WorkflowDefinition](t, h, http.MethodPost, "/api/workflows/"+repo.GenericBackendDeliveryWorkflowID+"/clone", map[string]any{"id": "beta-independent", "name": "Independent", "projectId": "beta"}, http.StatusCreated)
+	for _, n := range other.Nodes {
+		if n.ID == "mr" {
+			role, _ := s.Agent(n.AgentID)
 			if n.AgentID == mrID || len(role.MCPServers) != 0 {
-				t.Fatal("new copy borrowed another copy's authorization")
+				t.Fatal("cross-project copy carried another project's authorization")
 			}
 		}
 	}
@@ -823,13 +837,11 @@ func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
 	}
 }
 
-func TestFullDeliveryProjectPermissionsAndRollback(t *testing.T) {
-	t.Setenv("AGENTFLOW_SESSION_SECRET", "isolated-delivery-test")
+func TestTemplateGraphCopyPermissionsAndRollback(t *testing.T) {
+	t.Setenv("AGENTFLOW_SESSION_SECRET", "isolated-template-test")
 	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
 	t.Setenv("AGENTFLOW_SCHEDULER_ENABLED", "false")
 	h, s := newGenericTemplateServer(t)
-	installDeliveryCatalog(t, s)
-	const main = repo.GenericFullDeliveryWorkflowID
 	owner, _ := s.User(1)
 	viewer := domain.User{ID: 91, LoginName: "demo-reader"}
 	if err := s.PutUser(viewer); err != nil {
@@ -839,34 +851,57 @@ func TestFullDeliveryProjectPermissionsAndRollback(t *testing.T) {
 	if err := s.PutProject(project); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.PutSandbox(domain.SandboxProfile{ID: "permission-box", Name: "Template sandbox", Driver: "native", Shared: true}); err != nil {
+		t.Fatal(err)
+	}
+	child := repo.GenericTemplate{Workflow: domain.WorkflowDefinition{ID: "permission-child", Name: "Child", SandboxProfileID: "permission-box", Nodes: []domain.WorkflowNode{{ID: "work", Type: "script", ScriptLanguage: "shell", Script: "true"}}}}
+	if err := s.PutGenericTemplate(child); err != nil {
+		t.Fatal(err)
+	}
+	root := repo.GenericTemplate{Workflow: domain.WorkflowDefinition{ID: "permission-root", Name: "Root", SandboxProfileID: "permission-box", Nodes: []domain.WorkflowNode{{ID: "delegate", Type: "sop", SOPWorkflowID: child.Workflow.ID}}}}
+	if err := s.PutGenericTemplate(root); err != nil {
+		t.Fatal(err)
+	}
 	payload := map[string]string{"projectId": project.ID, "id": "only-copy", "name": "Local"}
-	requestJSONAuthed[map[string]any](t, h, viewer, "POST", "/api/workflows/"+main+"/clone", payload, 403)
-	if workflowRowExists(t, s, repo.DeliveryTestingID(project.ID)) {
+	requestJSONAuthed[map[string]any](t, h, viewer, "POST", "/api/workflows/"+root.Workflow.ID+"/clone", payload, 403)
+	if workflowRowExists(t, s, "only-copy") {
 		t.Fatal("unauthorized side effect")
 	}
-	requestJSONAuthed[map[string]any](t, h, owner, "POST", "/api/workflows/"+main+"/clone", payload, 409)
-	if workflowRowExists(t, s, "only-copy") || workflowRowExists(t, s, repo.DeliveryTestingID(project.ID)) {
-		t.Fatal("refused legacy copy left assets")
+	requestJSONAuthed[map[string]any](t, h, owner, "POST", "/api/workflows/"+root.Workflow.ID+"/clone", payload, 201)
+	copied, ok := s.Workflow("only-copy")
+	if !ok || copied.ProjectID != project.ID || copied.Shared || copied.Generic {
+		t.Fatal("private graph copy missing")
 	}
-	qa, _ := s.Workflow(repo.DeliveryTestingTemplateID)
-	qa.ID, qa.ProjectID, qa.Generic = repo.DeliveryTestingID(project.ID), project.ID, false
-	if err := putHistoricalHTTPPayload(s, "workflows", qa.ID, qa.Name, qa); err != nil {
-		t.Fatal(err)
+	nested, ok := s.Workflow(copied.Nodes[0].SOPWorkflowID)
+	if !ok || nested.ProjectID != project.ID || nested.Shared || nested.Generic {
+		t.Fatal("nested copy escaped project")
 	}
 	other := domain.User{ID: 92, LoginName: "outsider"}
 	if err := s.PutUser(other); err != nil {
 		t.Fatal(err)
 	}
-	requestJSONAuthed[map[string]any](t, h, other, "GET", "/api/workflows/"+repo.DeliveryTestingID(project.ID), nil, 403)
-	incomplete := domain.Project{ID: "incomplete", Name: "Incomplete", WorkflowID: main}
-	if err := s.DB.Exec("DELETE FROM generic_templates WHERE id=?", main+"-product").Error; err != nil {
+	requestJSONAuthed[map[string]any](t, h, other, "GET", "/api/workflows/"+copied.ID, nil, 403)
+	incomplete := domain.Project{ID: "incomplete", Name: "Incomplete", OwnerID: owner.ID}
+	if err := s.PutProject(incomplete); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BindDeliveryProject(incomplete, true, true); err == nil {
-		t.Fatal("accepted incomplete template")
+	if err := s.DB.Exec("DELETE FROM generic_templates WHERE id=?", child.Workflow.ID).Error; err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := s.Project(incomplete.ID); ok || workflowRowExists(t, s, repo.DeliveryTestingID(incomplete.ID)) {
-		t.Fatal("partial project save")
+	before := map[string]int64{}
+	for _, table := range []string{"workflows", "agents", "rules", "skills", "sandboxes"} {
+		var n int64
+		s.DB.Table(table).Count(&n)
+		before[table] = n
+	}
+	payload = map[string]string{"projectId": incomplete.ID, "id": "failed-copy", "name": "Incomplete graph"}
+	requestJSONAuthed[map[string]any](t, h, owner, "POST", "/api/workflows/"+root.Workflow.ID+"/clone", payload, 409)
+	for table, want := range before {
+		var n int64
+		s.DB.Table(table).Count(&n)
+		if n != want {
+			t.Fatalf("partial %s writes after missing dependency", table)
+		}
 	}
 }
 

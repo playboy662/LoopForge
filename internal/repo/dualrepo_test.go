@@ -2,6 +2,8 @@ package repo
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -11,6 +13,80 @@ import (
 
 	"agentflow/internal/domain"
 )
+
+func TestTemplatePackageCopiesDeclaredGraphWithoutSevenStageShape(t *testing.T) {
+	files := fstest.MapFS{}
+	assets := []map[string]any{}
+	add := func(kind, id, path string, value any) {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[path] = &fstest.MapFile{Data: raw}
+		assets = append(assets, map[string]any{"kind": kind, "id": id, "path": path, "sha256": fmt.Sprintf("%x", sha256.Sum256(raw))})
+	}
+	add("sandboxes", "recipe-a", "a.json", domain.SandboxProfile{ID: "recipe-a", Name: "Native A", Driver: "native"})
+	add("sandboxes", "recipe-b", "b.json", domain.SandboxProfile{ID: "recipe-b", Name: "Native B", Driver: "native"})
+	add("workflows", "renamed-child", "child.json", GenericTemplate{Workflow: domain.WorkflowDefinition{ID: "renamed-child", Name: "任意子流程", SandboxProfileID: "recipe-b", Nodes: []domain.WorkflowNode{{ID: "custom-script", Type: "script", ScriptLanguage: "shell", Script: "printf custom"}}}})
+	add("workflows", "custom-entry", "root.json", GenericTemplate{Workflow: domain.WorkflowDefinition{ID: "custom-entry", Name: "非七图入口", SandboxProfileID: "recipe-a", Nodes: []domain.WorkflowNode{{ID: "anything", Type: "sop", SOPWorkflowID: "renamed-child"}}}})
+	raw, _ := json.Marshal(map[string]any{"assets": assets, "order": []string{"renamed-child", "custom-entry"}})
+	files["manifest.json"] = &fstest.MapFile{Data: raw}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	p, err := loadTemplatePackage(files, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err = s.installDualRepoTemplates(p); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.installDualRepoTemplates(p); err != nil {
+		t.Fatal("repeat installation changed the trusted package", err)
+	}
+	editable, _ := s.Workflow("custom-entry")
+	editable.Description = "配置编辑保留真实来源"
+	edited, err := s.UpdateGenericWorkflow(editable)
+	if err != nil || edited.BuiltinOrigin == nil || edited.BuiltinOrigin.Bundle != digest {
+		t.Fatal("editing a custom package lost its source identity", err)
+	}
+	request := CatalogCopyRequest{ProjectID: "platform", RequestID: "custom-package-first", Items: []CatalogCopyItem{{Kind: "workflows", ID: "custom-entry", TargetID: "local-custom", Name: "新入口"}}}
+	copy, err := s.CopyCatalog(request, func(string, bool) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := s.Workflow(copy.Items[0].TargetID)
+	child, ok := s.Workflow(root.Nodes[0].SOPWorkflowID)
+	if !ok || root.Nodes[0].ID != "anything" || child.Nodes[0].ID != "custom-script" || child.Nodes[0].Script != "printf custom" || root.CopyOrigin.SourceID != "custom-entry" {
+		t.Fatal("custom graph, identifiers or script changed")
+	}
+	for _, workflow := range []domain.WorkflowDefinition{root, child} {
+		box, found := s.Sandbox(workflow.SandboxProfileID)
+		if !found || box.ProjectID != "platform" || box.Shared || !box.Disabled {
+			t.Fatal("declared sandbox was not copied privately")
+		}
+	}
+	root.Description = "保留后续编辑"
+	if err = s.PutWorkflow(root); err != nil {
+		t.Fatal(err)
+	}
+	request.RequestID = "custom-package-second"
+	again, err := s.CopyCatalog(request, func(string, bool) bool { return true })
+	if err != nil || again.Items[0].TargetID != root.ID || again.Reused != 1 {
+		t.Fatal("repeated copy did not preserve existing graph", err)
+	}
+	root, _ = s.Workflow(root.ID)
+	if root.Description != "保留后续编辑" {
+		t.Fatal("copy overwrote local edits")
+	}
+	files["child.json"].Data = append(files["child.json"].Data, ' ')
+	if _, err = loadTemplatePackage(files, digest); err == nil {
+		t.Fatal("changed original passed the manifest digest")
+	}
+}
 
 func dualStore(t *testing.T) *Store {
 	t.Helper()
@@ -36,11 +112,38 @@ func dualCopy(t *testing.T, s *Store, project, id string) domain.WorkflowDefinit
 			t.Fatal(err)
 		}
 	}
-	w, err := s.CopyDualRepoTemplates(id, "双仓交付", "", project)
+	w, err := copyDualFixture(s, id, "双仓交付", project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return w
+}
+
+// Explicit test-selected IDs keep these fixture assertions readable. The
+// production copier allocates IDs from the ordinary copy request.
+func copyDualFixture(s *Store, id, name, project string) (domain.WorkflowDefinition, error) {
+	request := CatalogCopyRequest{ProjectID: project, RequestID: "fixture-" + id}
+	for _, source := range s.GenericTemplates() {
+		if !IsDualRepo(source.Workflow) {
+			continue
+		}
+		target := id + "-" + strings.TrimPrefix(source.Workflow.ID, "generic-dualrepo-")
+		if source.Workflow.ID == DualRepoFull {
+			target = id
+		}
+		request.Items = append(request.Items, CatalogCopyItem{Kind: "workflows", ID: source.Workflow.ID, TargetID: target, Name: name})
+	}
+	result, err := s.CopyCatalog(request, func(string, bool) bool { return true })
+	if err != nil {
+		return domain.WorkflowDefinition{}, err
+	}
+	for _, item := range result.Items {
+		if item.ID == DualRepoFull {
+			w, _ := s.Workflow(item.TargetID)
+			return w, nil
+		}
+	}
+	return domain.WorkflowDefinition{}, fmt.Errorf("missing fixture root")
 }
 
 func TestDualRepoRealPackageCopiesIndependentClosureAndFiles(t *testing.T) {
@@ -63,10 +166,10 @@ func TestDualRepoRealPackageCopiesIndependentClosureAndFiles(t *testing.T) {
 				continue
 			}
 			count++
-			if w.BuiltinOrigin.Group != root.ID || !w.Disabled || w.ProjectID != root.ProjectID {
+			if w.CopyOrigin == nil || w.CopyOrigin.Kind != "workflows" || !w.Disabled || w.ProjectID != root.ProjectID {
 				t.Fatalf("wrong group: %s", w.ID)
 			}
-			if w.SandboxProfileID == p.Sandbox.ID {
+			if w.SandboxProfileID == p.Sandboxes[0].ID {
 				t.Fatal("sandbox must be a project copy")
 			}
 			for _, n := range w.Nodes {
@@ -78,7 +181,7 @@ func TestDualRepoRealPackageCopiesIndependentClosureAndFiles(t *testing.T) {
 				}
 				if n.Type == "sop" {
 					child, ok := s.Workflow(n.SOPWorkflowID)
-					if !ok || child.ProjectID != root.ProjectID || child.Generic || child.Shared || child.BuiltinOrigin.Group != root.ID {
+					if !ok || child.ProjectID != root.ProjectID || child.Generic || child.Shared || child.CopyOrigin == nil {
 						t.Fatal("SOP reference escaped the project")
 					}
 				}
@@ -109,7 +212,8 @@ func TestDualRepoRealPackageCopiesIndependentClosureAndFiles(t *testing.T) {
 				// of the copier's ID allocator.
 				matches := []string{}
 				for id := range skills {
-					if id == strings.TrimSuffix(root.SandboxProfileID, "sandbox")+strings.TrimPrefix(source, "generic-dualrepo-") {
+					actual, _ := s.Skill(id)
+					if actual.CopyOrigin != nil && actual.CopyOrigin.SourceID == source {
 						matches = append(matches, id)
 					}
 				}
@@ -168,7 +272,7 @@ func TestDualRepoRepeatedConcurrentCopyPreservesEdits(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			v, err := s.CopyDualRepoTemplates(fmt.Sprint("concurrent-", i), "不得覆盖", "", "platform")
+			v, err := copyDualFixture(s, fmt.Sprint("concurrent-", i), "不得覆盖", "platform")
 			if err == nil && (v.ID != root.ID || v.Description != "保留本地修改") {
 				err = fmt.Errorf("copy overwritten: %s", v.ID)
 			}
@@ -251,7 +355,7 @@ func TestDualRepoInstallAndCopyRollback(t *testing.T) {
 		if err := s.DB.Exec("CREATE TRIGGER reject_dual_copy BEFORE INSERT ON workflows WHEN NEW.id = 'broken-architecture' BEGIN SELECT RAISE(ABORT, 'injected copy failure'); END").Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.CopyDualRepoTemplates("broken", "broken", "", "platform"); err == nil {
+		if _, err := copyDualFixture(s, "broken", "broken", "platform"); err == nil {
 			t.Fatal("copy should fail")
 		}
 		for table, want := range before {
@@ -393,9 +497,9 @@ func TestDualRepoBindingAndGateSafety(t *testing.T) {
 			t.Fatal("provenance stripped")
 		}
 	})
-	t.Run("template direct enable denied", func(t *testing.T) {
-		if _, err := s.SetWorkflowDisabled(DualRepoFull, false); err == nil {
-			t.Fatal("generic template enabled")
+	t.Run("template status follows ordinary catalog controls", func(t *testing.T) {
+		if _, err := s.SetWorkflowDisabled(DualRepoFull, false); err != nil {
+			t.Fatal(err)
 		}
 	})
 	if _, err := s.SetWorkflowDisabled(root.ID, false); err != nil {

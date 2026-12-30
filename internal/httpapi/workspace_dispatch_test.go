@@ -9,6 +9,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/repo"
 )
 
 func TestWorkspaceIssueDispatchUsesRealModeAndPreservesExistingCopies(t *testing.T) {
@@ -17,12 +18,13 @@ func TestWorkspaceIssueDispatchUsesRealModeAndPreservesExistingCopies(t *testing
 	if err := f.s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
-	root, err := f.s.CopyDualRepoTemplates("existing-yongan-copy", "已有正式七图", "", "platform")
+	copied, err := f.s.CopyCatalog(repo.CatalogCopyRequest{ProjectID: "platform", RequestID: "workspace-test-copy", Items: []repo.CatalogCopyItem{{Kind: "workflows", ID: repo.DualRepoFull, TargetID: "existing-yongan-copy", Name: "已有正式七图"}}}, func(string, bool) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
+	root, _ := f.s.Workflow(copied.Items[0].TargetID)
 	for _, role := range f.s.Agents() {
-		if role.ProjectID != "platform" || !strings.HasPrefix(role.ID, "dualrepo-") {
+		if role.ProjectID != "platform" || role.CopyOrigin == nil {
 			continue
 		}
 		role.ExecutorID, role.Model, role.Disabled = "codex", "gpt-test", false
@@ -34,21 +36,21 @@ func TestWorkspaceIssueDispatchUsesRealModeAndPreservesExistingCopies(t *testing
 		}
 	}
 	for _, asset := range f.s.Rules() {
-		if asset.ProjectID == "platform" && strings.HasPrefix(asset.ID, "dualrepo-") {
+		if asset.ProjectID == "platform" && asset.CopyOrigin != nil {
 			if err := f.s.SetAssetDisabled("rules", asset.ID, "platform", "", 0, false); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 	for _, asset := range f.s.Skills() {
-		if asset.ProjectID == "platform" && strings.HasPrefix(asset.ID, "dualrepo-") {
+		if asset.ProjectID == "platform" && asset.CopyOrigin != nil {
 			if err := f.s.SetAssetDisabled("skills", asset.ID, "platform", "", 0, false); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 	for _, asset := range f.s.Sandboxes() {
-		if asset.ProjectID == "platform" && strings.HasPrefix(asset.ID, "dualrepo-") {
+		if asset.ProjectID == "platform" && asset.CopyOrigin != nil {
 			if err := f.s.SetAssetDisabled("sandboxes", asset.ID, "platform", "", 0, false); err != nil {
 				t.Fatal(err)
 			}
@@ -56,7 +58,7 @@ func TestWorkspaceIssueDispatchUsesRealModeAndPreservesExistingCopies(t *testing
 	}
 	var ids []string
 	for _, w := range f.s.Workflows() {
-		if w.ProjectID != "platform" || w.BuiltinOrigin == nil || w.BuiltinOrigin.Group != root.ID {
+		if w.ProjectID != "platform" || w.CopyOrigin == nil {
 			continue
 		}
 		for i := range w.Nodes {
@@ -75,13 +77,32 @@ func TestWorkspaceIssueDispatchUsesRealModeAndPreservesExistingCopies(t *testing
 			ids = append(ids, w.ID)
 		}
 	}
-	for _, id := range append(ids, root.ID) {
+	ids = append(ids, root.ID)
+	published := map[string]bool{}
+	var publish func(string)
+	publish = func(id string) {
+		if published[id] {
+			return
+		}
+		w, _ := f.s.Workflow(id)
+		for _, input := range w.Inputs {
+			publish(input.WorkflowID)
+		}
+		for _, node := range w.Nodes {
+			if node.Type == "sop" {
+				publish(node.SOPWorkflowID)
+			}
+		}
 		if _, err := f.s.PublishWorkflow(id); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.s.SetWorkflowDisabled(id, false); err != nil {
 			t.Fatal(err)
 		}
+		published[id] = true
+	}
+	for _, id := range ids {
+		publish(id)
 	}
 	runner := domain.Runner{ID: "workspace-http-runner", Name: "isolated", OwnerUserID: f.user.ID, RunnerVersion: "99.0.0", Status: domain.RunnerStatusOnline, OS: "linux", Runtimes: []domain.RunnerRuntime{{Provider: "terminal", Status: domain.RuntimeStatusOnline}, {Provider: "codex", Status: domain.RuntimeStatusOnline, AuthMode: domain.RuntimeAuthLocal}}}
 	if err := f.s.PutRunner(runner); err != nil {

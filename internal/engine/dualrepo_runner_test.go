@@ -3,11 +3,39 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 )
+
+func copyDualFixture(s *repo.Store, id, name, project string) (domain.WorkflowDefinition, error) {
+	request := repo.CatalogCopyRequest{ProjectID: project, RequestID: "fixture-" + id}
+	for _, source := range s.GenericTemplates() {
+		if !repo.IsDualRepo(source.Workflow) {
+			continue
+		}
+		target := id + "-" + strings.TrimPrefix(source.Workflow.ID, "generic-dualrepo-")
+		if source.Workflow.ID == repo.DualRepoFull {
+			target = id
+		}
+		request.Items = append(request.Items, repo.CatalogCopyItem{Kind: "workflows", ID: source.Workflow.ID, TargetID: target, Name: name})
+	}
+	result, err := s.CopyCatalog(request, func(string, bool) bool { return true })
+	if err != nil {
+		return domain.WorkflowDefinition{}, err
+	}
+	for _, item := range result.Items {
+		if item.ID == repo.DualRepoFull {
+			w, _ := s.Workflow(item.TargetID)
+			return w, nil
+		}
+	}
+	return domain.WorkflowDefinition{}, fmt.Errorf("missing fixture root")
+}
 
 func sevenGraphRunnerFixture(t *testing.T) (autoAssignFixture, string, string) {
 	t.Helper()
@@ -22,7 +50,7 @@ func sevenGraphRunnerFixture(t *testing.T) (autoAssignFixture, string, string) {
 	if err := f.s.InstallDualRepoTemplates(); err != nil {
 		t.Fatal(err)
 	}
-	root, err := f.s.CopyDualRepoTemplates("seven-follow-project", "七图跟随项目", "", f.ec.ProjectID)
+	root, err := copyDualFixture(f.s, "seven-follow-project", "七图跟随项目", f.ec.ProjectID)
 	if err != nil {
 		t.Fatal(err)
 	}
