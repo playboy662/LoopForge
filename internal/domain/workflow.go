@@ -117,6 +117,7 @@ type WorkflowNode struct {
 	ExecutionScope  string             `json:"executionScope,omitempty"` // run, repositories; empty = run
 	Command         string             `json:"command,omitempty"`        // legacy command-node payload
 	ArtifactOutputs []ArtifactContract `json:"artifactOutputs,omitempty"`
+	GitWrite        *WorkflowGitWrite  `json:"gitWrite,omitempty"`
 	// PrototypeArtifact opts this agent node into isolated, offline interaction
 	// with one declared HTML output. Names and paths remain workflow data.
 	PrototypeArtifact string `json:"prototypeArtifact,omitempty"`

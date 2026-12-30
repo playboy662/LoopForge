@@ -26,6 +26,9 @@ func (r *CatalogRepo) ValidateConfiguredWorkflowReady(w domain.WorkflowDefinitio
 		if err := domain.ValidateWorkflowInputs(v); err != nil {
 			return err
 		}
+		if err := domain.ValidateWorkflowGitWrite(v); err != nil {
+			return err
+		}
 		for _, input := range v.Inputs {
 			source, ok := r.Workflow(input.WorkflowID)
 			if !ok || source.Disabled || source.Status != "published" || private && (source.Generic || source.Shared || source.ProjectID != projectID) {

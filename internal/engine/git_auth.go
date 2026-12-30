@@ -312,6 +312,16 @@ func (e *Engine) preflightGitDelivery(ctx context.Context, wf domain.WorkflowDef
 // change set. Planning, read-only inputs and ordinary workflows keep their
 // existing admission rules. The guard supplies the same checks to old copies.
 func (e *Engine) gitDeliveryNodeRepositories(run domain.Run, nodeID string) ([]domain.RepositoryContext, error) {
+	if node := reviewNode(run.WorkflowSnapshot, nodeID); node.GitWrite != nil {
+		targets, _, _, err := e.configuredGitWriteTargets(run, node)
+		if err == nil && node.GitWrite.CredentialPolicy != "http-token" {
+			// Repository authentication and the real on-host receive-pack probe
+			// still apply. Only an explicitly configured policy adds HTTP-only
+			// token admission to the official repository authentication path.
+			return nil, nil
+		}
+		return targets, err
+	}
 	if run.IsWorkspace() || run.ExecutionContext.IsEvolutionReplay() {
 		return nil, nil
 	}

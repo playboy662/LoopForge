@@ -1127,6 +1127,9 @@ func (r *CatalogRepo) putWorkflowDefinition(v domain.WorkflowDefinition, publish
 	if err := domain.ValidateWorkflowInputs(v); err != nil {
 		return err
 	}
+	if err := domain.ValidateWorkflowGitWrite(v); err != nil {
+		return err
+	}
 	if err := domain.ValidateWorkflowReviewDocuments(v); err != nil {
 		return err
 	}

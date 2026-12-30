@@ -29,6 +29,9 @@ func dualRepoRepositoryGuardStep(w domain.WorkflowDefinition, nodeID string) boo
 // This guard also covers project copies installed before this release.
 func (e *Engine) guardDualRepoRepositories(run domain.Run, nodeID, command string) (string, error) {
 	w := run.WorkflowSnapshot
+	if node := reviewNode(w, nodeID); node.GitWrite != nil {
+		return e.guardConfiguredGitWrite(run, node, command)
+	}
 	if !dualRepoRepositoryGuardStep(w, nodeID) {
 		return command, nil
 	}
