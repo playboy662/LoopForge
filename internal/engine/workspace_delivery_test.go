@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -12,9 +13,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
+	lfRuntime "agentflow/internal/runtime"
 )
 
 func workspaceTechnicalFixture() map[string]any {
@@ -90,6 +93,50 @@ func TestWorkspaceModeIsAdmissionOwnedAndKeepsExistingCopies(t *testing.T) {
 	ec.DeliveryMode = workspaceDeliveryMode
 	if err = f.e.BindDualRepoDeliveryMode(w, []domain.RepositoryContext{{RepositoryID: "bad", CloneURL: "invalid"}}, &ec); err != nil || ec.DeliveryMode != gitDeliveryMode {
 		t.Fatal("invalid/unauthorized repository selected workspace mode", err)
+	}
+}
+
+func TestWorkspaceRefreshKeepsAdmittedAdapterAndApprovals(t *testing.T) {
+	f, root, product := sevenGraphRunnerFixture(t)
+	for _, id := range []string{root, product} {
+		w, _ := f.s.Workflow(id)
+		for i := range w.Nodes {
+			if w.Nodes[i].Type == "approval" {
+				w.Nodes[i].Approvers = nil
+			}
+		}
+		if err := f.s.PutWorkflow(w); err != nil {
+			t.Fatal(err)
+		}
+		r, err := f.e.StartWithRepositories(t.Context(), id, "isolated snapshot refresh", nil, f.ec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Status = "failed"
+		if err = f.s.PutRun(r); err != nil {
+			t.Fatal(err)
+		}
+		w, _ = f.s.Workflow(id)
+		w.Name += " renamed"
+		if err = f.s.PutWorkflow(w); err != nil {
+			t.Fatal(err)
+		}
+		if err = f.e.RefreshRunSOP(r.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := f.s.RunState(r.ID)
+		if got.ExecutionContext.DeliveryMode != workspaceDeliveryMode || !strings.Contains(got.WorkflowSnapshot.Nodes[0].Script, "_ws_init()") {
+			t.Fatal("refresh replaced the workspace snapshot with Git scripts")
+		}
+		for _, n := range got.WorkflowSnapshot.Nodes {
+			if n.Type == "approval" && (n.Approvers == nil || !n.Approvers.Allows(f.ec.ResponsibleUserID, domain.Project{}, f.ec.ResponsibleUserID)) {
+				t.Fatal("refresh lost responsible-only human review")
+			}
+		}
+		stored, _ := f.s.Workflow(id)
+		if strings.Contains(stored.Nodes[0].Script, "_ws_init()") {
+			t.Fatal("refresh wrote its workspace adapter into the project definition")
+		}
 	}
 }
 
@@ -278,6 +325,54 @@ func TestWorkspaceQASelectionPinsExactSuccessfulSource(t *testing.T) {
 	blank := ec
 	if _, err := e.workspaceQAInputs(w, &blank, build); err == nil {
 		t.Fatal("ambiguous QA guessed")
+	}
+	for _, scenario := range []string{"exact-parent", "wrong-child", "wrong-parent-project", "wrong-parent-workflow", "wrong-parent-responsible", "wrong-parent-mode", "unfinished-testing"} {
+		t.Run(scenario, func(t *testing.T) {
+			parentID := "parent-" + scenario
+			parentContext := ec
+			parentContext.WorkspaceRunID = parentID
+			parent := domain.Run{ID: parentID, WorkflowID: root.ID, WorkflowSnapshot: root, ExecutionContext: parentContext, Status: "waiting", Nodes: map[string]*domain.NodeRun{
+				"testing":  {NodeID: "testing", Status: "succeeded", Attempt: 2, ChildRunID: qa.ID + "-" + scenario},
+				"delivery": {NodeID: "delivery", Status: "pending"},
+			}}
+			var child domain.Run
+			raw, _ := json.Marshal(qa)
+			_ = json.Unmarshal(raw, &child)
+			child.ID = parent.Nodes["testing"].ChildRunID
+			child.ExecutionContext.ParentRunID, child.ExecutionContext.ParentNodeID, child.ExecutionContext.WorkspaceRunID = parentID, "testing", parentID
+			for i, a := range child.Artifacts {
+				child.Artifacts[i] = newArtifact(child.ID, a.NodeID, a.Attempt, a.Name, a.Path, a.MediaType, []byte(a.Content))
+			}
+			ctx := parentContext
+			ctx.ParentRunID, ctx.ParentNodeID = parentID, "delivery"
+			switch scenario {
+			case "wrong-child":
+				parent.Nodes["testing"].ChildRunID = second.ID
+			case "wrong-parent-project":
+				parent.ExecutionContext.ProjectID = "other"
+			case "wrong-parent-workflow":
+				parent.WorkflowID = "other-root"
+			case "wrong-parent-responsible":
+				parent.ExecutionContext.ResponsibleUserID = 2
+			case "wrong-parent-mode":
+				parent.ExecutionContext.DeliveryMode = gitDeliveryMode
+			case "unfinished-testing":
+				parent.Nodes["testing"].Status = "failed"
+			}
+			for _, run := range []domain.Run{parent, child} {
+				if err := s.PutRun(run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := e.workspaceQAInputs(w, &ctx, build)
+			if scenario == "exact-parent" {
+				if err != nil || ctx.WorkspaceQARunID != child.ID {
+					t.Fatal("exact parent selected a different QA child:", err)
+				}
+			} else if err == nil {
+				t.Fatal("invalid parent chain was accepted")
+			}
+		})
 	}
 	for _, scenario := range []string{"other-issue", "other-build", "other-review", "stale-output", "missing-runtime", "wrong-source", "other-round"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -474,6 +569,231 @@ func TestWorkspaceRunnerRequiresFormalArtifactTransfer(t *testing.T) {
 	}
 }
 
+func TestWorkspaceCustomExecutionScriptRequiresExplicitUpdate(t *testing.T) {
+	for source, nodeID := range map[string]string{"generic-dualrepo-development": "package-test", "generic-dualrepo-testing": "qa-prepare", "generic-dualrepo-delivery": "acceptance-merge"} {
+		w, err := repo.ReleasedDualRepoWorkflow(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range w.Nodes {
+			if w.Nodes[i].ID == nodeID {
+				w.Nodes[i].Script += "\nprint('CUSTOM-KEEP')\n"
+			}
+		}
+		if _, err = adaptWorkspaceDelivery(w, domain.TelemetryContext{DeliveryMode: workspaceDeliveryMode}); err == nil {
+			t.Fatal("customized execution script was silently overwritten:", nodeID)
+		}
+		if got, err := adaptWorkspaceDelivery(w, domain.TelemetryContext{DeliveryMode: gitDeliveryMode}); err != nil || reviewNode(got, nodeID).Script != reviewNode(w, nodeID).Script {
+			t.Fatal("Git snapshot changed:", nodeID, err)
+		}
+	}
+}
+
+func TestWorkspaceOfflineRestoreRejectsLinks(t *testing.T) {
+	f := newWorkspaceScriptFixture(t, false)
+	for _, id := range []string{"development-submit", "package-test"} {
+		if out, err := f.exec(id); err != nil {
+			t.Fatal(id, err, string(out))
+		}
+	}
+	program := filepath.Join(f.root, ".loopforge-delivery/release/restore.py")
+	for _, scenario := range []string{"target-link", "parent-link"} {
+		t.Run(scenario, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(base, "outside")
+			link := filepath.Join(base, "linked")
+			target := link
+			if scenario == "parent-link" {
+				if err = os.Mkdir(outside, 0700); err != nil {
+					t.Fatal(err)
+				}
+				target = filepath.Join(link, "restored")
+			}
+			if err = os.Symlink(outside, link); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("python3", "-B", program, target).CombinedOutput(); err == nil || !strings.Contains(string(out), "链接") {
+				t.Fatal("offline restore followed a target link:", err, string(out))
+			}
+			if scenario == "target-link" {
+				if _, err = os.Stat(outside); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("offline restore wrote through a dangling link")
+				}
+			} else if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+				t.Fatal("offline restore wrote through a linked parent:", err)
+			}
+		})
+	}
+	build, err := os.ReadFile(filepath.Join(f.root, ".loopforge-delivery/test-packages.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(".agentflow/inputs/lab--delivery-input/test-packages.json", build)
+	for _, scenario := range []string{"export-folder-link", "export-parent-link"} {
+		t.Run(scenario, func(t *testing.T) {
+			name := ".loopforge-delivery/release"
+			if scenario == "export-parent-link" {
+				name = ".loopforge-delivery"
+			}
+			path := filepath.Join(f.root, name)
+			backup := path + "-real"
+			if err := os.Rename(path, backup); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Rename(backup, path)
+			if err := os.Symlink(backup, path); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Remove(path)
+			cmd := exec.Command("python3", "-B", "-c", workspaceDeliveryPython+"\n_ws_export_release()\n")
+			cmd.Dir, cmd.Env = f.root, append(os.Environ(), "AGENTFLOW_RUN_ID=lab")
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "路径越界或涉及链接") {
+				t.Fatal("formal export did not reject a linked destination:", err, string(out))
+			}
+		})
+	}
+}
+
+func workspaceRestorePath(t *testing.T, name string) string {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(base, name)
+}
+
+func TestWorkspacePackageExecutesFromPersistedMetadata(t *testing.T) {
+	for _, scenario := range []string{"valid", "missing-original", "real-test-failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newWorkspaceScriptFixture(t, false)
+			if scenario == "real-test-failure" {
+				f.write("app/test.py", []byte("raise RuntimeError('REAL-TEST-REJECTED')\n"))
+			}
+			if out, err := f.exec("development-submit"); err != nil {
+				t.Fatal(err, string(out))
+			}
+			r := f.run
+			r.Artifacts = nil
+			for _, group := range []string{deliveryInputNode, "development-ready", "development-stage", "development-submit"} {
+				entries, err := os.ReadDir(filepath.Join(f.root, ".agentflow/inputs/lab--"+group))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if scenario == "missing-original" && entry.Name() == "technical-evidence.json" {
+						continue
+					}
+					body, err := os.ReadFile(filepath.Join(f.root, ".agentflow/inputs/lab--"+group, entry.Name()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					media := "application/json"
+					if strings.HasSuffix(entry.Name(), ".md") {
+						media = "text/markdown"
+					}
+					attempt := 1
+					if group == deliveryInputNode {
+						attempt = 0
+					}
+					name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+					r.Artifacts = append(r.Artifacts, newArtifact(r.ID, group, attempt, name, "fixture/"+entry.Name(), media, body))
+				}
+			}
+			// Remove all mounted inputs: only production persistence hydration
+			// may recreate them for the actual, unchanged package-test script.
+			if err := os.RemoveAll(filepath.Join(f.root, ".agentflow")); err != nil {
+				t.Fatal(err)
+			}
+			w := r.WorkflowSnapshot
+			node := reviewNode(w, "package-test")
+			// Keep the production script and every output contract intact;
+			// isolate this one execution from the scheduler's rework loop.
+			node.RejectTo, node.OnFailure, node.MaxAttempts = "", "fail", 1
+			// Admission/original approvals have independent real-byte tests.
+			// This reduced child fixture isolates persistence -> script ->
+			// archive and keeps the production child-scoped input namespace.
+			w.Tags, w.SandboxProfileID, w.AutoSelectSandbox = nil, "test-native", false
+			w.Nodes, w.Edges = nil, nil
+			previous := ""
+			for _, id := range []string{deliveryInputNode, "development-ready", "development-stage", "development-submit", node.ID} {
+				definition := domain.WorkflowNode{ID: id, Type: "script"}
+				if id == node.ID {
+					definition = node
+				}
+				w.Nodes = append(w.Nodes, definition)
+				if previous != "" {
+					w.Edges = append(w.Edges, domain.WorkflowEdge{Source: previous, Target: id})
+				}
+				previous = id
+			}
+			r.WorkflowSnapshot = w
+			r.ExecutionContext.WorkspaceRunID = "package-workspace-owner"
+			r.Nodes[deliveryInputNode] = &domain.NodeRun{NodeID: deliveryInputNode, Status: "succeeded"}
+			r.Nodes[node.ID] = &domain.NodeRun{NodeID: node.ID, Status: "pending"}
+			manager := lfRuntime.NewManagerWithLimit(t.TempDir(), 1)
+			workspace := manager.RunWorkspace(r.ExecutionContext.WorkspaceRunID)
+			if err := os.Rename(f.root, workspace); err != nil {
+				t.Fatal(err)
+			}
+			e := New(f.e.repo, manager)
+			e.ConfigureExecution("workspace-package-isolated", "isolated", time.Minute, true)
+			owner := r
+			owner.ID, owner.Status, owner.ExecutionContext.WorkspaceRunID = r.ExecutionContext.WorkspaceRunID, "waiting", ""
+			owner.Artifacts = nil
+			if err := e.repo.PutRun(owner); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if err := e.Drain(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+			leaseRunnerDispatch(t, e, r)
+			metadata, _ := e.repo.RunProgress(r.ID)
+			for _, a := range metadata.Artifacts {
+				if a.Content != "" {
+					t.Fatal("fixture bypassed metadata-only artifact loading")
+				}
+			}
+			e.executeNode(t.Context(), r.ID, w, node)
+			got, _ := e.repo.RunState(r.ID)
+			nr := got.Nodes[node.ID]
+			if scenario == "valid" {
+				if nr.Status != "succeeded" {
+					t.Fatalf("real package execution failed: %+v; events=%+v", nr, got.Events)
+				}
+				build, err := currentFile(got, node.ID, "test-packages", ".loopforge-delivery/test-packages.json", "application/json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = workspaceBuildInputs(got, build); err != nil {
+					t.Fatal("production output was not a complete formal release:", err)
+				}
+				var metadata struct {
+					Checks []struct {
+						Output   string
+						ExitCode int
+					}
+				}
+				if json.Unmarshal([]byte(build.Content), &metadata) != nil || len(metadata.Checks) != 2 || metadata.Checks[0].ExitCode != 0 || metadata.Checks[1].ExitCode != 0 || !strings.Contains(metadata.Checks[0].Output, "REAL-BUILD") || !strings.Contains(metadata.Checks[1].Output, "REAL-TEST") {
+					t.Fatal("formal package omitted the real build/test outputs")
+				}
+			} else if nr.Status != "failed" {
+				t.Fatalf("untrusted input or real failure was accepted: %+v; events=%+v", nr, got.Events)
+			}
+			if _, err := os.Stat(filepath.Join(workspace, "app/src/index.html")); err != nil {
+				t.Fatal("production execution deleted the only source:", err)
+			}
+		})
+	}
+}
+
 // The synthetic application is built for real. Only model decisions and human
 // approvals are fixtures; no live project, provider, or business run is used.
 func TestWorkspaceIndependentQAAndLinuxAcceptanceRestore(t *testing.T) {
@@ -650,7 +970,7 @@ func TestWorkspaceBuildArchiveAndRestore(t *testing.T) {
 		t.Fatal("large real archive was not larger than the global single-file limit", total)
 	}
 	program := filepath.Join(f.root, ".loopforge-delivery/release/restore.py")
-	restored := filepath.Join(t.TempDir(), "restored")
+	restored := workspaceRestorePath(t, "restored")
 	cmd := exec.Command("python3", "-B", program, restored)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
@@ -701,7 +1021,7 @@ func TestWorkspaceBuildArchiveAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer os.WriteFile(part, body, 0600)
-		target := filepath.Join(t.TempDir(), "must-not-exist")
+		target := workspaceRestorePath(t, "must-not-exist")
 		cmd := exec.Command("python3", "-B", program, target)
 		if out, err := cmd.CombinedOutput(); err == nil {
 			t.Fatal("missing part restored", string(out))
@@ -740,7 +1060,7 @@ func TestWorkspaceBuildArchiveAndRestore(t *testing.T) {
 			if err = os.WriteFile(path, changed, 0600); err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(t.TempDir(), "must-not-exist")
+			target := workspaceRestorePath(t, "must-not-exist")
 			if out, err := exec.Command("python3", "-B", program, target).CombinedOutput(); err == nil {
 				t.Fatal("invalid release restored", string(out))
 			}

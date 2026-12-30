@@ -47,7 +47,7 @@ func validWorkspaceSourcePath(value string) bool {
 	}
 	for _, part := range strings.Split(value, "/") {
 		low := strings.ToLower(part)
-		if part == ".." || strings.HasPrefix(part, ".loopforge") || strings.HasPrefix(low, ".env") || slices.Contains([]string{".git", ".agentflow", ".ssh", ".aws", ".kube", "node_modules", "__pycache__", ".venv", "venv", "target", "build", "dist", ".runtime", ".data", ".cache", ".npm", ".gradle", ".m2", ".idea", "credentials", "credentials.json", "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc", "settings-security.xml"}, part) {
+		if part == ".." || strings.HasPrefix(low, ".loopforge") || strings.HasPrefix(low, ".env") || slices.Contains([]string{".git", ".agentflow", ".ssh", ".aws", ".kube", "node_modules", "__pycache__", ".venv", "venv", "target", "build", "dist", ".runtime", ".data", ".cache", ".npm", ".gradle", ".m2", ".idea", "credentials", "credentials.json", "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc", "settings-security.xml"}, low) {
 			return false
 		}
 		for _, suffix := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"} {
@@ -403,10 +403,12 @@ func (e *Engine) workspaceQAInputs(w domain.WorkflowDefinition, ec *domain.Telem
 	}
 	qaID := reviewNode(root, "testing").SOPWorkflowID
 	selected := ec.WorkspaceQARunID
+	var parent domain.Run
 	if ec.ParentRunID != "" {
-		parent, ok := e.repo.RunProgress(ec.ParentRunID)
+		parent, ok = e.repo.RunProgress(ec.ParentRunID)
 		n := parent.Nodes["testing"]
-		if !ok || n == nil || n.Status != "succeeded" || n.Attempt < 1 || reviewNode(parent.WorkflowSnapshot, "testing").SOPWorkflowID != qaID {
+		pc := parent.ExecutionContext
+		if !ok || parent.WorkflowID != root.ID || pc.ProjectID != ec.ProjectID || pc.IssueID != ec.IssueID || pc.ResponsibleUserID != ec.ResponsibleUserID || pc.DeliveryMode != workspaceDeliveryMode || workspaceRunID(parent) != ec.WorkspaceRunID || reviewNode(parent.WorkflowSnapshot, ec.ParentNodeID).SOPWorkflowID != w.ID || n == nil || n.Status != "succeeded" || n.Attempt < 1 || reviewNode(parent.WorkflowSnapshot, "testing").SOPWorkflowID != qaID {
 			return nil, errCases
 		}
 		if selected != "" && selected != n.ChildRunID {
@@ -426,7 +428,7 @@ func (e *Engine) workspaceQAInputs(w domain.WorkflowDefinition, ec *domain.Telem
 		if candidate.Status != "succeeded" || candidate.WorkflowID != qaID || !repo.IsDualRepo(candidate.WorkflowSnapshot) || candidate.WorkflowSnapshot.BuiltinOrigin.Source != "generic-dualrepo-testing" || candidate.WorkflowSnapshot.BuiltinOrigin.Group != w.BuiltinOrigin.Group || c.DeliveryMode != workspaceDeliveryMode || c.ProjectID != ec.ProjectID || c.IssueID != ec.IssueID || c.ResponsibleUserID != ec.ResponsibleUserID || c.DevelopmentRunID != ec.DevelopmentRunID || c.TestPackagesArtifactID != build.ID || c.TechnicalRunID != ec.TechnicalRunID || c.TechnicalReviewDigest != ec.TechnicalReviewDigest || c.ProductRunID != ec.ProductRunID || c.ProductReviewDigest != ec.ProductReviewDigest || c.CasesRunID != ec.CasesRunID || c.CasesReviewDigest != ec.CasesReviewDigest || c.IsEvolutionReplay() {
 			continue
 		}
-		if ec.ParentRunID != "" && (c.ParentRunID != ec.ParentRunID || c.ParentNodeID != "testing" || c.WorkspaceRunID != ec.WorkspaceRunID) {
+		if ec.ParentRunID != "" && !linkedSOP(parent, reviewNode(parent.WorkflowSnapshot, "testing"), candidate) {
 			return nil, errCases
 		}
 		if source.ID != "" {

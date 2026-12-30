@@ -108,7 +108,11 @@ func TestWorkspaceReleaseFormalDownloadAndRestore(t *testing.T) {
 	if downloadedBytes <= 20<<20 {
 		t.Fatal("did not download a real release larger than20MiB")
 	}
-	restored := filepath.Join(t.TempDir(), "restored")
+	restoreBase, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := filepath.Join(restoreBase, "restored")
 	cmd := exec.Command("python3", "-B", filepath.Join(downloaded, "restore.py"), restored)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))

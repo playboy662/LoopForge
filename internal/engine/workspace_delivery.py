@@ -32,7 +32,14 @@ def _ws_digest(value):
 
 def _ws_hash(path):
     with path.open('rb') as stream:
-        return _ws_hashlib.file_digest(stream, 'sha256').hexdigest()
+        return _ws_stream_hash(stream)
+
+
+def _ws_stream_hash(stream):
+    digest = _ws_hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b''):
+        digest.update(block)
+    return digest.hexdigest()
 
 
 def _ws_read(path):
@@ -214,7 +221,7 @@ def _ws_verify_tar(path, rows):
                      member.size == row['size'] and member.mode & 0o7777 == row['mode'], '归档源码或制品的路径、大小或模式漂移')
             seen.add(member.name)
             with archive.extractfile(member) as stream:
-                _ws_need(_ws_hashlib.file_digest(stream, 'sha256').hexdigest() == row['sha256'], '归档源码或制品字节漂移')
+                _ws_need(_ws_stream_hash(stream) == row['sha256'], '归档源码或制品字节漂移')
     _ws_need(seen == set(expected), '归档源码或制品缺失')
 
 
@@ -538,14 +545,19 @@ def _ws_export_release():
 _WS_RESTORE_PROGRAM = r'''"""Restore a formally downloaded LoopForge workspace release into a new directory."""
 import hashlib, json, os, pathlib, shutil, stat, sys, tarfile, tempfile
 root=pathlib.Path(__file__).resolve().parent
-target=pathlib.Path(sys.argv[1]).resolve() if len(sys.argv)==2 else None
+target=pathlib.Path(os.path.abspath(sys.argv[1])) if len(sys.argv)==2 else None
 def need(ok,message):
     if not ok: raise RuntimeError(message)
 def sha(path):
-    with path.open('rb') as stream: return hashlib.file_digest(stream,'sha256').hexdigest()
+    digest=hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1<<20),b''): digest.update(block)
+    return digest.hexdigest()
 def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-need(target is not None and not target.exists(),'请指定不存在的新恢复目录')
+need(target is not None,'请指定不存在的新恢复目录')
+need(not target.is_symlink() and not any(p.is_symlink() for p in target.parents),'恢复目标及父目录不能是链接，请使用真实目录')
+need(not target.exists(),'请指定不存在的新恢复目录')
 m=json.loads((root/'release-manifest.json').read_bytes())
 need(m['version']=='workspace_v1' and 0<len(m['parts'])<=32,'交付分块清单无效')
 need(digest(m['sourceFiles'])==m['sourceDigest'],'源码清单摘要不符')

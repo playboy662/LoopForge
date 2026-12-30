@@ -1214,6 +1214,13 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	// empty seven-stage reviewers before either graph replacement or the
 	// restricted routed-script comparison, without rewriting catalog/history.
 	latest = dualRepoRunDefaults(latest)
+	if r.ExecutionContext.DeliveryMode == workspaceDeliveryMode {
+		adapted, err := adaptWorkspaceDelivery(latest, r.ExecutionContext)
+		if err != nil {
+			return err
+		}
+		latest = adapted
+	}
 	if err := e.resolveDelivery(&latest, r.RepositoryContexts(), r.ExecutionContext); err != nil {
 		return err
 	}
