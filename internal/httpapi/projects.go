@@ -115,10 +115,10 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 			c.JSON(400, map[string]string{"error": err.Error()})
 			return
 		}
-		// Only choose a default on creation. Before the explicit catalog
-		// upgrade, older installations still have their original template.
+		// Preserve the original backend default only when project access permits
+		// it. Custom delivery definitions are selected through the project field.
 		if isNew && strings.TrimSpace(v.WorkflowID) == "" {
-			v.WorkflowID = h.repo.AvailableDefaultWorkflowID(v.ID, repo.GenericFullDeliveryWorkflowID, repo.GenericBackendDeliveryWorkflowID)
+			v.WorkflowID = h.repo.AvailableDefaultWorkflowID(v.ID, repo.GenericBackendDeliveryWorkflowID)
 		}
 		if err := h.validateProjectEnabledWorkflows(v, existing, exists); err != nil {
 			c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -190,12 +190,6 @@ func (h *projectsHandlers) projects(c *gin.Context) {
 		writeProject := h.repo.PutProject
 		if isNew {
 			writeProject = h.repo.CreateProject
-		}
-		before, after := projectWorkflowIDSet(existing), projectWorkflowIDSet(v)
-		addedFull := after[repo.GenericFullDeliveryWorkflowID] && !before[repo.GenericFullDeliveryWorkflowID]
-		addedTesting := after[repo.DeliveryTestingTemplateID] && !before[repo.DeliveryTestingTemplateID]
-		if addedFull || addedTesting {
-			writeProject = func(project domain.Project) error { return h.repo.BindDeliveryProject(project, isNew, addedFull) }
 		}
 		if err := writeProject(v); err != nil {
 			respond(c, err)

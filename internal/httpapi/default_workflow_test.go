@@ -140,3 +140,25 @@ func TestQuickSetupMemberCannotChangeDefault(t *testing.T) {
 		t.Fatal("member changed default without permission")
 	}
 }
+
+func TestProjectSelectionDoesNotInferChildWorkflowsFromAnID(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "false")
+	f := cvBNewPrivateHTTPFixture(t)
+	p := domain.Project{ID: "configured-default", Name: "Configured default"}
+	if err := f.s.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	// A user-defined graph may have any available ID. Only its explicit node
+	// references are dependencies; saving the project must not install stages.
+	wf := domain.WorkflowDefinition{ID: "generic-full-delivery", Name: "Customer signoff", ProjectID: p.ID, Status: "published",
+		SandboxProfileID: privateHTTPNativeSandbox(t, f.s, p.ID), Nodes: []domain.WorkflowNode{{ID: "signoff", Type: "approval", Name: "Customer signoff"}}}
+	if err := f.s.PutWorkflow(wf); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.s.Workflows())
+	p.WorkflowID = wf.ID
+	saved := requestJSON[domain.Project](t, f.h, http.MethodPut, "/api/projects", p, http.StatusOK)
+	if saved.WorkflowID != wf.ID || len(f.s.Workflows()) != before {
+		t.Fatal("saving the project changed its configured workflow or installed implicit children")
+	}
+}

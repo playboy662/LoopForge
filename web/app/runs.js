@@ -337,7 +337,7 @@ function runRowSteps(r){
   };
   r=snapshot(r);
   const defs=r.workflowSnapshot?.nodes||[], stages=defs.filter(n=>n.type==='sop');
-  const full=r.workflowId==='generic-full-delivery'&&stages.length;
+  const full=stages.length>0;
   const parts=[];
   if(full)parts.push(stages.map(n=>{
     const status=r.nodes?.[n.id]?.status;
@@ -350,7 +350,7 @@ function runRowSteps(r){
   if(step){
     const label=current!==r?(focus.name||focus.id)+' / ':'';
     const progress=current!==r?runProgress(child):null;
-    const name=step.id==='test'?'测试工具与用例核验':step.name||step.id;
+    const name=step.name||step.id;
     parts.push(label+name+' · '+runStepStatusText(current.nodes[step.id])+(progress?' · '+progress.done+'/'+progress.total+' 步已结束':''));
   }else if(!Object.values(current.nodes||{}).some(x=>x?.attempt>0||['succeeded','failed'].includes(x?.status))){
     if(['queued','running'].includes(current.status))parts.push('待启动');
@@ -358,17 +358,18 @@ function runRowSteps(r){
     const last=[...defs].reverse().find(n=>current.nodes?.[n.id]?.status==='succeeded');
     if(last)parts.push((last.name||last.id)+' · '+runStepStatusText(current.nodes[last.id]));
   }
-  const test=current.nodes?.test;
-  if(test?.status==='succeeded'&&Number.isInteger(test.testedCases)&&Number.isInteger(test.totalCases)&&test.testedCases>0&&test.totalCases>=test.testedCases)
-    parts.push('已测 '+test.testedCases+' / '+test.totalCases+' 项');
+  for(const definition of current.workflowSnapshot?.nodes||[]){
+    const node=current.nodes?.[definition.id];
+    if(node?.status==='succeeded'&&Number.isInteger(node.testedCases)&&Number.isInteger(node.totalCases)&&node.testedCases>0&&node.totalCases>=node.testedCases)
+      parts.push((definition.name||definition.id)+' · 已测 '+node.testedCases+' / '+node.totalCases+' 项');
+  }
   return parts.map(t=>'<div class="run-current-step">'+escapeHTML(t)+'</div>').join('');
 }
 function runRowHTML(r,workflows){
   const p=runProgress(r),ctx=runContext(r),group=runIsGroupMode(r),sop=r.workflowSnapshot?.name||workflows.find(w=>w.id===r.workflowId)?.name||r.workflowId;
   const issue=ctx.project&&ctx.issue?.projectId===r.executionContext?.projectId?ctx.issue:null;
   const task=ctx.task?.runId===r.id?ctx.task:null;
-  const taskName=deliveryReviewStage(r)==='testing'?'功能测试':sop;
-  const title=[issue?.title,taskName].filter(Boolean).join(' · ')||'自由协作';
+  const title=[issue?.title,sop].filter(Boolean).join(' · ')||'自由协作';
   const source=issue&&({tapd:'TAPD',gongfeng:'工蜂',local:issue.conversationSessionId?'交付对话':'平台需求'}[issue.source]||'');
   const ref=issue?[ctx.project.name,issue.number?issueKeyFor(issue,ctx.project):'',source].filter(Boolean).join(' · '):'';
   const summary=issue?.clarification?.status==='ready'?String(issue.clarification.summary||'').trim().split(/[。！？\n]/)[0]:'';

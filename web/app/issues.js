@@ -1418,7 +1418,6 @@ function defaultSOPForIssue(issue){
   if(inRunnable(projectSOP))return projectSOP;
   if(projectSOP&&knownSOP(projectSOP))return projectSOP;
   if(inRunnable('requirement-development-production'))return 'requirement-development-production';
-  if(inRunnable('generic-full-delivery'))return 'generic-full-delivery';
   return '';
 }
 function bindIssueTriggers(root=document){root.querySelectorAll('[data-trigger-issue]').forEach(button=>{button.onclick=e=>{e.stopPropagation();e.preventDefault();triggerIssue(button.dataset.triggerIssue)}})}
