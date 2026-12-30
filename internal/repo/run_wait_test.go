@@ -3,9 +3,12 @@ package repo
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"agentflow/internal/domain"
 
 	"gorm.io/gorm/logger"
 )
@@ -13,6 +16,67 @@ import (
 type runWaitQueryRecorder struct {
 	logger.Interface
 	queries []string
+}
+
+// Reattaching a parked child uses its real lease generation and admission
+// revision, while ordinary polling must not read snapshots or artifact bodies.
+func TestReadChildRunBindingPreservesLeaseAndParentIdentity(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	want := domain.Run{
+		ID: "binding-child", WorkflowID: "binding-flow", Status: "waiting", Revision: 7, Generation: 3,
+		AdmissionState: AwaitingParentAdmission, PauseRequested: true, CancelRequested: true,
+		ExecutionContext: domain.TelemetryContext{ProjectID: "project", ParentRunID: "parent", ParentNodeID: "nested", WorkspaceRunID: "parent"},
+		WorkflowSnapshot: domain.WorkflowDefinition{ID: "binding-flow", Nodes: []domain.WorkflowNode{{ID: "work", Type: "command"}}},
+		Nodes:            map[string]*domain.NodeRun{"work": {NodeID: "work", Status: "pending", Attempt: 2}},
+	}
+	if err := s.PutRun(want); err != nil {
+		t.Fatal(err)
+	}
+	want, _ = s.RunState(want.ID)
+	rec := &runWaitQueryRecorder{Interface: s.DB.Logger}
+	s.DB.Logger = rec
+	got, err := s.ReadChildRunBinding(context.Background(), want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != want.ID || got.WorkflowID != want.WorkflowID || got.Status != want.Status || got.Revision != want.Revision || got.Generation != want.Generation || got.AdmissionState != want.AdmissionState || got.PauseRequested != want.PauseRequested || got.CancelRequested != want.CancelRequested || !reflect.DeepEqual(got.ExecutionContext, want.ExecutionContext) {
+		t.Fatalf("incomplete child binding: %+v", got)
+	}
+	if len(rec.queries) != 1 || strings.Contains(rec.queries[0], "snapshot") || len(got.Nodes) != 0 || len(got.Artifacts) != 0 || got.WorkflowSnapshot.ID != "" {
+		t.Fatalf("binding loaded more than child metadata: queries=%v run=%+v", rec.queries, got)
+	}
+}
+
+// Successful handoff retains producer attempts and review receipts in addition
+// to the exact artifact body. Those checks cannot use a header-only child.
+func TestReadChildRunHandoffPreservesProducerState(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	want := domain.Run{
+		ID: "handoff-child", WorkflowID: "handoff-flow", Status: "succeeded",
+		ExecutionContext: domain.TelemetryContext{ProjectID: "project", ParentRunID: "parent", ParentNodeID: "nested", WorkspaceRunID: "parent"},
+		WorkflowSnapshot: domain.WorkflowDefinition{ID: "handoff-flow", Nodes: []domain.WorkflowNode{{ID: "producer", Type: "command"}}},
+		Nodes:            map[string]*domain.NodeRun{"producer": {NodeID: "producer", Status: "succeeded", Attempt: 4, ReviewBatch: &domain.ReviewBatch{Kind: "receipt", Digest: "frozen", Accepted: true}}},
+		Artifacts:        []domain.Artifact{{ID: "handoff-file", RunID: "handoff-child", NodeID: "producer", Attempt: 4, Name: "report", Path: "report.txt", MediaType: "text/plain", Content: "original body"}},
+	}
+	if err := s.PutRun(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ReadChildRunHandoff(context.Background(), want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := got.Nodes["producer"]
+	if got.WorkflowID != want.WorkflowID || got.WorkflowSnapshot.ID != want.WorkflowSnapshot.ID || !reflect.DeepEqual(got.ExecutionContext, want.ExecutionContext) || n == nil || n.Attempt != 4 || n.ReviewBatch == nil || !n.ReviewBatch.Accepted || n.ReviewBatch.Digest != "frozen" || len(got.Artifacts) != 1 || got.Artifacts[0].Content != "original body" || got.Artifacts[0].Attempt != 4 {
+		t.Fatalf("incomplete child handoff: %+v", got)
+	}
 }
 
 func (r *runWaitQueryRecorder) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {

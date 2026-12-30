@@ -181,7 +181,7 @@ func (e *Engine) mergeDeliveryProject(ctx context.Context, run domain.Run, runne
 	q := domain.BranchMRQuery{ProjectID: v.Project, SourceBranch: writableWorkBranch(rc), TargetBranch: repositoryBaseBranch(rc), RemoteProject: deliveryRemoteProject(rc), ResponsibleUserID: run.ExecutionContext.ResponsibleUserID}
 	// Persist the intent before the first external write. Never replay an
 	// ambiguous merge after a disconnect, lease takeover or process restart.
-	claimed, err := e.updateRunAfterCheck(run.ID, false, func(r domain.Run) (bool, bool, error) {
+	claimed, err := e.updateRunAfterCheck(run.ID, runUpdateOptions{}, func(r domain.Run) (bool, bool, error) {
 		n := r.Nodes["mr"]
 		if r.Status != "running" || n == nil || n.Status != "running" || n.Attempt != 1 || r.Generation != run.Generation || r.OwnerInstanceID != e.instanceID || !r.LeaseUntil.After(time.Now()) || ctx.Err() != nil {
 			return true, false, repo.ErrRunDecisionStale

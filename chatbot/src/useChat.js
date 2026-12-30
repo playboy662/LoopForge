@@ -1658,8 +1658,12 @@ export function useChat() {
         if (currentId.current === id) setSession(stored);
         throw Error("这条建议已经处理过，不能执行。");
       }
+      let reviewed;
       try {
-        Object.assign(draft, reviewedOperation(draft, review));
+        reviewed = reviewedOperation(draft, review);
+        // A shared receipt must preserve the original dispatch parameters.
+        // The task result records whether the user chose to rerun.
+        if (draft.tool !== "issues_dispatch") Object.assign(draft, reviewed);
       } catch (error) {
         if (error.draftChanged && currentId.current === id) setSession(stored);
         throw error;
@@ -1681,7 +1685,7 @@ export function useChat() {
             arguments: {
               ...(draft.path ? { path: draft.path } : {}),
               ...(draft.query ? { query: draft.query } : {}),
-              ...(draft.body ? { body: draft.body } : {}),
+              ...(reviewed.body ? { body: reviewed.body } : {}),
             },
           },
         }),
