@@ -5,6 +5,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
 	"agentflow/internal/locale"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 
 	"bytes"
@@ -293,10 +294,12 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 		return
 	}
 	if c.Query("stream") == "1" {
+		session, exists := h.repo.AssistantSessionMetadata(g.SessionID)
+		checkSharing := exists && repo.OrdinaryProjectConversation(session)
 		h.serveAssistantGenerationStream(c, g, func() (domain.AssistantGeneration, bool) {
 			return h.currentGeneration(ownerID, g.SessionID)
 		}, func() bool {
-			if ownerID == user.ID {
+			if !checkSharing || ownerID == user.ID {
 				return true
 			}
 			owner, _, _, err := h.conversationReadScope(c, g.SessionID, user.ID)
