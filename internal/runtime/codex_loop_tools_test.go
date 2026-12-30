@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -31,17 +32,106 @@ func TestCodexLoopBrowserGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"browser_navigate", "browser_snapshot", "browser_take_screenshot", "browser_wait_for"} {
-		if !slices.Contains(c.Args, "mcp_servers."+b.ID+".tools."+tool+".approval_mode=\"approve\"") {
-			t.Errorf("missing grant %s", tool)
-		}
-	}
-	if !c.checkCodexTools || strings.Count(strings.Join(c.Args, " "), "approval_mode") != 4 || !slices.Contains(c.Args, "mcp_servers."+b.ID+".required=true") {
-		t.Fatal("unexpected approval breadth or optional browser")
+	assertCodexBrowserPolicy(t, c.Args)
+	if !c.checkCodexTools {
+		t.Fatal("browser must keep the executable check")
 	}
 	opts.CodexMCPPolicy.BrowserVerification = false
 	if c, err = build(); err != nil || strings.Contains(strings.Join(c.Args, " "), BrowserMCPServerID) {
 		t.Fatalf("disabled browser: %v", err)
+	}
+}
+
+func assertCodexBrowserPolicy(t *testing.T, args []string, prototype ...bool) {
+	t.Helper()
+	prefix := "mcp_servers." + BrowserMCPServerID + "."
+	allowed := codexBrowserApprovalTools
+	isPrototype := len(prototype) > 0 && prototype[0]
+	if isPrototype {
+		allowed = codexPrototypeBrowserTools
+	}
+	for _, tool := range allowed {
+		if !slices.Contains(args, prefix+"tools."+tool+`.approval_mode="approve"`) {
+			t.Errorf("missing unattended page action %s", tool)
+		}
+	}
+	config := strings.Join(args, "\n")
+	for _, key := range []string{"disabled_tools"} {
+		if strings.Contains(config, prefix+key) {
+			t.Errorf("browser must retain its native tool set and default policy: %s", key)
+		}
+	}
+	if !slices.Contains(args, prefix+`default_tools_approval_mode="prompt"`) {
+		t.Fatal("unlisted tools must require approval despite readOnlyHint")
+	}
+	if isPrototype {
+		var filtered []string
+		for _, arg := range args {
+			if strings.HasPrefix(arg, prefix+"enabled_tools=") {
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(arg, prefix+"enabled_tools=")), &filtered)
+			}
+		}
+		if len(filtered) != 4 {
+			t.Fatal("prototype shared browser must expose only four tools")
+		}
+		for _, tool := range allowed {
+			if !slices.Contains(filtered, tool) {
+				t.Fatal("missing prototype observation tool", tool)
+			}
+		}
+	} else if strings.Contains(config, prefix+"enabled_tools") {
+		t.Fatal("ordinary browser tool visibility was filtered")
+	}
+	for _, tool := range []string{"browser_run_code_unsafe", "browser_network_request", "browser_network_requests", "browser_console_messages", "browser_file_upload", "browser_install"} {
+		if strings.Contains(config, prefix+"tools."+tool+".approval_mode") {
+			t.Errorf("non-page tool approval overridden: %s", tool)
+		}
+	}
+	if !slices.Contains(args, prefix+"required=true") || strings.Count(config, prefix+"tools.") != len(allowed) {
+		t.Fatal("unexpected browser approval breadth or optional browser")
+	}
+	if isPrototype {
+		if !strings.Contains(config, "共享浏览器仍仅可导航、等待、快照、截图") {
+			t.Fatal("missing prototype shared-browser boundary")
+		}
+	} else if strings.Contains(config, "需点击、填写或提交时请交由人工确认") || !strings.Contains(config, "点击、填表、截图都用它") {
+		t.Fatal("browser must use its native interaction instructions")
+	}
+}
+
+func TestCodexLoopBrowserLocalAndRunner(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		for _, enabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("runner=%t/enabled=%t", remote, enabled), func(t *testing.T) {
+				workspace := t.TempDir()
+				options := InvocationOptions{
+					BrowserMCP:     &domain.MCPServerDefinition{ID: BrowserMCPServerID, Transport: "http", URL: "http://127.0.0.1:8931/mcp"},
+					CodexMCPPolicy: &domain.CodexMCPPolicy{ProjectID: "fixture", BrowserVerification: enabled},
+					DisableBrowser: !enabled,
+				}
+				ex := domain.ExecutorDefinition{Kind: "codex", Binary: "codex", Args: []string{"exec", "--json"}}
+				agent := domain.AgentDefinition{ID: "tester"}
+				var args []string
+				if remote {
+					prepared, err := NewExecutorRunner().PrepareRemote(workspace, RemoteInvocation{InvocationID: "browser", Executor: ex, Agent: agent, Options: options, Driver: "docker"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					args = prepared.Command.Argv
+				} else {
+					sb := &capturingSandbox{workspace: workspace, driver: "docker"}
+					if _, err := NewExecutorRunner().Run(context.Background(), sb, "browser", ex, agent, domain.AgentAssetBundle{}, "fixture", options, nil); err != nil {
+						t.Fatal(err)
+					}
+					args = sb.argv
+				}
+				if enabled {
+					assertCodexBrowserPolicy(t, args)
+				} else if strings.Contains(strings.Join(args, " "), BrowserMCPServerID) {
+					t.Fatal("disabled browser was injected")
+				}
+			})
+		}
 	}
 }
 
@@ -310,5 +400,47 @@ func TestCodexLoopBoundProject(t *testing.T) {
 	p, err := ResolveCodexLoopPolicy("fixture", domain.WorkflowDefinition{ProjectID: "fixture", BrowserVerification: true}, domain.WorkflowNode{}, domain.AgentDefinition{}, nil)
 	if err != nil || !p.BrowserVerification || len(p.Tools) != 0 {
 		t.Fatal("browser grant not independent")
+	}
+}
+
+// Both local preparation and Runner preparation must reapply the same policy
+// when a saved Codex session is resumed. The prototype relay is a fixture here.
+func TestCodexBrowserScopeOnResume(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		for _, prototype := range []bool{false, true} {
+			for _, resume := range []string{"", "saved-session"} {
+				t.Run(fmt.Sprintf("runner=%t/prototype=%t/resume=%t", remote, prototype, resume != ""), func(t *testing.T) {
+					root := t.TempDir()
+					ex := domain.ExecutorDefinition{Kind: "codex", Args: []string{"exec", "--json"}}
+					agent := domain.AgentDefinition{ID: "fixture"}
+					opts := InvocationOptions{ResumeSessionID: resume, BrowserMCP: &domain.MCPServerDefinition{ID: BrowserMCPServerID, Transport: "http", URL: "http://127.0.0.1:8931/mcp"}, CodexMCPPolicy: &domain.CodexMCPPolicy{ProjectID: "fixture", BrowserVerification: true}}
+					if prototype {
+						opts.Prototype = &domain.PrototypeBinding{Path: prototypePath, InvocationID: "fixture", AgentID: agent.ID}
+						opts.prototype = &domain.MCPServerDefinition{ID: prototypeServer, Transport: "http", URL: "http://127.0.0.1:8932/mcp"}
+					}
+					var command CommandSpec
+					if remote {
+						prepared, err := NewExecutorRunner().PrepareRemote(root, RemoteInvocation{InvocationID: "fixture", Executor: ex, Agent: agent, Options: opts, Driver: "docker"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						command = prepared.Command
+					} else {
+						compiled, err := materializeInvocationForDriver(root, "fixture", ex, agent, domain.AgentAssetBundle{}, opts, "docker")
+						if err != nil {
+							t.Fatal(err)
+						}
+						command, err = providerForKind("codex").Prepare(providerInvocation{Executor: ex, Compiled: compiled, Prompt: "fixture", Driver: "docker", Options: opts, SOP: true})
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					assertCodexBrowserPolicy(t, command.Argv, prototype)
+					if slices.Contains(command.Argv, "resume") != (resume != "") {
+						t.Fatal("resume path not exercised")
+					}
+				})
+			}
+		}
 	}
 }

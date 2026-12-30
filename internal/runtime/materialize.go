@@ -217,9 +217,6 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	compiled.HasMCP = len(mergedMCP) > 0
 	if hint := mcpUsageHint(ex.Kind, mergedMCP, lang); hint != "" {
 		browserHint := browserUsageHint(mergedMCP, lang)
-		if p := options.CodexMCPPolicy; p != nil && p.BrowserVerification {
-			browserHint = lang.Text("\n浏览器验证仅限导航、等待、页面快照和截图。需点击、填写或提交时请交由人工确认。\n", "\nUse the browser only for navigation, waiting, snapshots and screenshots. Leave clicks, data entry and submissions for human review.\n")
-		}
 		if options.prototype != nil {
 			browserHint = lang.Text(
 				"\n共享浏览器仍仅可导航、等待、快照、截图。当前节点已选择离线 HTML 产物："+options.Prototype.Path+"。仅在独立断网的 loopforge-prototype 中使用假数据交互；prototype_open 读取该产物，保存修改后必须再次调用 prototype_open。可选无参 prototype_reload 刷新未改版页面；回执 documentId 递增。按 snapshot 的 ref 操作，prototype_viewport 可设置视口宽高。操作期间文件变更会丢弃结果；只按同一 SHA256、generation 的最终版本回执验收。具体交互、视口和人工审批要求以流程配置为准。禁止真实资料、外部地址、绕过或虚报通过。工具：",

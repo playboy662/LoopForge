@@ -173,6 +173,18 @@ func scopedStdioLaunchers(servers []domain.MCPServerDefinition, bindings map[str
 	return out
 }
 
+// Only ordinary page interaction is approved for unattended browser verification.
+// Other browser tools remain visible but require approval even when annotated read-only.
+var codexBrowserApprovalTools = []string{
+	"browser_navigate", "browser_snapshot", "browser_take_screenshot", "browser_wait_for",
+	"browser_click", "browser_type", "browser_fill_form", "browser_select_option", "browser_press_key",
+	"browser_hover", "browser_drag", "browser_navigate_back", "browser_tabs", "browser_resize", "browser_handle_dialog",
+}
+
+var codexPrototypeBrowserTools = []string{
+	"browser_navigate", "browser_snapshot", "browser_take_screenshot", "browser_wait_for",
+}
+
 func appendCodexPolicy(compiled *compiledConfig, options InvocationOptions) error {
 	p := options.CodexMCPPolicy
 	if options.stdioBindings == nil && len(p.Tools) > 0 {
@@ -186,8 +198,9 @@ func appendCodexPolicy(compiled *compiledConfig, options InvocationOptions) erro
 		if tools == nil {
 			tools = map[string][]string{}
 		}
-		tools[BrowserMCPServerID] = []string{"browser_navigate", "browser_snapshot", "browser_take_screenshot", "browser_wait_for"}
+		tools[BrowserMCPServerID] = codexBrowserApprovalTools
 		if options.prototype != nil {
+			tools[BrowserMCPServerID] = codexPrototypeBrowserTools
 			tools[prototypeServer] = prototypeTools
 		}
 	}
@@ -197,8 +210,15 @@ func appendCodexPolicy(compiled *compiledConfig, options InvocationOptions) erro
 		allowed := slices.Clone(tools[id])
 		slices.Sort(allowed)
 		allowed = slices.Compact(allowed)
-		list, _ := json.Marshal(allowed)
-		setting("enabled_tools", string(list))
+		if id != BrowserMCPServerID || options.prototype != nil {
+			list, _ := json.Marshal(allowed)
+			setting("enabled_tools", string(list))
+		}
+		if id == BrowserMCPServerID {
+			// An unset policy auto-approves readOnlyHint tools, including request
+			// details. Only explicit page-action grants below bypass approval.
+			setting("default_tools_approval_mode", `"prompt"`)
+		}
 		setting("required", "true")
 		for _, name := range allowed {
 			setting("tools."+name+".approval_mode", `"approve"`)

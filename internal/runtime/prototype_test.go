@@ -407,6 +407,7 @@ func TestPrototypePolicy(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		assertCodexBrowserPolicy(t, c.Args, opts.prototype != nil)
 		return strings.Join(c.Args, " ")
 	}
 	cmd := compile()
@@ -415,13 +416,13 @@ func TestPrototypePolicy(t *testing.T) {
 			t.Fatal("missing UI tool or prompt", tool)
 		}
 	}
-	if !strings.Contains(cmd, "可选无参 prototype_reload") || !strings.Contains(cmd, "documentId") || !strings.Contains(cmd, "再次调用 prototype_open") || !strings.Contains(cmd, "最终版本回执") || !strings.Contains(cmd, prototypePath) || strings.Contains(cmd, "browser_click") || strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") {
+	if !strings.Contains(cmd, "可选无参 prototype_reload") || !strings.Contains(cmd, "documentId") || !strings.Contains(cmd, "再次调用 prototype_open") || !strings.Contains(cmd, "最终版本回执") || !strings.Contains(cmd, prototypePath) || !strings.Contains(cmd, "仅在独立断网的 loopforge-prototype 中使用假数据交互") || strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") {
 		t.Fatal("wrong UI policy")
 	}
 	opts.prototype = nil
 	opts.Prototype = nil
 	cmd = compile()
-	if strings.Contains(cmd, prototypeServer) || !strings.Contains(cmd, "需点击、填写或提交时请交由人工确认") || strings.Count(cmd, ".approval_mode=") != 4 {
+	if strings.Contains(cmd, prototypeServer) || !strings.Contains(cmd, "点击、填表、截图都用它") || strings.Count(cmd, ".approval_mode=") != len(codexBrowserApprovalTools) {
 		t.Fatal("changed shared browser")
 	}
 	_, err := PrepareLoopMCPAssets(t.Context(), domain.AgentAssetBundle{MCPServers: []domain.MCPServerDefinition{{ID: prototypeServer}}}, v.Agent, &opts)

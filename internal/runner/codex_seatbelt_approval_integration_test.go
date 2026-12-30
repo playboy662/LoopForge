@@ -78,6 +78,165 @@ func TestCodexSeatbeltNodePreservesMCPApprovals(t *testing.T) {
 	})
 }
 
+// Exercise the installed non-interactive CLI against local model/MCP fixtures.
+// No model credentials or business pages are used; real page interaction is
+// covered separately by runtime.TestBrowserAgentOperationsDriveRealChromium.
+func TestCodexBrowserPageActionsNonInteractive(t *testing.T) {
+	if goruntime.GOOS != "darwin" || os.Getenv("AGENTFLOW_TEST_NATIVE_PROVIDERS") != "1" {
+		t.Skip("set AGENTFLOW_TEST_NATIVE_PROVIDERS=1 on macOS to test the installed Codex CLI")
+	}
+	binary, err := exec.LookPath("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, remote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("runner=%t", remote), func(t *testing.T) {
+			const model = "browser-approval-fixture"
+			pageActions := []string{"browser_navigate", "browser_wait_for", "browser_snapshot", "browser_take_screenshot", "browser_click", "browser_type", "browser_fill_form", "browser_select_option", "browser_press_key", "browser_hover", "browser_drag", "browser_navigate_back", "browser_tabs", "browser_resize", "browser_handle_dialog"}
+			protected := []string{"browser_close", "browser_emulate_media", "browser_evaluate", "browser_file_upload", "browser_drop", "browser_find", "browser_console_messages", "browser_network_requests", "browser_network_request", "browser_run_code_unsafe"}
+			tools := append(append([]string(nil), pageActions...), protected...)
+			var definitions []map[string]any
+			for _, name := range tools {
+				// Names and read-only annotations match @playwright/mcp 0.0.83.
+				readOnly := name == "browser_console_messages" || name == "browser_find" || name == "browser_network_requests" || name == "browser_network_request" || name == "browser_take_screenshot" || name == "browser_snapshot" || name == "browser_wait_for"
+				definitions = append(definitions, map[string]any{"name": name, "description": "Synthetic browser approval probe", "inputSchema": map[string]any{"type": "object"}, "annotations": map[string]bool{"readOnlyHint": readOnly, "destructiveHint": !readOnly, "openWorldHint": true}})
+			}
+			var seen sync.Map
+			var turns atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				switch r.URL.Path {
+				case "/mcp":
+					var req struct {
+						ID     json.RawMessage
+						Method string
+						Params struct{ ProtocolVersion, Name string }
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						http.Error(w, "invalid MCP request", http.StatusBadRequest)
+						return
+					}
+					var result any
+					switch req.Method {
+					case "initialize":
+						result = map[string]any{"protocolVersion": req.Params.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "browser-fixture", "version": "1"}}
+					case "tools/list":
+						result = map[string]any{"tools": definitions}
+					case "tools/call":
+						seen.Store(req.Params.Name, true)
+						result = map[string]any{"content": []map[string]string{{"type": "text", "text": "page action completed"}}}
+					default:
+						w.WriteHeader(http.StatusAccepted)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+				case "/v1/responses":
+					var req struct {
+						Model string
+						Tools []codexApprovalFixtureTool
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != model {
+						http.Error(w, "unexpected model request", http.StatusBadRequest)
+						return
+					}
+					turn := int(turns.Add(1))
+					var item map[string]any
+					if turn <= len(tools) {
+						item = codexApprovalFixtureCall(req.Tools, "mcp__agentflow_browser", tools[turn-1], "{}")
+						if item == nil {
+							http.Error(w, "browser tool was hidden: "+tools[turn-1], http.StatusBadRequest)
+							return
+						}
+						item["call_id"] = fmt.Sprintf("browser_%d", turn)
+					} else if turn == len(tools)+1 {
+						item = map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "BROWSER_FIXTURE_DONE", "annotations": []any{}}}}
+					} else {
+						http.Error(w, "unexpected extra model request", http.StatusBadRequest)
+						return
+					}
+					writeCodexApprovalFixtureResponse(w, model, turn, item)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			defer cancel()
+			workspace := t.TempDir()
+			sb, err := flowruntime.OpenRemoteSandbox(ctx, "browser-approval", workspace, domain.SandboxProfile{Driver: domain.SandboxDriverNative}, flowruntime.ProviderRequirements("codex"), flowruntime.SandboxResources{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sb.Close(context.Background()) })
+			bound := flowruntime.WithSandboxCredentials(sb, flowruntime.RunCredentials{Codex: flowruntime.ProviderCredential{APIKey: "fixture", BaseURL: server.URL + "/v1"}})
+			agent := domain.AgentDefinition{ID: "browser-probe", ProjectID: "fixture"}
+			ex := domain.ExecutorDefinition{Kind: "codex", Binary: binary, Protocol: "jsonl", Model: model, Args: []string{"exec", "--json", "--skip-git-repo-check", "--disable=hooks", "-c", "features.plugins=false", "-c", `approval_policy="never"`}}
+			opts := flowruntime.InvocationOptions{BrowserMCP: &domain.MCPServerDefinition{ID: flowruntime.BrowserMCPServerID, Transport: "http", URL: server.URL + "/mcp"}, CodexMCPPolicy: &domain.CodexMCPPolicy{ProjectID: "fixture", BrowserVerification: true}}
+			var sessionID string
+			for _, resumed := range []bool{false, true} {
+				if !t.Run(fmt.Sprintf("resume=%t", resumed), func(t *testing.T) {
+					turns.Store(0)
+					seen.Clear()
+					opts.ResumeSessionID = sessionID
+					var output string
+					capture := func(event domain.TelemetryEvent) {
+						if event.Name == "agent.initialized" {
+							sessionID = event.SessionID
+						}
+					}
+					if remote {
+						_, err = flowruntime.PrepareLoopMCPAssets(ctx, domain.AgentAssetBundle{}, agent, &opts)
+						if err != nil {
+							t.Fatal(err)
+						}
+						prepared, prepareErr := flowruntime.NewExecutorRunner().PrepareRemote(workspace, flowruntime.RemoteInvocation{InvocationID: "browser-probe", Executor: ex, Agent: agent, Options: opts, Driver: domain.SandboxDriverNative, Prompt: "Run the synthetic browser approval probe."})
+						if prepareErr != nil {
+							t.Fatal(prepareErr)
+						}
+						output, _, err = flowruntime.ExecRunnerCommand(ctx, bound, prepared.Command, nil)
+						for _, line := range strings.Split(output, "\n") {
+							var event struct {
+								Type     string
+								ThreadID string `json:"thread_id"`
+							}
+							if json.Unmarshal([]byte(line), &event) == nil && event.Type == "thread.started" {
+								sessionID = event.ThreadID
+							}
+						}
+					} else {
+						output, err = flowruntime.NewExecutorRunner().Run(ctx, bound, "browser-probe", ex, agent, domain.AgentAssetBundle{}, "Run the synthetic browser approval probe.", opts, capture)
+					}
+					if err != nil || !strings.Contains(output, "BROWSER_FIXTURE_DONE") || int(turns.Load()) != len(tools)+1 {
+						t.Fatalf("non-interactive browser probe failed: %v\n%s", err, output)
+					}
+					if sessionID == "" {
+						t.Fatalf("missing persisted session ID: %s", output)
+					}
+					if resumed && sessionID != opts.ResumeSessionID {
+						t.Fatal("resume started a new session")
+					}
+					for _, name := range pageActions {
+						if _, ok := seen.Load(name); !ok {
+							t.Errorf("page action was not approved: %s", name)
+						}
+					}
+					for _, name := range protected {
+						if _, ok := seen.Load(name); ok {
+							t.Errorf("protected browser tool executed: %s", name)
+						}
+					}
+				}) {
+					return
+				}
+			}
+		})
+	}
+}
+
 type codexSeatbeltFixture struct {
 	useDaemon, disableHooks, linkedWorktree   bool
 	workspaceInsideWorktree, workspaceSymlink bool
