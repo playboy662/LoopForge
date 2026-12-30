@@ -3,10 +3,30 @@ package engine
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"agentflow/internal/domain"
 	"gorm.io/gorm"
 )
+
+func TestConfiguredInputRevisionSurvivesWorkspaceCleanup(t *testing.T) {
+	e, source, w, ec := configuredInputFixture(t)
+	if err := e.FreezeWorkflowInputs(t.Context(), w, &ec); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := ec.InputRevision
+	previous := ec.WorkflowInputs[0].Revision
+	source.WorkspaceCleanedAt = time.Now()
+	if err := e.repo.PutRun(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.FreezeWorkflowInputs(t.Context(), w, &ec); err != nil {
+		t.Fatal("storage-only cleanup invalidated unchanged originals", err)
+	}
+	if ec.InputRevision != confirmed || ec.WorkflowInputs[0].Revision <= previous {
+		t.Fatal("did not keep confirmation and refresh the final transaction revision")
+	}
+}
 
 func TestConfiguredInputRevisionKeepsAutomaticSelection(t *testing.T) {
 	e, source, w, ec := configuredInputFixture(t)

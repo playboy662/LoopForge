@@ -14,6 +14,9 @@ import (
 func inputRevision(w domain.WorkflowDefinition, ec domain.TelemetryContext, bindings []domain.WorkflowInputBinding) string {
 	clean := slices.Clone(bindings)
 	for i := range clean {
+		// Storage-only updates (such as workspace cleanup) do not change the
+		// frozen originals. Keep the live revision for the final write CAS.
+		clean[i].Revision = 0
 		clean[i].Files = slices.Clone(clean[i].Files)
 		for j := range clean[i].Files {
 			clean[i].Files[j].TargetID = "" // assigned only after the consumer exists

@@ -204,6 +204,30 @@ func TestConfiguredBundleBuildUsesFrozenOriginalsAndRealPackage(t *testing.T) {
 	buildConfiguredBundle(t)
 }
 
+func TestConfiguredBundleDeliveryDocumentsHaveDistinctMounts(t *testing.T) {
+	w, err := repo.ReleasedDualRepoWorkflow("generic-dualrepo-delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flow := range []domain.WorkflowDefinition{w, domain.WorkspaceWorkflow(w)} {
+		run := domain.Run{ID: "transport-documents", WorkflowSnapshot: flow}
+		paths := map[string]string{}
+		for _, node := range flow.Nodes {
+			for _, output := range node.ArtifactOutputs {
+				artifact := newArtifact(run.ID, node.ID, 1, output.Name, output.Path, output.MediaType, []byte(output.Name))
+				path := artifactInputRelPath(run, artifact)
+				if previous, exists := paths[path]; exists {
+					t.Fatalf("documents %s and %s share transport path %s", previous, output.Name, path)
+				}
+				paths[path] = output.Name
+			}
+		}
+		if len(paths) < 7 {
+			t.Fatal("delivery fixture omitted document outputs")
+		}
+	}
+}
+
 // Use a Linux test process for the unchanged template's /proc-based live
 // process identity checks; this is a template requirement, not an engine one.
 func TestConfiguredBundleFinalDeliveryPersistsAndRestores(t *testing.T) {
