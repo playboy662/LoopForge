@@ -819,6 +819,7 @@ func (r Runner) SupportsLoopPreflight() bool {
 // credentials are included only when the runtime selects personal credentials
 // and are scrubbed from durable storage when the task finishes.
 type RunnerInvocation struct {
+	Prototype            *PrototypeBinding     `json:"prototype,omitempty"`
 	DeliveryVerification *DeliveryVerification `json:"deliveryVerification,omitempty"`
 	ReviewAttempt        int                   `json:"reviewAttempt,omitempty"`
 	ReviewRework         int                   `json:"reviewRework,omitempty"`

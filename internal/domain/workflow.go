@@ -111,9 +111,12 @@ type WorkflowNode struct {
 	ExecutionScope  string             `json:"executionScope,omitempty"` // run, repositories; empty = run
 	Command         string             `json:"command,omitempty"`        // legacy command-node payload
 	ArtifactOutputs []ArtifactContract `json:"artifactOutputs,omitempty"`
-	JoinRule        string             `json:"joinRule,omitempty"`
-	DefaultTarget   string             `json:"defaultTarget,omitempty"`
-	RejectTo        string             `json:"rejectTo,omitempty"`
+	// PrototypeArtifact opts this agent node into isolated, offline interaction
+	// with one declared HTML output. Names and paths remain workflow data.
+	PrototypeArtifact string `json:"prototypeArtifact,omitempty"`
+	JoinRule          string `json:"joinRule,omitempty"`
+	DefaultTarget     string `json:"defaultTarget,omitempty"`
+	RejectTo          string `json:"rejectTo,omitempty"`
 	// RequireRejectReason makes a human rejection require explicit feedback.
 	RequireRejectReason bool `json:"requireRejectReason,omitempty"`
 	// RetainEnvironment keeps the live workspace until this approval is decided.

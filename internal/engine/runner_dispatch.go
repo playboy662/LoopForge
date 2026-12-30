@@ -229,6 +229,9 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		return "", err
 	}
 	runner, _ := e.repo.Runner(runnerID)
+	if options.Prototype != nil && !runner.SupportsPrototype() {
+		return "", fmt.Errorf("离线原型需要执行机器升级至 %s 或更新版本", domain.RunnerVersionPrototype)
+	}
 	authMode := sopRunnerAuthMode(run.ExecutionContext, runner, ex.Kind)
 	projectShare := runner.OwnerUserID > 0 && runner.OwnerUserID != run.ExecutionContext.ResponsibleUserID
 	if run.ExecutionContext.IsEvolutionReplay() && authMode != domain.RuntimeAuthPersonal {
@@ -246,6 +249,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		NodeID:                        node.ID,
 		InvocationID:                  invocationID,
 		CodexMCPPolicy:                options.CodexMCPPolicy,
+		Prototype:                     options.Prototype,
 		Language:                      run.ExecutionContext.Language,
 		ResumeSessionID:               resumeSessionID,
 		Executor:                      ex,

@@ -20,10 +20,10 @@ const tools = [
   ['prototype_click','Click a current control, including an in-page submit button.', {ref}],
   ['prototype_fill','Fill a text control or select an option by value. Synthetic data only.', {ref,value:{type:'string',maxLength:512}}],
   ['prototype_key','Press a single allowed key on the focused element.', {key:{type:'string',enum:keys}}],
-  ['prototype_viewport','Resize this page without resetting browser storage.', {width:{type:'integer',enum:[1280,1600]}}],
+  ['prototype_viewport','Resize this page without resetting browser storage.', {width:{type:'integer',minimum:240,maximum:3840},height:{type:'integer',minimum:200,maximum:2160}}],
   ['prototype_screenshot','Return a viewport PNG in memory. No output path.']
 ].map(([name,description,properties={}])=>({name,description,inputSchema:{
-  type:'object',properties,required:Object.keys(properties),additionalProperties:false
+  type:'object',properties,required:name==='prototype_viewport'?['width']:Object.keys(properties),additionalProperties:false
 }}))
 
 let browser, ctx, page, sha, reloadPage, documentId, blocked=false, sequence=0, generation=0
@@ -127,7 +127,7 @@ async function action({name,arguments:a={}}, bytes, digest) {
   const tool=tools.find(t=>t.name===name)
   requireSafe(tool && a && typeof a==='object' && !Array.isArray(a))
   const required=tool.inputSchema.required
-  requireSafe(Object.keys(a).length===required.length && required.every(k=>Object.hasOwn(a,k)))
+  requireSafe(Object.keys(a).every(k=>Object.hasOwn(tool.inputSchema.properties,k)) && required.every(k=>Object.hasOwn(a,k)))
   if (name==='prototype_open') {
     await open(bytes,digest)
   } else {
@@ -151,8 +151,8 @@ async function action({name,arguments:a={}}, bytes, digest) {
       requireSafe(keys.includes(a.key))
       await page.keyboard.press(a.key)
     } else if (name==='prototype_viewport') {
-      requireSafe(a.width===1280 || a.width===1600)
-      await page.setViewportSize({width:a.width,height:900})
+      requireSafe(Number.isInteger(a.width) && a.width>=240 && a.width<=3840 && (a.height===undefined || Number.isInteger(a.height) && a.height>=200 && a.height<=2160))
+      await page.setViewportSize({width:a.width,height:a.height||900})
     }
   }
   await page.waitForTimeout(75)
@@ -192,6 +192,13 @@ async function run() {
     let pending=null
     for await (const line of createInterface({input:process.stdin})) {
       const frame=JSON.parse(line)
+      if (frame.prepare===true) {
+        requireSafe(!pending && !browser)
+        browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,
+          args:['--disable-background-networking','--disable-gpu','--disable-dev-shm-usage','--disable-extensions','--disable-sync']})
+        process.stdout.write(JSON.stringify({ready:true})+'\n')
+        continue
+      }
       if (Object.hasOwn(frame,'pageBytes')) {
         requireSafe(!pending && Number.isSafeInteger(frame.pageBytes) && frame.pageBytes>0)
         // A claimed file size is not a memory allocation request.

@@ -40,6 +40,9 @@ func materializeInvocation(workspace, invocationID string, ex domain.ExecutorDef
 }
 
 func materializeInvocationForDriver(workspace, invocationID string, ex domain.ExecutorDefinition, a domain.AgentDefinition, assets domain.AgentAssetBundle, options InvocationOptions, driver string) (compiledConfig, error) {
+	if options.Prototype != nil && (options.prototype == nil || options.Prototype.InvocationID != invocationID || options.Prototype.AgentID != a.ID || options.Prototype.RunID != options.RunID || options.Prototype.NodeID != options.NodeID) {
+		return compiledConfig{}, fmt.Errorf("原型能力未由本次执行环境装配")
+	}
 	if options.CodexMCPPolicy != nil && options.stdioBindings == nil && len(assets.MCPServers) > 0 {
 		return compiledConfig{}, fmt.Errorf("Codex MCP 缺少本次运行的授权检查")
 	}
@@ -53,6 +56,9 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	unlock := lockWorkspace(workspace)
 	defer unlock()
 	agentID := safeID(a.ID)
+	if options.Prototype != nil {
+		agentID = prototypeAgentID(a.ID, invocationID)
+	}
 	if agentID == "" {
 		return compiledConfig{}, fmt.Errorf("agent id is required for runtime isolation")
 	}
@@ -201,9 +207,11 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 	if options.BrowserMCP != nil {
 		mergedMCP = append(mergedMCP, *options.BrowserMCP)
 	}
-	if options.prototype != nil && (options.CodexMCPPolicy == nil || !options.CodexMCPPolicy.BrowserVerification ||
-		ex.Kind != "codex" || driver != "docker" || options.NodeID != "ui") {
+	if options.prototype != nil && (options.Prototype == nil || options.DisableBrowser || (driver != "docker" && driver != "bwrap" && driver != "seatbelt")) {
 		return compiled, fmt.Errorf("原型验证上下文不匹配")
+	}
+	if options.prototype != nil {
+		mergedMCP = append(mergedMCP, *options.prototype)
 	}
 	compiled.HasMCP = len(mergedMCP) > 0
 	if hint := mcpUsageHint(ex.Kind, mergedMCP, lang); hint != "" {
@@ -213,9 +221,10 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		}
 		if options.prototype != nil {
 			browserHint = lang.Text(
-				"\n共享浏览器仅可导航、等待、快照、截图。仅本次演示允许在独立断网的 loopforge-prototype 工具中用假数据交互。用 prototype_open 打开 "+prototypePath+"。修改保存后再次调用 prototype_open 读取最新版本，控件引用和存储会重置。如需刷新未改版原型，可选无参 prototype_reload，原页保留视口和浏览器存储，重置内存和控件引用。回执的 SHA256 和 generation 不变，documentId 递增。刷新不是原型验收必做项。按快照 ref 点击、填写、选择，点击提交按钮或按 Enter 仅触发页内模拟。用 1280、1600 两种宽度复核。若操作期间文件变化，丢弃该结果并重新打开。按 SHA256 和 generation 区分实测动作与页面结果，旧版只记历史，仅最终同版复测可作验收。禁止真实资料、外部地址、绕过或虚报通过。工具：",
-				"\nThe shared browser remains read-only. Use synthetic data only in the offline loopforge-prototype tools. Use prototype_open to open "+prototypePath+" and reopen after each edit. Refs and storage reset. Optional prototype_reload takes no arguments and reloads the unchanged draft in place. It keeps viewport and browser storage, resets memory and refs, and increments documentId within the same SHA256 and generation. Reload is not required for prototype acceptance. Use snapshot refs and submit locally by clicking or pressing Enter. Verify at widths 1280 and 1600. Discard interrupted actions and reopen. Group actual results by SHA256 and generation. Only retests on the final version count. Earlier results are historical. No real data, external URLs or bypasses. Tools: ") + strings.Join(prototypeTools, ", ") + "\n"
+				"\n共享浏览器仍仅可导航、等待、快照、截图。当前节点已选择离线 HTML 产物："+options.Prototype.Path+"。仅在独立断网的 loopforge-prototype 中使用假数据交互；prototype_open 读取该产物，保存修改后必须再次调用 prototype_open。可选无参 prototype_reload 刷新未改版页面；回执 documentId 递增。按 snapshot 的 ref 操作，prototype_viewport 可设置视口宽高。操作期间文件变更会丢弃结果；只按同一 SHA256、generation 的最终版本回执验收。具体交互、视口和人工审批要求以流程配置为准。禁止真实资料、外部地址、绕过或虚报通过。工具：",
+				"\nThe shared browser stays read-only. Selected offline HTML output: "+options.Prototype.Path+". Use synthetic data only with loopforge-prototype. prototype_open reads this output; reopen after edits. Optional prototype_reload refreshes the unchanged page and increments documentId. Use snapshot refs and prototype_viewport for width/height. A changed file invalidates results; use final-version receipts with the same SHA256 and generation. Follow the workflow for interactions, viewports and human approvals. No real data, external URLs or bypasses. Tools: ") + strings.Join(prototypeTools, ", ") + "\n"
 		}
+
 		content = append(content, []byte("\n"+hint+browserHint)...)
 		if err := os.WriteFile(agentSystemPath, content, 0o600); err != nil {
 			return compiled, err
@@ -240,11 +249,6 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		return compiled, err
 	}
 	provider := providerForKind(ex.Kind)
-	// The one-use stdio endpoint belongs only to this invocation. Keep its
-	// arguments out of the shared MCP catalog and workspace configuration.
-	if options.prototype != nil {
-		runtimeMCP = append(runtimeMCP, *options.prototype)
-	}
 	err = provider.Materialize(&providerMaterializeContext{
 		Workspace: workspace, AgentID: agentID, AgentRel: agentRel, RuntimeRel: runtimeRel,
 		ConfigRoot: configRoot, AgentRoot: agentRoot, Content: content, SkillPaths: skillPaths,

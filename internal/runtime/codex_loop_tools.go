@@ -207,6 +207,11 @@ func appendCodexPolicy(compiled *compiledConfig, options InvocationOptions) erro
 			vars, _ := json.Marshal(slices.Compact(slices.Sorted(maps.Values(names))))
 			setting("env_vars", string(vars))
 		}
+		if id == prototypeServer && options.prototype != nil {
+			// Only this MCP inherits the ephemeral token; it is never written
+			// to the workspace or included in the model-visible tool arguments.
+			setting("env_vars", `["LOOPFORGE_PROTOTYPE_TOKEN"]`)
+		}
 		compiled.checkCodexTools = true
 	}
 	return nil

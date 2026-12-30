@@ -1179,10 +1179,11 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	options.RunID, options.NodeID, options.ResumeSessionID = inv.RunID, inv.NodeID, inv.ResumeSessionID
 	options.Language, options.GateResultPath, options.Repositories = inv.Language, inv.GateResultPath, invocationRepositoryContexts(inv)
 	options.ReviewDraftKind = inv.ReviewDraftKind
+	options.Prototype = inv.Prototype
 	options.BrowserMCP, options.RunnerLogin, options.DisableBrowser = browserMCP, inv.CredentialSource == domain.RuntimeAuthLocal, inv.DisableBrowser
 	options.CodexContextWindow = inv.CodexContextWindow
-	if browserMCP != nil && executor.Kind == "codex" {
-		stop, err := runtime.AttachPrototypeBrowser(ctx, sandbox, task, d.runnerID(), &options)
+	if inv.Prototype != nil {
+		stop, err := runtime.AttachPrototypeBrowser(ctx, sandbox, inv.InvocationID, executor, inv.Agent, &options)
 		if err != nil {
 			return execResult{status: domain.RunnerTaskFailed, errMsg: err.Error()}, nil
 		}
@@ -1816,7 +1817,7 @@ func (d *Daemon) defaultWorkspace(taskID string) string {
 }
 
 // runnerVersion is reported at registration; it matches the module build.
-var runnerVersion = domain.RunnerVersionCodexPrepare
+var runnerVersion = domain.RunnerVersionPrototype
 
 // Version returns the runner build version reported at registration.
 func Version() string { return runnerVersion }

@@ -66,6 +66,13 @@ func (r *ExecutorRunner) Run(ctx context.Context, sb Sandbox, invocationID strin
 	if !options.DisableBrowser && options.BrowserMCP == nil && BrowserWantedForExecutor(ex.Kind) {
 		options.BrowserMCP = EnsureSandboxBrowser(ctx, sb, sb.Workspace(), options.RunID, sink)
 	}
+	stopPrototype, err := AttachPrototypeBrowser(ctx, sb, invocationID, ex, agent, &options)
+	if err != nil {
+		return "", err
+	}
+	if stopPrototype != nil {
+		defer stopPrototype()
+	}
 	compiled, err := materializeInvocationForDriver(sb.Workspace(), invocationID, ex, agent, assets, options, driver)
 	if err != nil {
 		return "", err
@@ -127,6 +134,9 @@ func (r *ExecutorRunner) Run(ctx context.Context, sb Sandbox, invocationID strin
 		command.HookOutput = compiled.HookOutput
 	}
 	command = WithCommandEnvironment(command, hookExecutionEnvironment(options.Repositories))
+	if options.prototypeToken != "" {
+		command = WithCommandEnvironment(command, map[string]string{"LOOPFORGE_PROTOTYPE_TOKEN": options.prototypeToken})
+	}
 	command.OwnProcessGroup = true
 	adapter := provider.Protocol(ex, sink)
 	command, closeInput, err := adapter.openSOPInput(command)
@@ -305,6 +315,9 @@ func (r *ExecutorRunner) PrepareRemote(workspace string, inv RemoteInvocation) (
 		command.HookOutput = compiled.HookOutput
 	}
 	command = WithCommandEnvironment(command, hookExecutionEnvironment(inv.Options.Repositories))
+	if inv.Options.prototypeToken != "" {
+		command = WithCommandEnvironment(command, map[string]string{"LOOPFORGE_PROTOTYPE_TOKEN": inv.Options.prototypeToken})
+	}
 	return &PreparedRemote{Command: withBwrapManagedCLI(command, driver)}, nil
 }
 

@@ -18,7 +18,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const DualRepoBundle = "8ba523eb86a11542a65976077e0e7dac850d15ea753af5ae5614b199e92af35c"
+const DualRepoBundle = "58ab4156a2830354d73330079ac66daf7bb9deab8de77a5af8e1936fa7c0700a"
 const DualRepoFull = "generic-dualrepo-full"
 
 // This is an explicit administrator installation, never a startup seed. The

@@ -45,6 +45,9 @@ func decodeGenericTemplate(raw []byte) (GenericTemplate, error) {
 }
 
 func (r *CatalogRepo) putGenericTemplate(template GenericTemplate) error {
+	if err := domain.ValidateWorkflowPrototype(template.Workflow); err != nil {
+		return err
+	}
 	if err := domain.ValidateWorkflowReviewDocuments(template.Workflow); err != nil {
 		return err
 	}

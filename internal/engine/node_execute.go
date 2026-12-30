@@ -1511,6 +1511,16 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				}
 			}
 			options := runtime.InvocationOptions{Language: current.ExecutionContext.Language, LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
+			if node.PrototypeArtifact != "" {
+				if !wf.BrowserVerification || current.ExecutionContext.IsEvolutionReplay() {
+					return "", fmt.Errorf("离线原型需要当前流程启用浏览器验证")
+				}
+				output, err := domain.PrototypeOutput(effectiveNode)
+				if err != nil {
+					return "", err
+				}
+				options.Prototype = &domain.PrototypeBinding{ProjectID: current.ExecutionContext.ProjectID, RunID: runID, NodeID: node.ID, InvocationID: invocationID, AgentID: agent.ID, Path: output.Path}
+			}
 			if ex.Kind == "codex" {
 				if !current.IsWorkspace() && !current.ExecutionContext.IsEvolutionReplay() {
 					policy, policyErr := runtime.ResolveCodexLoopPolicy(current.ExecutionContext.ProjectID, wf, node, agent, assets.MCPServers)
