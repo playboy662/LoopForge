@@ -23,15 +23,18 @@ func configuredReviewReceipt(r domain.Run, gateID string) ([]domain.Artifact, *d
 	w := r.WorkflowSnapshot
 	gate := reviewNode(w, gateID)
 	outputs, err := domain.ReviewDocumentOutputs(w, gate)
+	evidence, evidenceErr := domain.ReviewEvidenceOutputs(w, gate)
 	n, source := r.Nodes[gateID], r.Nodes[gate.ReviewSource]
-	if err != nil || len(outputs) == 0 || n == nil || n.Attempt < 1 || source == nil || source.Attempt < 1 || source.Status != "succeeded" ||
+	if err != nil || evidenceErr != nil || len(outputs) == 0 || n == nil || n.Attempt < 1 || source == nil || source.Attempt < 1 || source.Status != "succeeded" ||
 		r.ID == "" || r.WorkflowID != w.ID || r.ExecutionContext.ProjectID == "" || !w.Generic && !w.Shared && w.ProjectID != r.ExecutionContext.ProjectID || r.IsWorkspace() || r.ExecutionContext.IsEvolutionReplay() {
 		return nil, nil, errConfiguredReview
 	}
 	files := []domain.Artifact{}
-	keys := []any{r.ID, r.WorkflowID, r.ExecutionContext.ProjectID, r.ExecutionContext.IssueID, r.ExecutionContext.ParentRunID, r.ExecutionContext.ParentNodeID, gateID, n.Attempt, gate.ReviewSource, source.Attempt, gate.ReviewDocuments, outputs}
+	keys := []any{r.ID, r.WorkflowID, r.ExecutionContext.ProjectID, r.ExecutionContext.IssueID, r.ExecutionContext.ParentRunID, r.ExecutionContext.ParentNodeID, r.ExecutionContext.InputRevision, r.ExecutionContext.WorkflowInputs, gateID, n.Attempt, gate.ReviewSource, source.Attempt, gate.ReviewDocuments, gate.ReviewEvidence, outputs, evidence}
 	batch := &domain.ReviewBatch{Kind: configuredReviewKind}
-	for i, ref := range gate.ReviewDocuments {
+	refs := append(slices.Clone(gate.ReviewDocuments), gate.ReviewEvidence...)
+	outputs = append(outputs, evidence...)
+	for i, ref := range refs {
 		producer := r.Nodes[ref.NodeID]
 		if producer == nil || producer.Status != "succeeded" || producer.Attempt < 1 {
 			return nil, nil, errConfiguredReview
@@ -62,7 +65,9 @@ func configuredReviewReceipt(r domain.Run, gateID string) ([]domain.Artifact, *d
 			return nil, nil, errConfiguredReview
 		}
 		files = append(files, file)
-		batch.Files = append(batch.Files, domain.ReviewFile{ID: file.ID, SHA256: file.SHA256})
+		if i < len(gate.ReviewDocuments) {
+			batch.Files = append(batch.Files, domain.ReviewFile{ID: file.ID, SHA256: file.SHA256})
+		}
 		keys = append(keys, file.NodeID, file.Attempt, file.ID, file.SHA256, file.Size)
 	}
 	if len(files) == 0 {
@@ -84,6 +89,12 @@ func ConfiguredReviewFiles(r domain.Run, gateID string) []domain.Artifact {
 	if err != nil || !sameConfiguredReview(r.Nodes[reviewNode(r.WorkflowSnapshot, gateID).ReviewSource].ReviewBatch, expected) {
 		return nil
 	}
+	// The complete set above is verified and bound; this projection exposes
+	// only documents explicitly selected for the human reviewer.
+	gate := reviewNode(r.WorkflowSnapshot, gateID)
+	files = slices.DeleteFunc(files, func(file domain.Artifact) bool {
+		return !slices.Contains(gate.ReviewDocuments, domain.WorkflowArtifactRef{NodeID: file.NodeID, Name: file.Name})
+	})
 	for i := range files {
 		files[i].Content = ""
 	}

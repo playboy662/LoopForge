@@ -83,6 +83,7 @@ for key,expected in [('approved',b'reviewed original'),('package',bytes([0,255,1
     item=inputs[key][0]
     data=Path(item['path']).read_bytes()
     assert data==expected and hashlib.sha256(data).hexdigest()==item['sha256']
+assert all(item['sourceRevision'] > 0 and item['sourceAttempt'] == 1 for group in inputs.values() for item in group)
 Path('result.txt').write_text('selected originals verified')`, ArtifactOutputs: []domain.ArtifactContract{{Name: "result", Path: "result.txt", MediaType: "text/plain", Required: true}}}}}
 	requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "PUT", "/api/workflows", consumer, 200)
 	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/workflows/"+consumer.ID+"/publish", nil, 200)

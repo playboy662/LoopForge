@@ -2,11 +2,38 @@ package engine
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"agentflow/internal/domain"
 )
+
+func TestConfiguredArtifactMetadataUsesOnlyMountedCurrentInputs(t *testing.T) {
+	e, r := configuredReviewFixture(t, false)
+	r.WorkflowSnapshot.Nodes = append(r.WorkflowSnapshot.Nodes, domain.WorkflowNode{ID: "unrelated", Type: "script"})
+	r.Nodes["unrelated"] = &domain.NodeRun{NodeID: "unrelated", Status: "succeeded", Attempt: 1}
+	r.Artifacts = append(r.Artifacts, newArtifact(r.ID, "unrelated", 1, "private", "internal/other.bin", "application/octet-stream", []byte("unrelated")))
+	command := e.bindScriptContext(r, "check-by-script", "true")
+	marker := "export AGENTFLOW_ARTIFACTS_JSON='"
+	start := strings.Index(command, marker)
+	if start < 0 {
+		t.Fatal("missing mounted artifact manifest")
+	}
+	encoded := strings.SplitN(command[start+len(marker):], "'\n", 2)[0]
+	var files []struct {
+		ID, NodeID, Name, Path, SHA256 string
+		Size                           int64
+		Attempt                        int
+	}
+	if err := json.Unmarshal([]byte(encoded), &files); err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].NodeID != "draw-map" || files[0].ID != r.Artifacts[0].ID || files[0].SHA256 != r.Artifacts[0].SHA256 || files[0].Path != artifactInputRelPath(r, r.Artifacts[0]) {
+		t.Fatal("manifest escaped mounted selection", files)
+	}
+}
 
 func configuredInputFixture(t *testing.T) (*Engine, domain.Run, domain.WorkflowDefinition, domain.TelemetryContext) {
 	t.Helper()

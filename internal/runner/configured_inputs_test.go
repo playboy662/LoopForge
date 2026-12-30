@@ -72,6 +72,8 @@ from pathlib import Path
 item=json.loads(os.environ['AGENTFLOW_INPUTS_JSON'])['package'][0]
 data=Path(item['path']).read_bytes()
 assert data==bytes([0,255,12,42]) and hashlib.sha256(data).hexdigest()==item['sha256']
+assert item['sourceRevision'] > 0 and item['sourceAttempt'] == 1
+assert item['sourceWorkflowId'] == 'runner-source-config'
 print('cross-run binary checked')`}}}
 	if err = store.PutWorkflow(consumer); err != nil {
 		t.Fatal(err)

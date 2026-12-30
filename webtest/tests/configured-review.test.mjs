@@ -37,6 +37,12 @@ test('review editor persists declared producer references without node-name assu
   app.evaluate(`switchView('flow');state.workflow={...${JSON.stringify(workflow)},projectId:'project-1',name:'Custom',status:'draft'};state.workflow.nodes[2].reviewSource='';state.workflow.nodes[2].reviewDocuments=[];state.selectedNode='customer-signoff';renderProperties()`);
   const source=app.document.querySelector('[data-p="reviewSource"]');source.value='script-check';source.dispatchEvent(new app.window.Event('input'));
   const file=app.document.querySelector('[data-review-node="draw-map"]');assert.ok(file);file.checked=true;file.dispatchEvent(new app.window.Event('change'));
+  const evidence=app.document.querySelector('[data-review-evidence-node="draw-map"]');assert.ok(evidence);evidence.checked=true;evidence.dispatchEvent(new app.window.Event('change'));
+  assert.equal(file.checked,false);
+  assert.deepEqual(JSON.parse(app.evaluate('JSON.stringify(state.workflow.nodes[2].reviewEvidence)')),[{nodeId:'draw-map',name:'map'}]);
+  file.checked=true;file.dispatchEvent(new app.window.Event('change'));
+  assert.equal(evidence.checked,false);
+  assert.equal(app.evaluate('state.workflow.nodes[2].reviewEvidence.length'),0);
   app.router.put('/api/workflows',c=>({status:200,body:{...c.body,revision:1}}));
   await app.evaluate('saveWorkflow()');
   const saved=app.router.calls.find(c=>c.path==='/api/workflows'&&c.method==='PUT').body.nodes[2];

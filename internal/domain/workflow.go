@@ -70,7 +70,10 @@ type WorkflowNode struct {
 	WorkspaceExecution *WorkspaceExecution `json:"workspaceExecution,omitempty"`
 	// ReviewDocuments selects ordered producer originals for display. Omission
 	// retains the legacy card; paths are resolved only from declared outputs.
-	ReviewDocuments    []WorkflowArtifactRef `json:"reviewDocuments,omitempty"`
+	ReviewDocuments []WorkflowArtifactRef `json:"reviewDocuments,omitempty"`
+	// ReviewEvidence participates in the approval digest and input binding,
+	// while remaining hidden from a reviewer who only has approval access.
+	ReviewEvidence     []WorkflowArtifactRef `json:"reviewEvidence,omitempty"`
 	ReviewKind         string                `json:"reviewKind,omitempty"`
 	ReviewSource       string                `json:"reviewSource,omitempty"`
 	ReviewCleanup      string                `json:"reviewCleanup,omitempty"`
@@ -182,13 +185,21 @@ type ArtifactContract struct {
 // ReviewDocumentOutputs resolves a frozen template selection, never a caller
 // supplied path. Only unique outputs from dependency ancestors may be shown.
 func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]ArtifactContract, error) {
-	if len(gate.ReviewDocuments) == 0 {
+	return reviewArtifactOutputs(wf, gate, gate.ReviewDocuments, true)
+}
+
+func ReviewEvidenceOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]ArtifactContract, error) {
+	return reviewArtifactOutputs(wf, gate, gate.ReviewEvidence, false)
+}
+
+func reviewArtifactOutputs(wf WorkflowDefinition, gate WorkflowNode, references []WorkflowArtifactRef, visible bool) ([]ArtifactContract, error) {
+	if len(references) == 0 {
 		return nil, nil
 	}
 	invalid := func() ([]ArtifactContract, error) {
 		return nil, fmt.Errorf("审核节点 %q 的展示原件必须引用上游节点唯一声明的文档输出", gate.ID)
 	}
-	if gate.Type != "approval" || gate.ReviewSource == "" || len(gate.ReviewDocuments) > 32 {
+	if gate.Type != "approval" || gate.ReviewSource == "" || len(gate.ReviewDocuments)+len(gate.ReviewEvidence) > 32 || !visible && len(gate.ReviewDocuments) == 0 {
 		return invalid()
 	}
 	nodes := make(map[string]WorkflowNode, len(wf.Nodes))
@@ -214,7 +225,7 @@ func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]Artifact
 	seen := map[WorkflowArtifactRef]bool{}
 	paths := map[string]bool{}
 	var outputs []ArtifactContract
-	for _, ref := range gate.ReviewDocuments {
+	for _, ref := range references {
 		n, ok := nodes[ref.NodeID]
 		if !ok || ref.NodeID == gate.ID || !upstream[ref.NodeID] || ref.Name == "" || seen[ref] || n.ExecutionScope == "repositories" {
 			return invalid()
@@ -230,8 +241,17 @@ func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]Artifact
 			return invalid()
 		}
 		output := matches[0]
+		if !visible {
+			for _, public := range gate.ReviewDocuments {
+				for _, declared := range nodes[public.NodeID].ArtifactOutputs {
+					if public == ref || declared.Name == public.Name && declared.Path == output.Path {
+						return invalid()
+					}
+				}
+			}
+		}
 		if !SafeWorkspaceRelPath(output.Path) || strings.ContainsAny(output.Path, ":\x00\r\n*?[") || len(output.Path) > 450 || paths[output.Path] ||
-			!ReviewDocumentType(output.Path, output.MediaType) {
+			visible && !ReviewDocumentType(output.Path, output.MediaType) {
 			return invalid()
 		}
 		paths[output.Path] = true
@@ -257,6 +277,16 @@ func ValidateWorkflowReviewDocuments(wf WorkflowDefinition) error {
 	for _, node := range wf.Nodes {
 		if _, err := ReviewDocumentOutputs(wf, node); err != nil {
 			return err
+		}
+		if _, err := ReviewEvidenceOutputs(wf, node); err != nil {
+			return err
+		}
+		for _, hidden := range node.ReviewEvidence {
+			for _, visible := range node.ReviewDocuments {
+				if hidden == visible {
+					return fmt.Errorf("审核节点 %q 的同一原件不能同时作为展示文档和内部证据", node.ID)
+				}
+			}
 		}
 		if len(node.ReviewDocuments) > 0 {
 			if sources[node.ReviewSource] {

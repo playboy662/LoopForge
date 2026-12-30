@@ -1456,10 +1456,11 @@ function flowReviewDocumentPane(n){
   visit(n.id);upstream.delete(n.id);
   const nodes=(state.workflow.nodes||[]).filter(node=>upstream.has(node.id));
   const options=nodes.map(node=>`<option value="${escapeHTML(node.id)}" ${n.reviewSource===node.id?'selected':''}>${escapeHTML(node.name||node.id)}</option>`).join('');
-  const selected=n.reviewDocuments||[];
+  const selected=n.reviewDocuments||[],evidence=n.reviewEvidence||[];
   const files=nodes.flatMap(node=>(node.artifactOutputs||[]).filter(a=>reviewDocumentType(a.path,a.mediaType)&&node.executionScope!=='repositories').map(a=>
     `<label class="fd-check"><input type="checkbox" data-review-node="${escapeHTML(node.id)}" data-review-name="${escapeHTML(a.name)}" ${selected.some(ref=>ref.nodeId===node.id&&ref.name===a.name)?'checked':''}><span>${escapeHTML(node.name||node.id)} · ${escapeHTML(a.name)}${a.required?'':'（可选产物）'}</span></label>`));
-  return `<div class="fd-field"><label>审核收件来源</label><select class="select" data-p="reviewSource"><option value="">不使用原件清单</option>${options}</select></div><div class="fd-field"><label>送审原件</label>${files.join('')||'<p class="prop-hint">上游节点尚无可选文档产物。</p>'}</div>`;
+  const internal=nodes.flatMap(node=>(node.artifactOutputs||[]).filter(a=>node.executionScope!=='repositories').map(a=>`<label class="fd-check"><input type="checkbox" data-review-evidence-node="${escapeHTML(node.id)}" data-review-name="${escapeHTML(a.name)}" ${evidence.some(ref=>ref.nodeId===node.id&&ref.name===a.name)?'checked':''}><span>${escapeHTML(node.name||node.id)} · ${escapeHTML(a.name)}${a.required?'':'（可选产物）'}</span></label>`));
+  return `<div class="fd-field"><label>审核收件来源</label><select class="select" data-p="reviewSource"><option value="">不使用原件清单</option>${options}</select></div><div class="fd-field"><label>送审原件</label>${files.join('')||'<p class="prop-hint">上游节点尚无可选文档产物。</p>'}</div><div class="fd-field"><label>内部校验证据</label>${internal.join('')}</div>`;
 }
 function flowDrawerHead(n,kind,label){
   const agent=kind==='agent'?workflowAgent(n.agentId):null;
@@ -1602,7 +1603,7 @@ function flowGitWriteScopes(){
     if(input.approvalNodeId)for(const file of input.artifacts||[])choices.push({nodeId:'workflow-input-'+input.name,name:file.as,label:input.name+' / '+file.as});
   }
   for(const gate of state.workflow.nodes||[]){
-    if(gate.type==='approval')for(const ref of gate.reviewDocuments||[]){
+    if(gate.type==='approval')for(const ref of [...(gate.reviewDocuments||[]),...(gate.reviewEvidence||[])]){
       if(!choices.some(item=>item.nodeId===ref.nodeId&&item.name===ref.name))choices.push({...ref,label:gate.name+' / '+ref.name});
     }
   }
@@ -1750,6 +1751,16 @@ function bindNodeProperties(host,n){
   host.querySelectorAll('[data-review-node]').forEach(el=>el.onchange=()=>{
     if(flowReadOnly())return;
     flowHistory.record();
+    if(el.checked)host.querySelectorAll('[data-review-evidence-node]').forEach(input=>{if(input.dataset.reviewEvidenceNode===el.dataset.reviewNode&&input.dataset.reviewName===el.dataset.reviewName)input.checked=false});
+    n.reviewDocuments=[...host.querySelectorAll('[data-review-node]:checked')].map(input=>({nodeId:input.dataset.reviewNode,name:input.dataset.reviewName}));
+    n.reviewEvidence=[...host.querySelectorAll('[data-review-evidence-node]:checked')].map(input=>({nodeId:input.dataset.reviewEvidenceNode,name:input.dataset.reviewName}));
+    dirty();
+  });
+  host.querySelectorAll('[data-review-evidence-node]').forEach(el=>el.onchange=()=>{
+    if(flowReadOnly())return;
+    flowHistory.record();
+    if(el.checked)host.querySelectorAll('[data-review-node]').forEach(input=>{if(input.dataset.reviewNode===el.dataset.reviewEvidenceNode&&input.dataset.reviewName===el.dataset.reviewName)input.checked=false});
+    n.reviewEvidence=[...host.querySelectorAll('[data-review-evidence-node]:checked')].map(input=>({nodeId:input.dataset.reviewEvidenceNode,name:input.dataset.reviewName}));
     n.reviewDocuments=[...host.querySelectorAll('[data-review-node]:checked')].map(input=>({nodeId:input.dataset.reviewNode,name:input.dataset.reviewName}));
     dirty();
   });

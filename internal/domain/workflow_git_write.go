@@ -55,7 +55,7 @@ func ValidateWorkflowGitWrite(w WorkflowDefinition) error {
 		}
 		for _, gate := range w.Nodes {
 			if gate.Type == "approval" && prior[gate.ID] {
-				for _, file := range gate.ReviewDocuments {
+				for _, file := range append(append([]WorkflowArtifactRef{}, gate.ReviewDocuments...), gate.ReviewEvidence...) {
 					found = found || file == c.Scope
 				}
 			}

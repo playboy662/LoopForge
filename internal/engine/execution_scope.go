@@ -118,11 +118,23 @@ func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) strin
 		for _, binding := range run.ExecutionContext.WorkflowInputs {
 			for _, file := range binding.Files {
 				artifact := domain.Artifact{NodeID: domain.WorkflowInputNode(binding.Name), Name: file.As, MediaType: file.MediaType}
-				inputs[binding.Name] = append(inputs[binding.Name], map[string]any{"name": file.As, "path": artifactInputRelPath(run, artifact), "sha256": file.SHA256, "size": file.Size, "sourceRunId": binding.RunID, "sourceArtifactId": file.SourceID})
+				inputs[binding.Name] = append(inputs[binding.Name], map[string]any{"name": file.As, "path": artifactInputRelPath(run, artifact), "sha256": file.SHA256, "size": file.Size, "sourceRunId": binding.RunID, "sourceArtifactId": file.SourceID, "sourceWorkflowId": binding.WorkflowID, "sourceRevision": binding.Revision, "sourceAttempt": file.Attempt, "reviewDigest": binding.ReviewDigest})
 			}
 		}
 		raw, _ := json.Marshal(inputs)
 		command = "export AGENTFLOW_INPUTS_JSON=" + shellSingleQuote(string(raw)) + "\n" + command
+	}
+	// Describe the same current upstream artifacts that are mounted for this
+	// node. Scripts can consume declared IDs without guessing input paths or
+	// loading bodies from another run. This does not expose unrelated nodes.
+	if node := reviewNode(run.WorkflowSnapshot, nodeID); node.ID != "" {
+		_, selected, _ := selectArtifactInputs(run.WorkflowSnapshot, node, run)
+		artifacts := make([]map[string]any, 0, len(selected))
+		for _, file := range selected {
+			artifacts = append(artifacts, map[string]any{"id": file.ID, "nodeId": file.NodeID, "name": file.Name, "path": artifactInputRelPath(run, file), "outputPath": file.Path, "mediaType": file.MediaType, "sha256": file.SHA256, "size": file.Size, "attempt": file.Attempt})
+		}
+		raw, _ := json.Marshal(artifacts)
+		command = "export AGENTFLOW_ARTIFACTS_JSON=" + shellSingleQuote(string(raw)) + "\n" + command
 	}
 	// The mode is frozen by repository admission, independently of template
 	// provenance. Export it only when it agrees with the actual workspace.

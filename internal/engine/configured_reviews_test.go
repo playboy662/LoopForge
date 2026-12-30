@@ -111,3 +111,42 @@ func TestConfiguredReviewRejectsChangedOrAmbiguousSources(t *testing.T) {
 		})
 	}
 }
+
+func TestConfiguredReviewKeepsEvidencePrivateAndRejectsChangedEvidence(t *testing.T) {
+	e, run := configuredReviewFixture(t, false)
+	evidence := domain.WorkflowArtifactRef{NodeID: "check-by-script", Name: "private-check"}
+	run.WorkflowSnapshot.Nodes[1].ArtifactOutputs = []domain.ArtifactContract{{Name: evidence.Name, Path: "audit/check.bin", MediaType: "application/octet-stream", Required: true}}
+	run.WorkflowSnapshot.Nodes[2].ReviewEvidence = []domain.WorkflowArtifactRef{evidence}
+	run.Artifacts = append(run.Artifacts, newArtifact(run.ID, evidence.NodeID, 1, evidence.Name, "audit/check.bin", "application/octet-stream", []byte{0, 255, 14}))
+	if err := domain.ValidateWorkflowReviewDocuments(run.WorkflowSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	e.ConfigureExecution("evidence-check", "evidence-check", time.Minute, true)
+	run = leaseRunnerDispatch(t, e, run)
+	e.executeNode(t.Context(), run.ID, run.WorkflowSnapshot, run.WorkflowSnapshot.Nodes[2])
+	e.executeRuns = false
+	view, _ := e.repo.RunProgress(run.ID)
+	batch := view.Nodes["check-by-script"].ReviewBatch
+	if view.Nodes["customer-signoff"].Status != "waiting_approval" || batch == nil || len(batch.Files) != 1 {
+		t.Fatal("hidden evidence changed visible choices", view.Nodes["customer-signoff"])
+	}
+	visible := ConfiguredReviewFiles(view, "customer-signoff")
+	all, _, err := configuredReviewReceipt(view, "customer-signoff")
+	if err != nil || len(visible) != 1 || visible[0].Name != "map" || len(all) != 2 {
+		t.Fatal("private evidence projection failed", err)
+	}
+	expected := NodeExpectation{NodeID: "customer-signoff", Status: "waiting_approval", Attempt: 1, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: slices.Clone(batch.Files)}}
+	changed, _ := e.repo.RunState(run.ID)
+	changed.Artifacts[1].Content = "changed"
+	changed.Artifacts[1].Size = 7
+	changed.Artifacts[1].SHA256 = sha256Hex([]byte("changed"))
+	if err = e.repo.PutRun(changed); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ApproveBy(1, run.ID, expected.NodeID, "", expected); err == nil {
+		t.Fatal("changed private evidence approved using old receipt")
+	}
+}
