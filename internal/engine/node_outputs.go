@@ -415,7 +415,7 @@ func runnerArtifactInputs(wf domain.WorkflowDefinition, node domain.WorkflowNode
 	var manifest strings.Builder
 	var files []domain.RunnerInputFile
 	for _, artifact := range selected {
-		if artifact.Name == "repository-patch" {
+		if !artifactInputHasFile(artifact) {
 			if !sources[artifact.NodeID] {
 				continue
 			}

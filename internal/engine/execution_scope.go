@@ -131,6 +131,9 @@ func (e *Engine) bindScriptContext(run domain.Run, nodeID, command string) strin
 		_, selected, _ := selectArtifactInputs(run.WorkflowSnapshot, node, run)
 		artifacts := make([]map[string]any, 0, len(selected))
 		for _, file := range selected {
+			if !artifactInputHasFile(file) {
+				continue
+			}
 			artifacts = append(artifacts, map[string]any{"id": file.ID, "nodeId": file.NodeID, "name": file.Name, "path": artifactInputRelPath(run, file), "outputPath": file.Path, "mediaType": file.MediaType, "sha256": file.SHA256, "size": file.Size, "attempt": file.Attempt})
 		}
 		raw, _ := json.Marshal(artifacts)

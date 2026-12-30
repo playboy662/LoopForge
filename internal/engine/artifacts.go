@@ -24,6 +24,12 @@ const maxArtifactBytes = 1 << 20
 // clock tick.
 var artifactSeq atomic.Uint64
 
+// Repository patches are instructions/summaries, not mounted input files.
+// Keep metadata projections aligned with both materialization paths.
+func artifactInputHasFile(artifact domain.Artifact) bool {
+	return artifact.Name != "repository-patch"
+}
+
 func materializeInputs(workspace string, wf domain.WorkflowDefinition, node domain.WorkflowNode, run domain.Run, open ...func(string) (io.ReadCloser, error)) (string, error) {
 	sources, selected, stale := selectArtifactInputs(wf, node, run)
 	if err := runtime.RemoveArtifactInputs(workspace, stale); err != nil {
@@ -31,7 +37,7 @@ func materializeInputs(workspace string, wf domain.WorkflowDefinition, node doma
 	}
 	var manifest strings.Builder
 	for _, artifact := range selected {
-		if artifact.Name == "repository-patch" {
+		if !artifactInputHasFile(artifact) {
 			if !sources[artifact.NodeID] {
 				continue
 			}
