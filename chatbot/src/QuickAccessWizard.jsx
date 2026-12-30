@@ -22,8 +22,8 @@ import "./quick-access-wizard.css";
 const selectableWorkflow = (w) => w.id && !w.disabled && w.status === "published";
 const workflowStages = (w) => (w?.nodes || []).filter((n) => n.type === "agent" || n.type === "sop");
 const credentialsRequired = () => uiText(
-  "请先添加一个 GitLab 访问令牌或执行器。",
-  "Add a GitLab access token or configure an executor to continue.",
+  "请先添加一个 Git 凭据或执行器。",
+  "Add a Git credential or configure an executor to continue.",
 );
 const listSeparator = () => uiText("、", ", ");
 
@@ -49,7 +49,7 @@ const wizardSteps = () => [
   {
     id: "workflow",
     title: uiText("默认角色与 LOOP", "Default roles and LOOP"),
-    desc: uiText("选择本项目已发布流程，或暂不绑定", "Choose a published project workflow or leave unbound"),
+    desc: uiText("选择已发布流程，或暂不绑定；共享与通用流程将复制到本项目", "Choose a published workflow or leave unbound; shared and platform workflows are copied into this project"),
   },
   {
     id: "done",
@@ -450,21 +450,55 @@ function BusyLabel({ busy, busyLabel, children }) {
   );
 }
 
-// Keep HTTP and HTTPS scopes distinct. Only a configured GitLab host
-// (or gitlab.com over TLS) can be used in quick setup.
-export function parseGitLabRepo(raw, hosts = []) {
-  const address = String(raw || "").trim().replace(/^git clone +/i, "");
-  if (!/^https?:\/\/[^/]+\//i.test(address) || /[@?#%\\\s\x00-\x1f]/.test(address)) return null;
-  const parts = address.replace(/\/$/, "").split("/").slice(3);
-  if (parts.length < 2 || parts.some(part => !/^[a-z0-9_][a-z0-9_.-]*$/i.test(part) || part.includes(".."))) return null;
-  const repo = globalThis.LoopForgeGitHTTPRepository(address);
-  if (!repo || (repo.host !== "gitlab.com" && !hosts.includes(repo.host))) return null;
-  return repo;
+function parseGitHubRepo(raw) {
+  let value = String(raw || "")
+    .trim()
+    .replace(/^['"]+|['"]+$/g, "")
+    .replace(/^git\s+clone\s+/i, "")
+    .replace(/^github:/i, "https://github.com/")
+    .replace(/^(?:git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)/i, "https://github.com/");
+  if (/^github\.com\//i.test(value)) value = `https://${value}`;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    url.hostname !== "github.com" ||
+    url.username ||
+    url.password ||
+    !["http:", "https:"].includes(url.protocol)
+  )
+    return null;
+  const [owner = "", rawName = ""] = url.pathname.split("/").filter(Boolean);
+  const name = rawName.replace(/\.git$/i, "");
+  const valid = (seg) =>
+    /^[A-Za-z0-9_.-]+$/.test(seg) && seg !== "." && seg !== "..";
+  if (!valid(owner) || !valid(name)) return null;
+  return {
+    project: `github:${owner}/${name}`,
+    provider: "github",
+    name,
+    webUrl: `https://github.com/${owner}/${name}`,
+    cloneUrl: `https://github.com/${owner}/${name}.git`,
+  };
 }
 
-function parseSavedRepo(repo, hosts) {
-  const parsed = parseGitLabRepo(repo?.cloneUrl, hosts);
-  return parsed && parsed.provider === repo.provider ? parsed : null;
+// An ordinary managed link keeps its provider identity. Clone commands can
+// explicitly choose plaintext transport.
+export function parseGongfengRepo(raw, host = "") {
+  if (globalThis.LoopForgeExplicitHTTPClone(raw)) {
+    return globalThis.LoopForgeGitHTTPRepository(raw);
+  }
+  return globalThis.LoopForgeGitSSH(raw) ||
+    globalThis.LoopForgeGongfengRepository(raw, host) ||
+    parseGitHubRepo(raw) ||
+    globalThis.LoopForgeGitHTTPRepository(raw);
+}
+
+function parseSavedRepo(repo, host) {
+  return parseGongfengRepo(repo?.provider === "http" ? globalThis.LoopForgeGitRepositoryReference(repo) : repo?.cloneUrl, host);
 }
 
 function slugifyProjectId(value) {
@@ -530,8 +564,9 @@ export default function QuickAccessWizard({
   const { id: userId, loginName, chineseName, isPlatformAdmin, platformRole, isGuest } = user || {};
   const [credentialsPending, setCredentialsPending] = useState(false);
   const [gitLab, setGitLab] = useState(null);
-  const gitLabHosts = gitLab?.userId === userId ? gitLab?.hosts : undefined;
   const tokenHosts = gitLab?.userId === userId ? gitLab?.tokens : undefined;
+  const [gongfengHost, setGongfengHost] = useState("");
+  const [sshCredentials, setSSHCredentials] = useState({ userId: null, keys: null, error: false });
   const [catalogProjects, setCatalogProjects] = useState(projects);
   const [repositories, setRepositories] = useState([]);
   const [workflows, setWorkflows] = useState([]);
@@ -606,10 +641,10 @@ export default function QuickAccessWizard({
     () =>
       currentProject
         ? (repositories || []).filter(
-            (repo) => repo.projectId === currentProject.id && parseSavedRepo(repo, gitLabHosts),
+            (repo) => repo.projectId === currentProject.id && parseSavedRepo(repo, gongfengHost),
           )
         : [],
-    [currentProject, repositories, gitLabHosts],
+    [currentProject, repositories, gongfengHost],
   );
 
   const defaultRepo = useMemo(() => {
@@ -627,7 +662,7 @@ export default function QuickAccessWizard({
     const projectIdTarget =
       projectMode === "existing" ? currentProject?.id : "";
     return workflows.filter((w) => selectableWorkflow(w) && (
-      projectIdTarget && w.projectId === projectIdTarget && !w.generic && !w.shared
+      w.generic || w.shared || projectIdTarget && w.projectId === projectIdTarget
     ));
   }, [workflows, projectMode, currentProject]);
 
@@ -667,7 +702,15 @@ export default function QuickAccessWizard({
     ? uiText(`${selectedWorkflowId}（原绑定）`, `${selectedWorkflowId} (existing binding)`)
     : uiText("暂不绑定，可先保存项目", "Leave unbound and save the project first");
 
-  const parsedRepo = parseGitLabRepo(repoUrl, gitLabHosts);
+  const parsedRepo = useMemo(() => parseGongfengRepo(repoUrl, gongfengHost), [repoUrl, gongfengHost]);
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    api("/api/auth/gongfeng").then(status => {
+      if (current) setGongfengHost(status?.host || "");
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [open]);
 
   // Reopening during the exit transition reverses it onto the same content.
   useEffect(() => {
@@ -748,14 +791,15 @@ export default function QuickAccessWizard({
         list(`/api/users/${encodeURIComponent(userId)}/git-http-credentials`),
         list("/api/git-https-hosts"),
         list("/api/git-http-hosts"),
-      ]).then(([rows, saved, secure, plain]) => {
+        api(`/api/users/${encodeURIComponent(userId)}/git-ssh-keys`).catch(() => null),
+      ]).then(([rows, saved, secure, plain, keys]) => {
         if (!current()) return;
         setCredentialUser(rows.find(item => Number(item.id) === Number(userId)) || null);
-        const allowed = [...secure, ...plain].filter(globalThis.LoopForgeGitLabInstance).map(item => item.host);
-        const tokens = saved.filter(globalThis.LoopForgeGitLabInstance)
-          .map(item => item.host)
+        const allowed = [...secure, ...plain].map(item => item.host);
+        const tokens = saved.map(item => item.host)
           .filter(host => !host.startsWith("http://") || allowed.includes(host));
         setGitLab({ userId, tokens, hosts: [...allowed, ...tokens] });
+        setSSHCredentials({ userId, keys: Array.isArray(keys) ? keys : [], error: !Array.isArray(keys) });
         setCredentialsPending(false);
       });
     };
@@ -849,17 +893,23 @@ export default function QuickAccessWizard({
   const activeStepIndex = phase === "success" ? steps.length - 1 : step;
   const activeStep = steps[activeStepIndex] || steps[0];
   const wizardStepCount = steps.length - 1;
-  const hasGit = Boolean(tokenHosts?.length);
-  const gitAccess = repo => ({
-    label: repo?.provider === "https" ? "GitLab HTTPS" : "GitLab HTTP",
-    ready: repo ? Boolean(tokenHosts?.includes(repo.host)) : hasGit,
-  });
-  const selectedRepo = (bindRepoNow && parsedRepo) || parseSavedRepo(defaultRepo, gitLabHosts);
+  const gitHubReady = Boolean(storedUser?.gitHubCredentialConfigured);
+  const gongfengReady = Boolean(storedUser?.gitTokenOAuth);
+  const hasGit = gitHubReady || gongfengReady || Boolean(storedUser?.gitSshKeyConfigured) || Boolean(tokenHosts?.length);
+  const hasSSHKey = repo => sshCredentials.userId === userId && !sshCredentials.error && sshCredentials.keys?.some(key => globalThis.LoopForgeGitSSHHost(key.host) === repo?.host);
+  const gitAccess = repo => {
+    if (repo?.provider === "ssh") return {label:"Git SSH",ready:Boolean(hasSSHKey(repo))};
+    if (["http","https"].includes(repo?.provider)) return {label:`Git ${repo.provider.toUpperCase()}`,ready:Boolean(tokenHosts?.includes(repo.host))};
+    if (repo?.provider === "github") return {label:"GitHub",ready:gitHubReady};
+    if (repo?.provider === "gongfeng") return {label:uiText("工蜂","Gongfeng"),ready:gongfengReady};
+    return {label:"Git",ready:hasGit};
+  };
+  const selectedRepo = (bindRepoNow && parsedRepo) || parseSavedRepo(defaultRepo, gongfengHost);
   const repoAccess = gitAccess(selectedRepo);
   const invalidRepo = bindRepoNow && repoUrl.trim() && !parsedRepo;
   const repoError = uiText(
-    "请输入 GitLab 的 HTTP(S) 克隆地址。自建实例请先配置主机，HTTP 需管理员授权。",
-    "Enter a GitLab HTTP(S) clone URL. Configure self-hosted instances first. HTTP requires administrator approval.",
+    "请输入有效的 Git 仓库地址。HTTP 主机需管理员授权，SSH 主机需通过现有校验。",
+    "Enter a valid Git repository URL. HTTP hosts require administrator approval and SSH hosts use the existing validation.",
   );
   const readyCLIs = EXECUTORS.filter(cli => personalEngineConfigured(storedUser, cli.id));
   const cliReady = readyCLIs.length > 0 || Boolean(sponsoredModel);
@@ -929,11 +979,12 @@ export default function QuickAccessWizard({
       let targetProject = currentProject;
       // Save the LOOP the page shows; a stale id hidden by the current
       // filter must never be bound to the project.
-      const sopId = selectedWorkflowId;
+      let sopId = selectedWorkflowId;
+      const copySelected = !workflowBindBlocked && !originalSelection && Boolean(activeWorkflow && (activeWorkflow.generic || activeWorkflow.shared));
       if (projectMode === "existing" && sopId !== (targetProject?.workflowId || "") && workflowBindBlocked)
         throw new Error(uiText("请在有权限的项目配置中调整默认流程。", "Change the default workflow in project settings with the required permission."));
       if (sopId && !originalSelection && !availableWorkflows.some((w) => w.id === sopId))
-        throw new Error(uiText("请先复制并发布本项目私有流程，再选择默认流程。", "Copy and publish a private workflow in this project before selecting it as the default."));
+        throw new Error(uiText("请选择当前可用且已发布的流程。", "Choose an available published workflow."));
       if (projectMode === "create") {
         const id = slugifyProjectId(newProjectId || newProjectName);
         const key = deriveProjectKey(newProjectKey || id);
@@ -951,7 +1002,7 @@ export default function QuickAccessWizard({
             description: "",
             color: "#536dfe",
             ownerId: Number(user?.id) || 0,
-            workflowId: sopId,
+            workflowId: copySelected ? "" : sopId,
             defaultRepositoryId: "",
             members: [],
           },
@@ -959,6 +1010,7 @@ export default function QuickAccessWizard({
         );
       } else if (
         targetProject &&
+        !copySelected &&
         targetProject.workflowId !== sopId &&
         canManageProjectRepos(targetProject, storedUser || user)
       ) {
@@ -967,6 +1019,21 @@ export default function QuickAccessWizard({
           withDefaultWorkflow(targetProject, sopId),
           "PUT",
         );
+      }
+      if (copySelected) {
+        // Reuse the authorized copy/publish path for the selected definition.
+        // A failure leaves the source intact and never fabricates another flow.
+        const copied = await write(`/api/workflows/${encodeURIComponent(sopId)}/clone`, {
+          id: `flow-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`,
+          name: activeWorkflow.name,
+          owner: user?.chineseName || user?.loginName || "",
+          projectId: targetProject.id,
+        });
+        const published = await write(`/api/workflows/${encodeURIComponent(copied.id)}/publish`, {});
+        if (!published?.id || published.status !== "published")
+          throw new Error(uiText("流程副本未发布，请在流程设计中核对后再绑定。", "The workflow copy was not published. Check it in the workflow editor before binding."));
+        sopId = published.id;
+        targetProject = await write("/api/projects", withDefaultWorkflow(targetProject, sopId), "PUT");
       }
       if (!targetProject?.id || (targetProject.workflowId || "") !== sopId)
         throw new Error(uiText("默认流程未更新，请刷新项目配置后确认。", "The default workflow was not updated. Refresh project settings to confirm."));
@@ -982,7 +1049,8 @@ export default function QuickAccessWizard({
           webUrl: parsedRepo.webUrl,
           cloneUrl: parsedRepo.cloneUrl,
           defaultBranch: repoBranch.trim() || "main",
-          repoUrl: parsedRepo.cloneUrl,
+          gongfengProjectId: parsedRepo.project,
+          repoUrl: parsedRepo.provider === "http" ? `git clone ${parsedRepo.cloneUrl}` : parsedRepo.cloneUrl,
         };
         boundRepo = existingRepo
           ? await write("/api/repositories", repository, "PUT")
@@ -1035,7 +1103,7 @@ export default function QuickAccessWizard({
         repository: boundRepo,
         workflow: savedWorkflow,
         roles: (savedWorkflow?.id === activeWorkflow?.id ? roles : []).map(({ id, name }) => ({ id, name })),
-        gitAccess: gitAccess(parseSavedRepo(boundRepo, gitLabHosts)),
+        gitAccess: gitAccess(parseSavedRepo(boundRepo, gongfengHost)),
         cliNames: EXECUTORS.filter(cli => personalEngineConfigured(storedUser, cli.id)).map(cli => cli.label),
       });
       setPhase("success");
@@ -1204,7 +1272,7 @@ export default function QuickAccessWizard({
                             size={14}
                           />
                           <span>
-                            {completedSummary?.gitAccess.label || "GitLab HTTP"}{uiText(" 访问：", " access: ")}
+                            {completedSummary?.gitAccess.label || "Git"}{uiText(" 访问：", " access: ")}
                             {completedSummary?.gitAccess.ready
                               ? uiText("已就绪", "Ready")
                               : uiText("未配置，克隆/推送私有仓库前可在个人配置补齐", "Set up credentials in Personal settings to clone or push to private repositories")}
@@ -1340,14 +1408,14 @@ export default function QuickAccessWizard({
                       <section className="qa-cred-card" aria-labelledby="qa-gitlab-title">
                         <header className="qa-cred-head">
                           <div>
-                            <strong id="qa-gitlab-title">{uiText("GitLab HTTP 仓库授权", "GitLab HTTP repository access")}</strong>
-                            <span>{uiText("在个人配置中添加 Git 访问令牌。优先使用 HTTPS，内网 HTTP 需管理员授权。", "Add a Git access token in Personal settings. Prefer HTTPS. Internal HTTP requires administrator approval.")}</span>
+                            <strong id="qa-gitlab-title">{uiText("Git 仓库授权", "Git repository access")}</strong>
+                            <span>{uiText("沿用个人配置中的 GitHub、工蜂、HTTP(S) 令牌和 SSH 密钥；仓库与主机权限仍由平台校验。", "Use GitHub, Gongfeng, HTTP(S) tokens or SSH keys from Personal settings; the platform still validates repository and host access.")}</span>
                           </div>
                           <StatusPill ok={hasGit} />
                         </header>
                         <div className="qa-cred-body">
                           <button type="button" className="qa-btn qa-btn-primary qa-btn-sm" disabled={!userId || isGuest} onClick={() => openCredentialSettings("gitHttpCredentials", undefined, { returnToQuickAccess: true })}>
-                            {hasGit ? uiText("管理 GitLab 访问令牌", "Manage GitLab access tokens") : uiText("配置 GitLab 访问令牌", "Configure a GitLab access token")}
+                            {hasGit ? uiText("管理 Git 访问凭据", "Manage Git credentials") : uiText("配置 Git 访问凭据", "Configure Git credentials")}
                           </button>
                         </div>
                       </section>
@@ -1514,7 +1582,7 @@ export default function QuickAccessWizard({
                                   ? uiText("旧项目可直接追加新仓库，复用已有流程与角色；留空则沿用现有仓库", "Add a repository and reuse the project's workflows and roles. Leave the URL blank to keep its current repositories.")
                                   : uiText("沿用项目现有仓库与流程", "Keep this project's repositories and workflows.")
                                 : bindRepoNow
-                                  ? uiText("粘贴 GitLab HTTP(S) 克隆地址，自动设为项目默认仓库", "Paste a GitLab HTTP(S) clone URL to set the project's default repository.")
+                                  ? uiText("粘贴 Git 仓库地址，自动设为项目默认仓库", "Paste a Git repository URL to set the project's default repository.")
                                   : uiText("已跳过，可在派发需求或项目配置中再绑定", "You can link a repository later when dispatching an issue or in Project settings.")}
                             </span>
                           </div>
@@ -1572,7 +1640,7 @@ export default function QuickAccessWizard({
                                     {projectMode === "existing" &&
                                     projectRepos.length
                                       ? uiText("新增仓库地址（可选）", "New repository URL (optional)")
-                                      : uiText("GitLab HTTP(S) 克隆地址", "GitLab HTTP(S) clone URL")}
+                                      : uiText("Git 仓库地址", "Git repository URL")}
                                   </span>
                                   <input
                                     className="qa-input qa-mono"
@@ -1623,8 +1691,8 @@ export default function QuickAccessWizard({
                                 </p>
                               )}
                               {parsedRepo && !repoAccess.ready && !credentialsPending ? (
-                                <p className="qa-hint">
-                                  {uiText("该主机未配置 GitLab 访问令牌，私有仓库请先返回上一步配置。", "For private repositories, go back and configure a GitLab access token for this host.")}
+                                  <p className="qa-hint">
+                                  {uiText("未确认该仓库的访问凭据，可返回个人配置添加；保存和运行仍会校验真实权限。", "Repository credentials are not confirmed. Add them in Personal settings; saving and running still validate actual access.")}
                                 </p>
                               ) : null}
                             </div>

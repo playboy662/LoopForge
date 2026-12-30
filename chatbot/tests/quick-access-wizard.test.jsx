@@ -67,7 +67,7 @@ vi.mock("../src/api.js", async (original) => ({
 import QuickAccessWizard, {
   HarnessSelect,
   HarnessSwitch,
-  parseGitLabRepo,
+  parseGongfengRepo,
   sharedModelNames,
 } from "../src/QuickAccessWizard.jsx";
 
@@ -78,19 +78,16 @@ describe("QuickAccessWizard", () => {
     expect(sharedModelNames(undefined)).toBe("");
   });
 
-  test("accepts only configured GitLab URLs with a group and no embedded credentials", () => {
-    const hosts = ["http://10.0.0.1:8080", "git.company.test:8443"];
-    for (const value of ["git@gitlab.com:g/r", "ssh://git@gitlab.com/g/r", "github:acme/app",
-      "https://github.com/acme/app", "https://unknown.test/g/r", "http://git.company.test:8443/g/r",
-      "https://gitlab.com/team", "https://gitlab.com/a/../b/c", "https://user@gitlab.com/g/r",
-      "https://gitlab.com/g/r/-/tree/main", "https://gitlab.com/g/r?token=x", "https://gitlab.com/g/%2f",
-      "http://10.0.0.1:8081/g/r", "http://gitlab.com/g/r"]) {
-      expect(parseGitLabRepo(value, hosts)).toBeNull();
-    }
-    expect(parseGitLabRepo("git clone http://10.0.0.1:8080/g/sub/app.git", hosts))
-      .toMatchObject({provider:"http", host:hosts[0], name:"app", cloneUrl:"http://10.0.0.1:8080/g/sub/app.git"});
-    expect(parseGitLabRepo("https://git.company.test:8443/g/r.git", hosts))
-      .toMatchObject({provider:"https", host:hosts[1], cloneUrl:"https://git.company.test:8443/g/r.git"});
+  test("preserves the official Git provider parsers without granting access", () => {
+    expect(parseGongfengRepo("git@gitlab.com:g/r.git")).toMatchObject({provider:"ssh",host:"gitlab.com:22"});
+    expect(parseGongfengRepo("ssh://git@gitlab.com:2222/g/r.git")).toMatchObject({provider:"ssh",host:"gitlab.com:2222"});
+    expect(parseGongfengRepo("github:acme/app")).toMatchObject({provider:"github",cloneUrl:"https://github.com/acme/app.git"});
+    expect(parseGongfengRepo("git clone http://10.0.0.1:8080/g/sub/app.git"))
+      .toMatchObject({provider:"http",host:"http://10.0.0.1:8080",name:"app"});
+    expect(parseGongfengRepo("https://git.company.test:8443/g/r.git"))
+      .toMatchObject({provider:"https",host:"git.company.test:8443"});
+    for(const value of ["invalid", "ssh://git:secret@gitlab.com/g/r", "https://user:secret@host.test/g/r", "https://host.test/g/r?token=x"])
+      expect(parseGongfengRepo(value)).toBeNull();
   });
 
   test("select and switch controls respond to keyboard and pointer input", async () => {
@@ -175,7 +172,9 @@ describe("QuickAccessWizard", () => {
       await waitFor(() => expect(select).toHaveTextContent(mode === "new" ? "暂不绑定" : "原项目绑定"));
       await action.click(select);
       const list = within(screen.getByRole("listbox"));
-      expect(list.queryByText(/内置原件|共享原件|外项目私有|未发布草稿|已停用|已归档/)).toBeNull();
+      expect(list.getByText("内置原件")).toBeVisible();
+      expect(list.getByText("共享原件")).toBeVisible();
+      expect(list.queryByText(/外项目私有|未发布草稿|已停用|已归档/)).toBeNull();
       if (mode === "new") {
         expect(list.queryByText(full.name)).toBeNull();
         await action.keyboard("{Escape}");
@@ -202,6 +201,31 @@ describe("QuickAccessWizard", () => {
       delete mockState.retired;
       writeMock.mockClear();
     }
+  });
+
+  test.each(["shared", "generic", "copy-failure"])("explicitly copies a selected %s definition through the normal API", async mode => {
+    const action=userEvent.setup();
+    mockState.catalog=[{id:"visible-source",name:"公开选择",status:"published",[mode==="generic"?"generic":"shared"]:true,projectId:"another"}];
+    mockState.failClone=mode==="copy-failure";
+    writeMock.mockClear();
+    try {
+      render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1"/>);
+      await action.click(await screen.findByRole("button",{name:"下一步"}));
+      await action.click(screen.getByRole("button",{name:"下一步"}));
+      await action.click(screen.getByRole("combobox",{name:"默认交付 LOOP"}));
+      await action.click(within(screen.getByRole("listbox")).getByText("公开选择"));
+      await action.click(screen.getByRole("button",{name:"完成接入"}));
+      expect(writeMock).toHaveBeenCalledWith("/api/workflows/visible-source/clone",expect.objectContaining({projectId:"p1",name:"公开选择"}));
+      if(mode==="copy-failure"){
+        expect(await screen.findByRole("alert")).toHaveTextContent("clone unavailable");
+        expect(writeMock.mock.calls.some(([url])=>url==="/api/projects")).toBe(false);
+        expect(writeMock.mock.calls.some(([url])=>url==="/api/workflows"||url==="/api/agents")).toBe(false);
+      }else{
+        expect(await screen.findByText("快速接入已完成")).toBeVisible();
+        expect(writeMock).toHaveBeenCalledWith("/api/workflows/generic-backend-delivery-p1/publish",{});
+        expect(writeMock).toHaveBeenCalledWith("/api/projects",expect.objectContaining({workflowId:"generic-backend-delivery-p1"}),"PUT");
+      }
+    } finally { delete mockState.catalog;mockState.failClone=false;writeMock.mockClear(); }
   });
 
   test.each(["member", "complex"])("keeps %s defaults read-only before a write", async (mode) => {
@@ -303,7 +327,7 @@ describe("QuickAccessWizard", () => {
       };
 
       expect(screen.getByText("Step 1 of 3")).toBeInTheDocument();
-      expect(screen.getByText("GitLab HTTP repository access")).toBeVisible();
+      expect(screen.getByText("Git repository access")).toBeVisible();
       expectEnglishCopy();
 
       await action.click(screen.getByRole("button", { name: "Next" }));
@@ -311,7 +335,7 @@ describe("QuickAccessWizard", () => {
       expect(screen.getByText(project.name)).toBeVisible();
       await action.type(screen.getByPlaceholderText("https://gitlab.com/group/repo.git"), "invalid");
       await action.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByRole("alert")).toHaveTextContent("Enter a GitLab HTTP(S) clone URL.");
+      expect(screen.getByRole("alert")).toHaveTextContent("Enter a valid Git repository URL.");
       await action.click(screen.getByRole("switch", { name: "Add or link a repository" }));
       expectEnglishCopy();
 
@@ -339,9 +363,9 @@ describe("QuickAccessWizard", () => {
       render(<QuickAccessWizard open user={user} projects={[project]} projectId="p1" />);
       await action.click(screen.getByRole("button", {name:"下一步"}));
       const address = screen.getByPlaceholderText("https://gitlab.com/group/repo.git");
-      await action.type(address, "git@gitlab.com:g/r.git");
+      await action.type(address, "not-a-repository");
       await action.click(screen.getByRole("button", {name:"下一步"}));
-      expect(screen.getByRole("alert")).toHaveTextContent("请输入 GitLab");
+      expect(screen.getByRole("alert")).toHaveTextContent("请输入有效的 Git");
       await action.clear(address);
       await action.type(address, host + "/team/repo.git");
       await action.click(screen.getByRole("button", {name:"下一步"}));
@@ -362,7 +386,7 @@ describe("QuickAccessWizard", () => {
       const address = await screen.findByPlaceholderText("https://gitlab.com/group/repo.git");
       await userAction.type(address, `${host}/team/repo.git`);
       await userAction.click(screen.getByRole("button", { name: "下一步" }));
-      expect(await screen.findByText(/GitLab HTTP 已配置/)).toBeVisible();
+      expect(await screen.findByText(/Git HTTP 已配置/)).toBeVisible();
 
       mockState.httpAuthorizations = [];
       await act(async () => {
@@ -372,7 +396,7 @@ describe("QuickAccessWizard", () => {
           data: { type: "agentflow-credentials-changed" },
         }));
       });
-      expect(await screen.findByText(/GitLab HTTP 未配置/)).toBeVisible();
+      expect(await screen.findByText(/Git HTTP 未配置/)).toBeVisible();
     } finally {
       mockState.httpCredentials = [];
       mockState.httpAuthorizations = [];
@@ -404,7 +428,7 @@ describe("QuickAccessWizard", () => {
       const next = screen.getByRole("button", { name: "下一步" });
       await waitFor(() => expect(next).toBeEnabled());
       await userAction.click(next);
-      expect(screen.getByRole("alert")).toHaveTextContent("请先添加一个 GitLab 访问令牌或执行器。");
+      expect(screen.getByRole("alert")).toHaveTextContent("请先添加一个 Git 凭据或执行器。");
 
       await userAction.click(screen.getByRole("button", { name: "执行器配置", exact: true }));
       expect(post).toHaveBeenCalledWith(
@@ -438,7 +462,7 @@ describe("QuickAccessWizard", () => {
     }
   });
 
-  test("ignores legacy flags, returns to quick setup and refreshes only GitLab token metadata", async () => {
+  test("refreshes the official credential providers when returning to quick setup", async () => {
     mockState.unconfigured = true;
     mockState.savedCredentials = {gitHubCredentialConfigured:true, gitSshKeyConfigured:true, gitTokenOAuth:true};
     mockState.httpCredentials = [{host:"github.com",platform:"github"}, {host:"git.test",platform:"other"},
@@ -452,15 +476,14 @@ describe("QuickAccessWizard", () => {
     apiMock.mockClear();
     try {
       render(<QuickAccessWizard open user={{id:1}} projects={[project]} projectId="p1" />);
-      expect(document.querySelector(".qa-body")).not.toHaveTextContent(/GitHub|PAT|SSH/);
-      await action.click(screen.getByRole("button",{name:"下一步"}));
-      expect(screen.getByRole("alert")).toHaveTextContent("GitLab 访问令牌");
-      await action.click(screen.getByText("配置 GitLab 访问令牌"));
+      expect(document.querySelector(".qa-body")).toHaveTextContent(/GitHub/);
+      await action.click(await screen.findByText("管理 Git 访问凭据"));
       expect(post).toHaveBeenCalledWith({type:"agentflow-chat-open-view",view:"settings",credential:"gitHttpCredentials",returnToQuickAccess:true},location.origin);
       mockState.httpCredentials = [{host:"git.corp.test:8443",platform:"gitlab"}];
       await act(async () => window.dispatchEvent(new MessageEvent("message",{origin:location.origin,source:parent,data:{type:"agentflow-chat-resume-quick-access"}})));
-      expect(await screen.findByText("管理 GitLab 访问令牌")).toBeVisible();
-      expect(apiMock.mock.calls.some(([url])=>/github|gongfeng|git-ssh|git-token/.test(url))).toBe(false);
+      expect(await screen.findByText("管理 Git 访问凭据")).toBeVisible();
+      expect(apiMock.mock.calls.some(([url])=>url==="/api/auth/gongfeng")).toBe(true);
+      expect(apiMock.mock.calls.some(([url])=>url==="/api/users/1/git-ssh-keys")).toBe(true);
     } finally {
       parentWindow.mockRestore();post.mockRestore();frame.remove();
       mockState.unconfigured=false;mockState.savedCredentials={};mockState.httpCredentials=[];

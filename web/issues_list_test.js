@@ -132,7 +132,7 @@ assert.match(workflowOptions, /<option value="old-review" data-search="old-revie
     ["function defaultSOPForIssue(","function bindIssueTriggers("],["function issueWorkflowOptions(","function openIssue("],
   ]) vm.runInContext(slice(from,to),env);
   const issue={projectId:"p",kind:"issue"};
-  assert.equal(env.defaultSOPForIssue(issue),"");
+  assert.equal(env.defaultSOPForIssue(issue),full.id);
   assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement"}),full.id);
   assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement",sopMode:"none"}),"");
   const old={...issue,id:"old",workflowId:"issue-fix-production"};
@@ -144,8 +144,8 @@ assert.match(workflowOptions, /<option value="old-review" data-search="old-revie
   assert.equal(env.missingIssueWorkflows({...old,workflowId:"deleted"}).length,1);
   const testing={...full,id:full.id+"-testing",name:"04 测试与缺陷"};
   env.state.data.workflows.unshift(testing);
-  assert.match(env.issueWorkflowOptions({...issue,kind:"requirement"}),/value="generic-full-delivery-testing" data-search="generic-full-delivery-testing" data-i18n-skip/);
-  assert.equal(env.defaultSOPForIssue(issue),"");
+  assert.match(env.issueWorkflowOptions({...issue,kind:"requirement"}),/value="generic-full-delivery-testing" data-search="generic-full-delivery-testing" data-search-only="true" data-i18n-skip/);
+  assert.equal(env.defaultSOPForIssue(issue),full.id);
   assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement"}),full.id);
   const select={value:""};
   Object.assign(env,{$:selector=>selector==="#reqWorkflow"?select:null,currentProject:()=>project,window:{}});

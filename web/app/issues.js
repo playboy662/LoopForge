@@ -1406,6 +1406,8 @@ function defaultSOPForIssue(issue){
     if(bound)return bound;
     const published=id=>runnable.some(w=>w.id===id&&(!w.status||w.status==='published'));
     if(projectFix&&published(projectFix))return projectFix;
+    const projectSOPDef=runnable.find(w=>w.id===projectSOP);
+    if(projectSOPDef?.generic)return projectSOP;
     return published('issue-fix-production')?'issue-fix-production':'';
   }
   const bound=issue?.workflowId||issue?.sopBindings?.[0]?.workflowId;
