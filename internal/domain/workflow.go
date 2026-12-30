@@ -185,7 +185,7 @@ func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]Artifact
 		return nil, nil
 	}
 	invalid := func() ([]ArtifactContract, error) {
-		return nil, fmt.Errorf("审核节点 %q 的展示原件必须引用上游节点唯一声明的 Markdown 或 SQL 输出", gate.ID)
+		return nil, fmt.Errorf("审核节点 %q 的展示原件必须引用上游节点唯一声明的文档输出", gate.ID)
 	}
 	if gate.Type != "approval" || gate.ReviewSource == "" || len(gate.ReviewDocuments) > 32 {
 		return invalid()
@@ -230,7 +230,7 @@ func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]Artifact
 		}
 		output := matches[0]
 		if !SafeWorkspaceRelPath(output.Path) || strings.ContainsAny(output.Path, ":\x00\r\n*?[") || len(output.Path) > 450 || paths[output.Path] ||
-			!(strings.HasSuffix(output.Path, ".md") && output.MediaType == "text/markdown" || strings.HasSuffix(output.Path, ".sql") && output.MediaType == "text/plain") {
+			!ReviewDocumentType(output.Path, output.MediaType) {
 			return invalid()
 		}
 		paths[output.Path] = true
@@ -244,10 +244,24 @@ func ReviewDocumentOutputs(wf WorkflowDefinition, gate WorkflowNode) ([]Artifact
 	return outputs, nil
 }
 
+func ReviewDocumentType(path, media string) bool {
+	return strings.HasSuffix(path, ".md") && media == "text/markdown" ||
+		(strings.HasSuffix(path, ".sql") || strings.HasSuffix(path, ".txt")) && media == "text/plain" ||
+		strings.HasSuffix(path, ".html") && media == "text/html" ||
+		strings.HasSuffix(path, ".json") && media == "application/json"
+}
+
 func ValidateWorkflowReviewDocuments(wf WorkflowDefinition) error {
+	sources := map[string]bool{}
 	for _, node := range wf.Nodes {
 		if _, err := ReviewDocumentOutputs(wf, node); err != nil {
 			return err
+		}
+		if len(node.ReviewDocuments) > 0 {
+			if sources[node.ReviewSource] {
+				return fmt.Errorf("审核收件节点 %q 只能绑定一个原件审批，请为不同审批使用独立收件节点", node.ReviewSource)
+			}
+			sources[node.ReviewSource] = true
 		}
 	}
 	return nil

@@ -1416,6 +1416,18 @@ function agentBindCard(n){
   return `<div class="fd-field"><label>这个步骤用哪个角色</label><select class="select" data-p="agentId">${opts}</select>${disabledAlert}<p class="prop-hint">${hint}</p></div>
     <div class="fd-role"><div class="fd-role-h"><span class="fd-tile" style="--tint:${flowPalette.roleTint(agent.id)}">${escapeHTML(flowPalette.initial(agent.name))}</span><span class="fd-role-t"><b>${escapeHTML(agent.name)}${agent.disabled?` · ${escapeHTML(lfT('已禁用','Disabled'))}`:''}</b><small>${escapeHTML(taskHint)}</small></span>${boundRoleLink(agent)}</div><div class="fd-stats"><div title="${escapeHTML(model)}"><b class="txt">${escapeHTML(model)}</b><small>模型</small></div><div><b>${arts.length}</b><small>产物</small></div><div><b>${gates.length}</b><small>门禁</small></div><div><b>${agent.loop?.enabled?`${agent.loop.maxIterations||1} 轮`:'单轮'}</b><small>Loop</small></div></div></div>`;
 }
+function flowReviewDocumentPane(n){
+  if(n.type!=='approval')return '';
+  const upstream=new Set();
+  const visit=id=>{for(const edge of state.workflow.edges||[])if(edge.target===id&&!upstream.has(edge.source)){upstream.add(edge.source);visit(edge.source)}};
+  visit(n.id);upstream.delete(n.id);
+  const nodes=(state.workflow.nodes||[]).filter(node=>upstream.has(node.id));
+  const options=nodes.map(node=>`<option value="${escapeHTML(node.id)}" ${n.reviewSource===node.id?'selected':''}>${escapeHTML(node.name||node.id)}</option>`).join('');
+  const selected=n.reviewDocuments||[];
+  const files=nodes.flatMap(node=>(node.artifactOutputs||[]).filter(a=>reviewDocumentType(a.path,a.mediaType)&&node.executionScope!=='repositories').map(a=>
+    `<label class="fd-check"><input type="checkbox" data-review-node="${escapeHTML(node.id)}" data-review-name="${escapeHTML(a.name)}" ${selected.some(ref=>ref.nodeId===node.id&&ref.name===a.name)?'checked':''}><span>${escapeHTML(node.name||node.id)} · ${escapeHTML(a.name)}${a.required?'':'（可选产物）'}</span></label>`));
+  return `<div class="fd-field"><label>审核收件来源</label><select class="select" data-p="reviewSource"><option value="">不使用原件清单</option>${options}</select></div><div class="fd-field"><label>送审原件</label>${files.join('')||'<p class="prop-hint">上游节点尚无可选文档产物。</p>'}</div>`;
+}
 function flowDrawerHead(n,kind,label){
   const agent=kind==='agent'?workflowAgent(n.agentId):null;
   const tile=agent?escapeHTML(flowPalette.initial(agent.name)):flowPalette.icon(FLOW_NODE_TYPES[kind].icon,16);
@@ -1608,7 +1620,7 @@ function renderProperties(){
       const source=n.defectIssue?.[key];
       return `<div class="fd-field"><label>${label}</label><p>${escapeHTML(source?`${source.nodeId} / ${source.name}`:'未配置')}</p></div>`;
     }).join(''):'';
-    const main=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">主配置</span></div><div class="fd-sec-b">${n.type==='agent'?agentBindCard(n)+knowledgeBtn:''}${sopSelect}${scriptPane}${approvalPane}${nodePromptPane}${prototypePane}${scriptArtifacts}${defectInputs}</div></section>`;
+    const main=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">主配置</span></div><div class="fd-sec-b">${n.type==='agent'?agentBindCard(n)+knowledgeBtn:''}${sopSelect}${scriptPane}${approvalPane}${flowReviewDocumentPane(n)}${nodePromptPane}${prototypePane}${scriptArtifacts}${defectInputs}</div></section>`;
     const gates=n.type==='agent'?flowFold('gates','校验顺序',`${effectiveNodeArtifacts(n,workflowAgent(n.agentId)).length} 产物 · ${roleGates(workflowAgent(n.agentId)).length} 门禁`,nodeGatePane(n),false):'';
     const wantReject=state.flowWantReject??(n.onFailure==='reject');
     const stale=n.rejectTo&&!flowRejectTargetOK(n.id,n.rejectTo)?state.workflow.nodes.find(x=>x.id===n.rejectTo):null;
@@ -1668,6 +1680,12 @@ function flowRunnerExecutorWarning(n,runners,selected){
     `Role ${role.name||role.id} uses ${executor.name||executor.id}, which is not enabled on ${machine} (enabled: ${names}). Pick another machine or change the role's CLI.`);
 }
 function bindNodeProperties(host,n){
+  host.querySelectorAll('[data-review-node]').forEach(el=>el.onchange=()=>{
+    if(flowReadOnly())return;
+    flowHistory.record();
+    n.reviewDocuments=[...host.querySelectorAll('[data-review-node]:checked')].map(input=>({nodeId:input.dataset.reviewNode,name:input.dataset.reviewName}));
+    dirty();
+  });
   host.querySelectorAll('[data-route-edge]').forEach(row=>{
     const edge=state.workflow.edges.filter(e=>e.source===n.id)[Number(row.dataset.routeEdgeIndex)];if(!edge)return;
     row.querySelectorAll('[data-route-field]').forEach(el=>el.onchange=()=>{

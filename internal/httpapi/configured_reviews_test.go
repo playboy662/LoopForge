@@ -1,0 +1,111 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"agentflow/internal/auth"
+	"agentflow/internal/domain"
+)
+
+func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	f := cvBNewPrivateHTTPFixture(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = f.e.Drain(ctx)
+	})
+	if err := f.s.PutUser(domain.User{LoginName: "custom-reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	checker, _ := f.s.UserByLoginName("custom-reviewer")
+	project, _ := f.s.Project("platform")
+	project.Members = append(project.Members, domain.ProjectMember{UserID: checker.ID, Role: domain.ProjectRoleMember})
+	if err := f.s.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	const content = "<!doctype html><button>Customer review</button>"
+	w := domain.WorkflowDefinition{ID: "configured-document-flow", Name: "任意客户文档", ProjectID: project.ID, SandboxProfileID: privateHTTPNativeSandbox(t, f.s, project.ID), Nodes: []domain.WorkflowNode{
+		{ID: "map-writer", Name: "输出客户页面", Type: "script", ScriptLanguage: "shell", Script: "mkdir -p audit; printf '%s' '" + content + "' > audit/view.html; printf '%s' 'private' > audit/internal.txt", ArtifactOutputs: []domain.ArtifactContract{
+			{Name: "map", Path: "audit/view.html", MediaType: "text/html", Required: true},
+			{Name: "internal", Path: "audit/internal.txt", MediaType: "text/plain", Required: true},
+		}},
+		{ID: "optional-writer", Name: "可选补充", Type: "script", ScriptLanguage: "shell", Script: "true", ArtifactOutputs: []domain.ArtifactContract{{Name: "optional-note", Path: "audit/optional.md", MediaType: "text/markdown"}}},
+		{ID: "script-validation", Name: "脚本核验", Type: "script", ScriptLanguage: "shell", Script: "test -s audit/view.html"},
+		{ID: "customer-accepts", Name: "客户确认", Type: "approval", RequireApprovers: true, Approvers: &domain.NodeApprovers{UserIDs: []int64{checker.ID}}, ReviewSource: "script-validation", ReviewDocuments: []domain.WorkflowArtifactRef{{NodeID: "map-writer", Name: "map"}, {NodeID: "optional-writer", Name: "optional-note"}}},
+	}, Edges: []domain.WorkflowEdge{{ID: "one", Source: "map-writer", Target: "optional-writer"}, {ID: "two", Source: "optional-writer", Target: "script-validation"}, {ID: "three", Source: "script-validation", Target: "customer-accepts"}}}
+	requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "PUT", "/api/workflows", w, 200)
+	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/workflows/"+w.ID+"/publish", nil, 200)
+	stored := requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "GET", "/api/workflows/"+w.ID, nil, 200)
+	if len(stored.Nodes[3].ReviewDocuments) != 2 {
+		t.Fatal("published selection lost")
+	}
+	other := domain.Project{ID: "review-copy-project", Name: "另一项目", OwnerID: f.user.ID, Members: []domain.ProjectMember{{UserID: checker.ID, Role: domain.ProjectRoleMember}}}
+	if err := f.s.PutProject(other); err != nil {
+		t.Fatal(err)
+	}
+	copy := requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "POST", "/api/workflows/"+w.ID+"/clone", map[string]string{"id": "copied-custom-review", "name": "任意审核副本", "projectId": other.ID}, 201)
+	if copy.ProjectID != other.ID || copy.Nodes[3].ReviewSource != "script-validation" || len(copy.Nodes[3].ReviewDocuments) != 2 {
+		t.Fatal("copy lost configured review")
+	}
+	copy.Nodes[3].ReviewDocuments = copy.Nodes[3].ReviewDocuments[:1]
+	requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "PUT", "/api/workflows", copy, 200)
+	source, _ := f.s.Workflow(w.ID)
+	if len(source.Nodes[3].ReviewDocuments) != 2 {
+		t.Fatal("editing copy changed source project")
+	}
+	started := requestJSONAuthed[domain.Run](t, f.h, f.user, "POST", "/api/runs", map[string]any{"workflowId": w.ID, "projectId": project.ID}, 201)
+	var run domain.Run
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		run, _ = f.s.RunState(started.ID)
+		if run.Nodes["customer-accepts"].Status == "waiting_approval" || run.Status == "failed" {
+			break
+		}
+	}
+	if run.Nodes["customer-accepts"].Status != "waiting_approval" {
+		t.Fatalf("execution did not reach review: %+v", run.Nodes)
+	}
+	pending := requestJSONAuthed[[]domain.Run](t, f.h, checker, "GET", "/api/approvals/pending", nil, 200)
+	if len(pending) != 1 || len(pending[0].Artifacts) != 1 || pending[0].Artifacts[0].Content != "" || pending[0].Nodes["map-writer"].Status != "succeeded" || pending[0].Nodes["optional-writer"].Status != "succeeded" {
+		t.Fatalf("invalid metadata-only review: %+v", pending)
+	}
+	for _, visible := range pending[0].WorkflowSnapshot.Nodes {
+		if visible.Script != "" || visible.NodePrompt != "" {
+			t.Fatal("review projection exposed executable source")
+		}
+	}
+	a := pending[0].Artifacts[0]
+	if a.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(content))) {
+		t.Fatal("artifact bytes were changed")
+	}
+	raw := httptest.NewRequest(http.MethodGet, "/api/runs/"+run.ID+"/artifacts/"+a.ID, nil)
+	token, err := auth.NewClientFromEnv().SignUser(&auth.User{ID: checker.ID, LoginName: checker.LoginName, AuthTime: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.AddCookie(&http.Cookie{Name: authCookieName, Value: token})
+	reply := httptest.NewRecorder()
+	f.h.ServeHTTP(reply, raw)
+	if reply.Code != 200 || reply.Body.String() != content {
+		t.Fatalf("download: %d %s", reply.Code, reply.Body)
+	}
+	for _, other := range run.Artifacts {
+		if other.Name == "internal" {
+			requestJSONAuthed[map[string]any](t, f.h, checker, "GET", "/api/runs/"+run.ID+"/artifacts/"+other.ID, nil, 403)
+		}
+	}
+	batch := pending[0].Nodes["script-validation"].ReviewBatch
+	body := domain.HumanDecision{NodeID: "customer-accepts", Expected: &domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: batch.Files}}
+	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/runs/"+run.ID+"/approve", body, 403)
+	requestJSONAuthed[map[string]any](t, f.h, checker, "POST", "/api/runs/"+run.ID+"/approve", body, 200)
+	got, _ := f.s.RunState(run.ID)
+	if !got.Nodes["script-validation"].ReviewBatch.Accepted || got.Nodes["customer-accepts"].Status != "succeeded" {
+		t.Fatal("review did not persist")
+	}
+}

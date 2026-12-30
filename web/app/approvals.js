@@ -170,7 +170,7 @@ function reviewSelection(button){
   if(product){
     const run=cachedRun(button.dataset.approve);
     const node=run?.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
-    const version=originalStageGate(node)?stageReviewVersion(run,node):productReviewVersion(run);
+    const version=configuredOriginalGate(run,node)?configuredReviewVersion(run,node):originalStageGate(node)?stageReviewVersion(run,node):productReviewVersion(run);
     if(!button.isConnected||button.disabled||!run||!product.dataset.version||product.dataset.version!==version){
       throw new Error(lfT('送审原件已变化，请刷新后重新核对。','Review files changed. Refresh and check again.'));
     }
@@ -182,7 +182,7 @@ function reviewSelection(button){
   }
   if(product){
     const run=cachedRun(button.dataset.approve),node=run.workflowSnapshot?.nodes?.find(n=>n.id===button.dataset.node);
-    if(originalProductGate(node)||originalStageGate(node)){
+    if(configuredOriginalGate(run,node)||originalProductGate(node)||originalStageGate(node)){
       if(nodeDecisionBlock(run,node.id)||
          (button.closest('.ap-card')&&!approvalCardAllowed(run.id,node.id)))throw new Error(lfT('审核清单或权限已变化，请刷新后重新核对。','The review or your permissions changed. Refresh and check again.'));
       const batch=run.nodes[node.reviewSource].reviewBatch;
@@ -226,6 +226,46 @@ function originalStageGate(node){
   return node?.type==='approval'&&((node.id==='technical-approval'&&node.reviewSource==='technical')||
     (node.id==='test-plan-approval'&&node.reviewSource==='testplan'));
 }
+function reviewDocumentType(path='',media=''){
+  return path.endsWith('.md')&&media==='text/markdown'||(path.endsWith('.sql')||path.endsWith('.txt'))&&media==='text/plain'||path.endsWith('.html')&&media==='text/html'||path.endsWith('.json')&&media==='application/json';
+}
+function configuredOriginalGate(run,node){
+  return node?.type==='approval'&&run?.nodes?.[node.reviewSource]?.reviewBatch?.kind==='workflow-originals';
+}
+function configuredReviewFiles(run,node,accepted=false){
+  if(!configuredOriginalGate(run,node))return null;
+  const source=run.nodes[node.reviewSource],batch=source.reviewBatch;
+  const specs=declaredReviewDocuments(run,node);
+  if(!specs||source.status!=='succeeded'||!source.attempt||!!batch.accepted!==accepted||!batch.digest||!Array.isArray(batch.files)||new Set(batch.files.map(f=>f.id)).size!==batch.files.length)return null;
+  const result=[];
+  for(const [producer,name,path,type,required] of specs){
+    const state=run.nodes[producer];
+    if(state?.status!=='succeeded'||!Number.isSafeInteger(state.attempt)||state.attempt<1)return null;
+    const matches=(run.artifacts||[]).filter(a=>a.nodeId===producer&&a.name===name&&a.attempt===state.attempt);
+    if(!matches.length&&!required)continue;
+    const a=matches[0],ref=batch.files[result.length];
+    if(matches.length!==1||a.stale||!a.id||a.runId!==run.id||a.path!==path||a.mediaType!==type||a.repositoryDir||!Number.isSafeInteger(a.size)||a.size<1||a.size>ARTIFACT_PREVIEW_MAX_BYTES||a.id!==ref?.id||a.sha256!==ref.sha256||(run.artifacts||[]).filter(f=>f.id===a.id).length!==1)return null;
+    result.push(a);
+  }
+  return result.length&&result.length===batch.files.length?result:null;
+}
+function configuredReviewVersion(run,node){
+  const files=configuredReviewFiles(run,node);
+  if(!files||!runAcceptsApproval(run)||run.nodes[node.id]?.status!=='waiting_approval')return '';
+  return JSON.stringify([approvalIdentity(),run.id,node.id,approvalExpectation(run,node.id),run.nodes[node.reviewSource].reviewBatch,node.reviewDocuments,files]);
+}
+async function configuredReviewDocuments(run,node){
+  const files=configuredReviewFiles(run,node);
+  if(!files)throw new Error('Invalid workflow originals');
+  return Promise.all(files.map(async a=>{
+    const response=await fetch(runArtifactURL(run.id,a.id),{cache:'no-store',redirect:'error'});
+    if(!response.ok)throw new Error('Missing workflow original');
+    const bytes=await response.arrayBuffer();
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+    if(bytes.byteLength!==a.size||hash!==a.sha256)throw new Error('Changed workflow original');
+    return {title:a.path.split('/').pop(),source:new TextDecoder('utf-8',{fatal:true}).decode(bytes),markdown:a.mediaType==='text/markdown',html:a.mediaType==='text/html',sql:a.path.endsWith('.sql')};
+  }));
+}
 // Resolve only named outputs from the frozen graph. A display selector never
 // accepts a path, nor grants access beyond the authoritative receipt below.
 function declaredReviewDocuments(run,node){
@@ -241,10 +281,10 @@ function declaredReviewDocuments(run,node){
     seen.add(key);
     const outputs=sources[0].artifactOutputs||[],matches=outputs.filter(a=>a.name===ref.name),a=matches[0];
     if(matches.length!==1||typeof a.path!=='string'||a.path.length>450||/^\//.test(a.path)||/[\\:\x00\r\n*?\[]/.test(a.path)||a.path.split('/').some(p=>!p||p==='.'||p==='..')||
-       !(a.path.endsWith('.md')&&a.mediaType==='text/markdown'||a.path.endsWith('.sql')&&a.mediaType==='text/plain')||paths.has(a.path)||outputs.some(o=>o.name!==ref.name&&o.path===a.path))return null;
+       !reviewDocumentType(a.path,a.mediaType)||paths.has(a.path)||outputs.some(o=>o.name!==ref.name&&o.path===a.path))return null;
     paths.add(a.path);
     if(run.nodes?.[node.reviewSource]?.reviewBatch?.noDatabaseChange===true&&node.id==='technical-approval'&&ref.nodeId==='database'&&ref.name==='database-ddl')continue;
-    selected.push([ref.nodeId,ref.name,a.path,a.mediaType]);
+    selected.push([ref.nodeId,ref.name,a.path,a.mediaType,!!a.required]);
   }
   return selected.length?selected:null;
 }
@@ -411,15 +451,15 @@ function bindProductPackage(panel){
   const accept=panel.querySelector('[data-approve]');
   const nodeId=panel.dataset.originalGate||'product-approval';
   const definition=value=>value?.workflowSnapshot?.nodes?.find(n=>n.id===nodeId);
-  const stage=originalStageGate(definition(run));
-  const version=value=>stage?stageReviewVersion(value,definition(value)):productReviewVersion(value);
+  const configured=configuredOriginalGate(run,definition(run)),stage=originalStageGate(definition(run));
+  const version=value=>configured?configuredReviewVersion(value,definition(value)):stage?stageReviewVersion(value,definition(value)):productReviewVersion(value);
   const current=()=>panel.isConnected&&panel.dataset.version&&panel.dataset.version===version(cachedRun(panel.dataset.productPackage));
   const fail=()=>{
     if(accept)accept.disabled=true;
     list.textContent=lfT('无法核对本轮送审原件，请刷新或退回补齐。','Cannot verify the current originals. Refresh or request revisions.');
   };
   if(!run||!current())return fail();
-  (stage?stageReviewDocuments(run,definition(run)):productReviewDocuments(run)).then(docs=>{
+  (configured?configuredReviewDocuments(run,definition(run)):stage?stageReviewDocuments(run,definition(run)):productReviewDocuments(run)).then(docs=>{
     if(!current())return fail();
     list.replaceChildren();
     for(const doc of docs){
@@ -455,7 +495,7 @@ function bindProductPackage(panel){
       };
       list.append(button);
     }
-    if(!stage&&docs.length===1)list.append(lfT('本轮不涉及界面。','No UI is required for this review.'));
+    if(!configured&&!stage&&docs.length===1)list.append(lfT('本轮不涉及界面。','No UI is required for this review.'));
     if(accept){
       // The run detail normally posts directly. Use the same expected attempt
       // and stale-card check as the approval inbox for this package.
@@ -466,6 +506,9 @@ function bindProductPackage(panel){
 }
 
 function deliveryReviewHTML(run,node,nr,actions){
+  if(configuredOriginalGate(run,node)&&nr?.status==='waiting_approval'&&!run.pauseRequested&&!turnsExhausted(nr)){
+    return `<section data-product-package="${escapeHTML(run.id)}" data-original-gate="${escapeHTML(node.id)}" data-version="${escapeHTML(configuredReviewVersion(run,node))}">${approvalQuestionHTML(nr,run,node,node.id)}<div class="approval-artifacts" data-product-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>${actions.replace('data-approve=', 'disabled data-approve=')}${humanGateSectionsHTML(nr)}</section>`;
+  }
   if(originalStageGate(node)&&nr?.status==='waiting_approval'&&!run.pauseRequested&&!turnsExhausted(nr)){
     return `<section data-product-package="${escapeHTML(run.id)}" data-original-gate="${escapeHTML(node.id)}" data-version="${escapeHTML(stageReviewVersion(run,node))}">
       <div class="approval-artifacts" data-product-documents role="status">${lfT('正在核对送审原件…','Verifying originals…')}</div>
@@ -1436,7 +1479,7 @@ function approvalSelectable(r){
   if(r?.approvalUnavailable)return false;
   if(!r||r.status!=='waiting'||!runAcceptsApproval(r))return false;
   const nodeId=waitingNodeId(r),nr=r.nodes?.[nodeId];
-  if(originalStageGate(approvalNodeDef(r))||originalProductGate(approvalNodeDef(r))||packagedProductGate(r,approvalNodeDef(r))||deliveryReviewStage(r)==='testing'||r.workflowSnapshot?.tags?.includes('delivery-review-v1')||nodeDecisionBlock(r,nodeId)||deliveryReviewStage(r)==='product')return false;
+  if(configuredOriginalGate(r,approvalNodeDef(r))||originalStageGate(approvalNodeDef(r))||originalProductGate(approvalNodeDef(r))||packagedProductGate(r,approvalNodeDef(r))||deliveryReviewStage(r)==='testing'||r.workflowSnapshot?.tags?.includes('delivery-review-v1')||nodeDecisionBlock(r,nodeId)||deliveryReviewStage(r)==='product')return false;
   return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!runRecoveryKind(nr);
 }
 function approvalSelectedRuns(items){
@@ -1603,6 +1646,10 @@ function approvalHistoryEvidence(entry,run){
   const files=(run.artifacts||[]).filter(a=>a.id&&a.runId===entry.runId&&before(a.createdAt));
   const originals=files.filter(a=>a.nodeId===nodeId&&a.attempt===attempt&&a.path!=='decision.md');
   const sourceId=definition?.reviewSource,source=run.nodes?.[sourceId],batch=source?.reviewBatch;
+  if(same&&configuredOriginalGate(run,definition)){
+    const accepted=configuredReviewFiles(run,definition,true);
+    if(accepted?.every(a=>before(a.createdAt)))originals.push(...accepted);
+  }
   if(same&&originalStageGate(definition)){
     const accepted=originalStageFiles(run,definition,true);
     if(accepted?.every(a=>before(a.createdAt)))originals.push(...accepted.filter(a=>!['database-evidence','test-plan-evidence'].includes(a.name)));

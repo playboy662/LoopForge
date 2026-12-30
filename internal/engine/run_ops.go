@@ -219,6 +219,10 @@ func (e *Engine) ApproveBy(actorID int64, runID, nodeID, humanContext string, ex
 		if err := e.approveOriginals(r, actorID, expected); err != nil {
 			return err
 		}
+	} else if len(gate.ReviewDocuments) > 0 {
+		if err := e.approveConfiguredReview(r, nodeID, actorID, expected); err != nil {
+			return err
+		}
 	} else if gate.ReviewSource != "" {
 		if len(expected) != 1 || expected[0].NodeID != nodeID || actorID <= 0 {
 			return fmt.Errorf("请在审核页明确选择本轮交付文件")
@@ -442,7 +446,7 @@ func (e *Engine) RejectBy(actorID int64, runID string, req domain.RejectRequest,
 	if target == "" {
 		return fmt.Errorf("reject target is required")
 	}
-	if (originalProduct(wf) && req.NodeID == productGate) || (caseOriginals(wf) && req.NodeID == caseGate) || (technicalOriginals(wf) && req.NodeID == technicalGate) {
+	if len(reviewNode(wf, req.NodeID).ReviewDocuments) > 0 || (originalProduct(wf) && req.NodeID == productGate) || (caseOriginals(wf) && req.NodeID == caseGate) || (technicalOriginals(wf) && req.NodeID == technicalGate) {
 		if len(expected) != 1 || expected[0].NodeID != req.NodeID || !e.originalReviewer(r, req.NodeID, actorID) || reviewNode(wf, target).ID == "" || !ancestors(wf, req.NodeID)[target] {
 			return errOriginals
 		}

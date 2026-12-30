@@ -855,6 +855,13 @@ func reviewMaterials(run domain.Run, gate domain.WorkflowNode, project domain.Pr
 		return nil, nil
 	}
 	batch := source.ReviewBatch
+	if batch.Kind == "workflow-originals" {
+		files := engine.ConfiguredReviewFiles(run, gate.ID)
+		if len(files) == 0 {
+			return nil, nil
+		}
+		return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
+	}
 	if batch.Kind == "product-originals" {
 		files := engine.ProductReviewFiles(run)
 		if gate.ID != "product-approval" || gate.ReviewSource != "product-check" || len(files) == 0 {
@@ -1036,10 +1043,20 @@ func (h *runsHandlers) pendingApprovals(c *gin.Context) {
 						}
 						item.Nodes[gate.ReviewSource] = source
 						item.Artifacts = files
-						if source.ReviewBatch.Kind == "product-originals" || source.ReviewBatch.Kind == "technical-originals" || source.ReviewBatch.Kind == "case-originals-v2" {
+						if source.ReviewBatch.Kind == "workflow-originals" || source.ReviewBatch.Kind == "product-originals" || source.ReviewBatch.Kind == "technical-originals" || source.ReviewBatch.Kind == "case-originals-v2" {
 							for _, a := range files {
 								if item.Nodes[a.NodeID] == nil {
 									item.Nodes[a.NodeID] = &domain.NodeRun{NodeID: a.NodeID, Status: "succeeded", Attempt: a.Attempt}
+								}
+							}
+							for _, definition := range full.WorkflowSnapshot.Nodes {
+								if definition.ID != gate.ID {
+									continue
+								}
+								for _, ref := range definition.ReviewDocuments {
+									if nr := full.Nodes[ref.NodeID]; nr != nil && item.Nodes[ref.NodeID] == nil {
+										item.Nodes[ref.NodeID] = &domain.NodeRun{NodeID: ref.NodeID, Status: nr.Status, Attempt: nr.Attempt}
+									}
 								}
 							}
 						}

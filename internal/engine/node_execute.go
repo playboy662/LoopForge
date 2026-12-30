@@ -769,6 +769,12 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 			return
 		}
+		if len(node.ReviewDocuments) > 0 {
+			if err := e.prepareConfiguredReview(ctx, runID, node, executionGeneration, executionAttempt); err != nil {
+				failNode(err, false)
+			}
+			return
+		}
 		if node.ReviewSource != "" {
 			stored, ok := e.repo.RunState(runID)
 			if !ok {
