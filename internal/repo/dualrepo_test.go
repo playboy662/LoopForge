@@ -14,6 +14,13 @@ import (
 	"agentflow/internal/domain"
 )
 
+const DualRepoFull = "generic-dualrepo-full"
+const GenericFullDeliveryWorkflowID = "generic-full-delivery"
+
+func IsDualRepo(w domain.WorkflowDefinition) bool {
+	return w.BuiltinOrigin != nil && w.BuiltinOrigin.Bundle == DualRepoBundle
+}
+
 func TestTemplatePackageCopiesDeclaredGraphWithoutSevenStageShape(t *testing.T) {
 	files := fstest.MapFS{}
 	assets := []map[string]any{}

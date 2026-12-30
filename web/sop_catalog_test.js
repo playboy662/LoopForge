@@ -132,10 +132,12 @@ assert.doesNotMatch(deliveryMenu,/创建需求/);
 assert.doesNotMatch(deliveryMenu,/直接运行/);
 for(const suffix of ['', '-product', '-architecture', '-development', '-testing', '-delivery']){
   const id='generic-full-delivery'+suffix;
-  assert.equal(ctx.requiresDeliveryIssue({tags:['generic-source:'+id]}),true);
+  assert.equal(ctx.requiresDeliveryIssue({tags:['generic-source:'+id]}),false);
+  assert.equal(ctx.requiresDeliveryIssue({id,requiresIssue:true}),true);
   assert.doesNotMatch(ctx.sopCardMenuHTML({...wf('gen'),id}),/data-run-generic/);
 }
 assert.equal(ctx.requiresDeliveryIssue({generic:true,id:'generic-full-delivery-copy'}),false);
+assert.equal(ctx.requiresDeliveryIssue({id:'custom-flow',inputs:[{name:'approved-record'}]}),true);
 assert.ok(!genMenu.includes('data-edit-generic'), 'only platform admins edit generic templates');
 ctx.admin = true;
 genMenu = ctx.sopCardMenuHTML(wf('gen'));

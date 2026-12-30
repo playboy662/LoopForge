@@ -79,7 +79,7 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 	}
 	var children []string
 	for _, w := range s.Workflows() {
-		if !repo.IsDualRepo(w) || w.ProjectID != root.ProjectID {
+		if !isReleasedBundleFixture(w) || w.ProjectID != root.ProjectID {
 			continue
 		}
 		if mode == "auto-defaults" {

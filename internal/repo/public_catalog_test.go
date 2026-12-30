@@ -31,8 +31,8 @@ func publicCatalogTemplates(t *testing.T) map[string]GenericTemplate {
 		}
 		templates[match[1]] = template
 	}
-	if len(templates) != 6 {
-		t.Fatalf("expected main plus five stage templates, got %d", len(templates))
+	if len(templates) != 4 {
+		t.Fatalf("expected four public templates, got %d", len(templates))
 	}
 	return templates
 }
@@ -63,7 +63,7 @@ func TestPublicCatalogPassesRunInputToEveryRole(t *testing.T) {
 // its command gate blocks while a checkout has unpushed work.
 func TestPublicCodeSOPsOpenMRBeforeDeliver(t *testing.T) {
 	templates := publicCatalogTemplates(t)
-	for _, id := range []string{GenericFullDeliveryWorkflowID + "-delivery"} {
+	for _, id := range []string{GenericBackendDeliveryWorkflowID, GenericFrontendDeliveryWorkflowID, "issue-fix-production"} {
 		template, ok := templates[id]
 		if !ok {
 			t.Fatalf("%s missing", id)
@@ -84,7 +84,7 @@ func TestPublicCodeSOPsOpenMRBeforeDeliver(t *testing.T) {
 				continue
 			}
 			mrAgentID = node.AgentID
-			if len(node.ArtifactOutputs) != 1 || node.ArtifactOutputs[0].Name != "mr-body" || node.ArtifactOutputs[0].Path != "delivery/mr-body.md" {
+			if len(node.ArtifactOutputs) != 1 || node.ArtifactOutputs[0].Name != "mr-body" || node.ArtifactOutputs[0].Path != "mr-body.md" {
 				t.Errorf("%s: mr node must publish mr-body.md, got %+v", id, node.ArtifactOutputs)
 			}
 		}
@@ -111,7 +111,7 @@ func TestPublicCodeSOPsOpenMRBeforeDeliver(t *testing.T) {
 			t.Errorf("%s: mr node references missing role %q", id, mrAgentID)
 		}
 	}
-	for _, node := range templates[GenericFullDeliveryWorkflowID+"-product"].Workflow.Nodes {
+	for _, node := range templates[GenericProductDeliveryWorkflowID].Workflow.Nodes {
 		if node.ID == "mr" {
 			t.Errorf("product LOOP delivers documents only and must not open an MR")
 		}
@@ -122,12 +122,12 @@ func TestPublicCodeSOPsOpenMRBeforeDeliver(t *testing.T) {
 // target, a REJECT from the product review fails the run instead of sending
 // design.md back.
 func TestPublicProductReviewReworksDesign(t *testing.T) {
-	for _, node := range publicCatalogTemplates(t)[GenericFullDeliveryWorkflowID+"-product"].Workflow.Nodes {
+	for _, node := range publicCatalogTemplates(t)[GenericProductDeliveryWorkflowID].Workflow.Nodes {
 		if node.ID != "review" {
 			continue
 		}
-		if node.RejectTo != "design" || node.MaxReworks != 3 {
-			t.Fatalf("product review must rework design with a budget of 3, got rejectTo=%q maxReworks=%d", node.RejectTo, node.MaxReworks)
+		if node.RejectTo != "design" || node.MaxReworks != 2 {
+			t.Fatalf("product review must rework design with a budget of 2, got rejectTo=%q maxReworks=%d", node.RejectTo, node.MaxReworks)
 		}
 		return
 	}
@@ -136,8 +136,8 @@ func TestPublicProductReviewReworksDesign(t *testing.T) {
 
 func TestPublicMRGateRequiresTheRunWorkBranchPushed(t *testing.T) {
 	var gate string
-	for _, agent := range publicCatalogTemplates(t)[GenericFullDeliveryWorkflowID+"-delivery"].Agents {
-		if agent.ID == GenericFullDeliveryWorkflowID+"-mr" {
+	for _, agent := range publicCatalogTemplates(t)[GenericBackendDeliveryWorkflowID].Agents {
+		if agent.ID == GenericBackendDeliveryWorkflowID+"-mr" {
 			gate = agent.Verification[0].Commands[0]
 		}
 	}
@@ -242,144 +242,4 @@ func TestPublicMRGateRequiresTheRunWorkBranchPushed(t *testing.T) {
 	if passes(app, "svc\tfix\tmain") {
 		t.Fatal("measured against main the release commit is unpushed work and must block")
 	}
-}
-
-func TestPublicFullDeliveryTopology(t *testing.T) {
-	templates := publicCatalogTemplates(t)
-	main := templates[GenericFullDeliveryWorkflowID].Workflow
-	if len(main.Nodes) != 9 {
-		t.Fatal("missing 00 entry point")
-	}
-	children := map[string]bool{}
-	for _, n := range main.Nodes {
-		if n.Type == "sop" {
-			children[n.SOPWorkflowID] = true
-		}
-	}
-	product := templates[main.ID+"-product"]
-	if len(product.Rules) != 1 || len(product.Skills) != 1 {
-		t.Fatal("missing shared delivery standards")
-	}
-	rule, skill := product.Rules[0], product.Skills[0]
-	if rule.ID != "delivery-std-boundaries" || rule.ProjectID != "" || rule.Shared || rule.Disabled || rule.Content == "" ||
-		skill.ID != "delivery-std-interface-review" || skill.ProjectID != "" || skill.Shared || skill.Disabled || skill.Content == "" || skill.Files["references/review.md"] == "" {
-		t.Fatal("invalid built-in delivery standards")
-	}
-	uiRoles := map[string]bool{}
-	for _, role := range []string{"prototype", "architect", "developer", "tester"} {
-		uiRoles[main.ID+"-"+role] = true
-	}
-	total, reviews, owners, tickets := 0, 0, 0, 0
-	for id, row := range templates {
-		w := row.Workflow
-		if id != w.ID || w.Status != "published" || !w.AutoSelectSandbox || w.SandboxProfileID != "" || w.ProjectID != "" || w.Shared || !w.Generic ||
-			id != main.ID && !children[id] {
-			t.Fatalf("invalid dependency %s", id)
-		}
-		for _, validate := range []func(domain.WorkflowDefinition) error{domain.ValidateWorkflowDAG, domain.ValidateWorkflowApprovers, domain.ValidateWorkflowRejectTargets, domain.ValidateWorkflowRunnerBindings} {
-			if err := validate(w); err != nil {
-				t.Fatalf("%s: %v", id, err)
-			}
-		}
-		total += len(w.Nodes)
-		for _, a := range row.Agents {
-			if a.ExecutorID != "" || a.ExecutionRunnerID != "" || a.Model != "" || a.ProjectID != "" || len(a.MCPServers) > 0 ||
-				len(a.Rules) != 1 || a.Rules[0] != rule.ID {
-				t.Fatalf("non-portable role %q", a.ID)
-			}
-			if uiRoles[a.ID] {
-				if len(a.Skills) != 1 || a.Skills[0] != skill.ID {
-					t.Fatalf("missing interface review for %s", a.ID)
-				}
-				delete(uiRoles, a.ID)
-			} else if len(a.Skills) != 0 {
-				t.Fatalf("unexpected skill for %s", a.ID)
-			}
-		}
-		for _, n := range w.Nodes {
-			if n.Type == "approval" {
-				reviews++
-				if n.RejectTo == "" {
-					t.Fatal("missing approval rejection path")
-				}
-				if n.Approvers != nil {
-					if len(n.Approvers.UserIDs) > 0 || len(n.Approvers.Roles) != 1 || n.Approvers.Roles[0] != "owner" || !n.RetainEnvironment || !n.RequireRejectReason {
-						t.Fatal("invalid final review")
-					}
-					owners++
-				}
-			}
-			if n.Type == domain.WorkflowNodeDefectIssue {
-				tickets++
-			}
-		}
-	}
-	if len(uiRoles) != 0 {
-		t.Fatalf("missing interface roles %v", uiRoles)
-	}
-	if total != 51 || reviews != 4 || owners != 1 || tickets != 1 {
-		t.Fatalf("nodes=%d approvals=%d owners=%d defect steps=%d", total, reviews, owners, tickets)
-	}
-}
-
-func TestFullDeliveryStageGates(t *testing.T) {
-	templates := publicCatalogTemplates(t)
-	dir := t.TempDir()
-	t.Setenv("AGENTFLOW_RUN_REPOSITORIES_JSON", `[{"repositoryId":"demo","baseBranch":"main","workBranch":"topic"}]`)
-	script := func(suffix, id string, pass bool) {
-		t.Helper()
-		for _, node := range templates[GenericFullDeliveryWorkflowID+suffix].Workflow.Nodes {
-			if node.ID != id {
-				continue
-			}
-			cmd := exec.Command("python3", "-I", "-c", node.Script)
-			cmd.Dir = dir
-			if out, err := cmd.CombinedOutput(); (err == nil) != pass {
-				t.Fatalf("%s/%s: %v %s", suffix, id, err, out)
-			}
-			return
-		}
-		t.Fatalf("missing step %s/%s", suffix, id)
-	}
-	write := func(name, body string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, "delivery", name), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("AGENTFLOW_RUN_ID", "review-test")
-	t.Setenv("AGENTFLOW_REVIEW_FILES", "{}")
-	script("", "prepare", true)
-	script("-product", "receive", true)
-	script("-product", "draft", false)
-	write("decision.json", `{"ready":false,"reason":"review design"}`)
-	script("-development", "route", true)
-	script("-development", "handoff", true)
-	script("", "check-development", false)
-	write("development.json", `{"versions":{"demo":"abc"}}`)
-	for _, priority := range []string{"P0", "P1", "P2"} {
-		write("results.json", `{"executed":2,"total":2,"versions":{"demo":"abc"},"defects":[{"priority":"`+priority+`","summary":"fixture"}]}`)
-		script("-testing", "route", true)
-		script("", "check-tests", priority == "P2")
-		body, err := os.ReadFile(filepath.Join(dir, "delivery", "routing.json"))
-		if err != nil || strings.Contains(string(body), `"submitDefectIssue": true`) != (priority == "P2") {
-			t.Fatalf("ticket routing %s: %s", priority, body)
-		}
-	}
-	write("results.json", `{"executed":0,"defects":[]}`)
-	script("-testing", "route", false)
-	write("results.json", `{"executed":2,"total":2,"versions":{"demo":"abc"},"defects":[]}`)
-	if err := os.MkdirAll(filepath.Join(dir, "delivery/confirmed/cases"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	write("confirmed/cases/a.md", "abc")
-	t.Setenv("AGENTFLOW_REVIEW_FILES", `{"delivery/confirmed/cases/a.md":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}`)
-	t.Setenv("AGENTFLOW_NODE_FEEDBACK", "rejected")
-	script("-delivery", "receive", true)
-	script("-delivery", "handoff", true)
-	script("", "check-delivery", false)
-	t.Setenv("AGENTFLOW_NODE_FEEDBACK", "")
-	script("-delivery", "receive", true)
-	script("-delivery", "environment", false)
-	script("-delivery", "handoff", false)
 }

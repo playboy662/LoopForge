@@ -2,15 +2,6 @@ package repo
 
 import "agentflow/internal/domain"
 
-const (
-	GenericFullDeliveryWorkflowID = "generic-full-delivery"
-	DeliveryProductID             = GenericFullDeliveryWorkflowID + "-product"
-	DeliveryArchitectureID        = GenericFullDeliveryWorkflowID + "-architecture"
-	DeliveryDevelopmentID         = GenericFullDeliveryWorkflowID + "-development"
-	DeliveryTestingTemplateID     = GenericFullDeliveryWorkflowID + "-testing"
-	DeliveryAcceptanceID          = GenericFullDeliveryWorkflowID + "-delivery"
-)
-
 // GenericBackendDeliveryWorkflowID is the stable identifier of the platform
 // backend delivery LOOP stored in generic_templates.
 const GenericBackendDeliveryWorkflowID = "generic-backend-delivery"

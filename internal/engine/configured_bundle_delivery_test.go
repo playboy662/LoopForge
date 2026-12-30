@@ -26,6 +26,8 @@ func configuredBundleDefinition(t *testing.T, stage string, sources map[string]d
 	w = domain.WorkspaceWorkflow(w)
 	w.ID, w.ProjectID, w.Generic, w.Shared, w.BuiltinOrigin = "configured-"+stage, "platform", false, false, nil
 	w.Disabled, w.Status, w.SandboxProfileID, w.AutoSelectSandbox = false, "published", "test-native", false
+	// This fixture explicitly exercises standalone workspace execution.
+	w.RepositoryPolicy = "none"
 	for i := range w.Inputs {
 		source, ok := sources[w.Inputs[i].Name]
 		if !ok {

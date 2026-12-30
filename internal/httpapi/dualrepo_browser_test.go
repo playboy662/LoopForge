@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"agentflow/internal/repo"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,7 +42,7 @@ func TestDualRepoBrowserAcceptance(t *testing.T) {
 	}
 	count := 0
 	for _, w := range s.Workflows() {
-		if repo.IsDualRepo(w) && !w.Generic {
+		if isReleasedBundleFixture(w) && !w.Generic {
 			count++
 			if !w.Disabled || w.ProjectID != "platform" {
 				t.Fatal("unsafe page copy")

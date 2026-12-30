@@ -440,7 +440,7 @@ function workflowDeleteReason(w){
   if(w.shared)return w.status==='archived'?'请先恢复为草稿并取消共享。':'请先取消共享。';
   return '';
 }
-// Full delivery and its standalone stages use the saved issue's dispatch preflight.
+// A declared issue or upstream input uses the saved issue's dispatch preflight.
 function requiresDeliveryIssue(w){
   return !!w?.requiresIssue||!!w?.inputs?.length;
 }

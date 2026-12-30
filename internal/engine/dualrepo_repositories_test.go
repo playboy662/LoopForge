@@ -121,7 +121,7 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 			}
 			var w domain.WorkflowDefinition
 			for _, item := range s.Workflows() {
-				if repo.IsDualRepo(item) && item.ProjectID == "platform" && item.BuiltinOrigin.Source == "generic-dualrepo-delivery" {
+				if isReleasedBundleFixture(item) && item.ProjectID == "platform" && item.BuiltinOrigin.Source == "generic-dualrepo-delivery" {
 					w = item
 				}
 			}

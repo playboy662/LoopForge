@@ -51,7 +51,7 @@ func TestSevenGraphsExecutorDefaultsAndResponsibleReviews(t *testing.T) {
 			catalog := map[string]domain.WorkflowDefinition{}
 			reviewCount := 0
 			for _, wf := range f.s.Workflows() {
-				if !repo.IsDualRepo(wf) || wf.ProjectID != f.ec.ProjectID {
+				if !isReleasedBundleFixture(wf) || wf.ProjectID != f.ec.ProjectID {
 					continue
 				}
 				if mode == "mixed" {

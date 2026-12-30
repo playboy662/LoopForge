@@ -18,6 +18,13 @@ import (
 	"agentflow/internal/tracker"
 )
 
+// Release identities are test fixtures, never execution selectors.
+const testDualRepoFull = "generic-dualrepo-full"
+
+func isReleasedBundleFixture(w domain.WorkflowDefinition) bool {
+	return w.BuiltinOrigin != nil && w.BuiltinOrigin.Bundle == repo.DualRepoBundle
+}
+
 // workflowRowExists reports whether the physical workflows table holds the
 // row (independent of the generic-template fallback in CatalogRepo.Workflow).
 func workflowRowExists(t *testing.T, s *repo.Store, id string) bool {
@@ -729,7 +736,7 @@ func installDeliveryCatalog(t *testing.T, s *repo.Store) {
 	}
 }
 
-func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
+func TestPublicCatalogInstallUseAndCopy(t *testing.T) {
 	s, err := openPrivateHTTPTestStore()
 	if err != nil {
 		t.Fatal(err)
@@ -740,29 +747,24 @@ func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
 	h := New(s, e, tracker.NewService(), "", "")
 	installDeliveryCatalog(t, s)
 	installDeliveryCatalog(t, s)
-	if len(s.GenericTemplates()) != 6 {
-		t.Fatal("legacy catalog installation is not idempotent")
-	}
-	root := requestEmptyJSON[domain.WorkflowDefinition](t, h, "GET", "/api/workflows/"+repo.GenericFullDeliveryWorkflowID, 200)
-	for _, node := range root.Nodes {
-		if node.Type == "sop" {
-			child := requestEmptyJSON[domain.WorkflowDefinition](t, h, "GET", "/api/workflows/"+node.SOPWorkflowID, 200)
-			if !child.Generic || child.ID != node.SOPWorkflowID {
-				t.Fatal("legacy catalog changed")
-			}
-		}
+	if len(s.GenericTemplates()) != 4 {
+		t.Fatal("official catalog installation is not idempotent")
 	}
 	p := requestJSON[domain.Project](t, h, "POST", "/api/projects", domain.Project{ID: "demo", Name: "Demo", OwnerID: 1}, 200)
 	if p.WorkflowID != "" {
 		t.Fatal("new project selected a legacy default")
 	}
-	for _, id := range []string{repo.GenericFullDeliveryWorkflowID, repo.DeliveryProductID, repo.DeliveryArchitectureID, repo.DeliveryDevelopmentID, repo.DeliveryTestingTemplateID, repo.DeliveryAcceptanceID} {
+	for _, id := range []string{repo.GenericProductDeliveryWorkflowID, repo.GenericFrontendDeliveryWorkflowID, repo.GenericBackendDeliveryWorkflowID, "issue-fix-production"} {
+		source := requestEmptyJSON[domain.WorkflowDefinition](t, h, "GET", "/api/workflows/"+id, 200)
+		if !source.Generic || len(source.Nodes) == 0 {
+			t.Fatalf("official template missing: %s", id)
+		}
 		copied := requestJSON[domain.WorkflowDefinition](t, h, "POST", "/api/workflows/"+id+"/clone", map[string]string{"id": "copy-" + id, "name": "Explicit copy", "projectId": p.ID}, 201)
 		if copied.ProjectID != p.ID || copied.Generic || copied.Shared || !copied.Disabled || copied.CopyOrigin == nil || copied.CopyOrigin.SourceID != id {
 			t.Fatalf("named template did not use normal private-copy rules: %+v", copied)
 		}
-		if _, err := e.StartWithRepositoriesContext(id, "new use", nil, domain.TelemetryContext{ProjectID: p.ID}); err == nil {
-			t.Fatalf("legacy start accepted %s", id)
+		if _, err := e.StartWithRepositoriesContext(copied.ID, "new use", nil, domain.TelemetryContext{ProjectID: p.ID}); err == nil {
+			t.Fatalf("unpublished disabled copy accepted %s", copied.ID)
 		}
 	}
 	if len(s.Runs()) != 0 {
@@ -770,9 +772,14 @@ func TestFullDeliveryInstallUseAndCopy(t *testing.T) {
 	}
 }
 
-func TestFullDeliveryLegacyBindingsAndDefects(t *testing.T) {
+func TestPublicCatalogPreservesExistingBindingsAndDefects(t *testing.T) {
 	h, s := newGenericTemplateServer(t)
-	const main = repo.GenericFullDeliveryWorkflowID
+	// An explicitly stored legacy template remains ordinary catalog data. It
+	// is not installed, selected or recognized specially by production code.
+	const main = "previous-custom-delivery"
+	if err := s.PutGenericTemplate(repo.GenericTemplate{Workflow: domain.WorkflowDefinition{ID: main, Name: "Existing custom delivery", Disabled: true, SandboxProfileID: repo.GenericDockerSandboxID, Nodes: []domain.WorkflowNode{{ID: "approval", Type: "approval"}}}}); err != nil {
+		t.Fatal(err)
+	}
 	old, _ := s.Project("alpha")
 	old.WorkflowID = repo.GenericProductDeliveryWorkflowID
 	if err := s.DB.Table("projects").Where("id = ?", old.ID).Update("payload", mustJSONTest(old)).Error; err != nil {

@@ -13,8 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const DualRepoBundle = "2d1a0c6de38de15c9faf2a03b8777be92e18f580bef0a2dc32d4dc2f0875ed44"
-const DualRepoFull = "generic-dualrepo-full"
+const DualRepoBundle = "f40e32a5d649a14bddf441a355a7d25dac974909750eb926cf97b07b4946b1fb"
 
 // This is an explicit administrator installation, never a startup seed. The
 // release contains exactly the reviewed bundle; requests cannot supply code,
@@ -26,10 +25,6 @@ var dualRepoFiles embed.FS
 type dualRepoPackage struct {
 	Templates []GenericTemplate
 	Sandboxes []domain.SandboxProfile
-}
-
-func IsDualRepo(w domain.WorkflowDefinition) bool {
-	return w.BuiltinOrigin != nil && w.BuiltinOrigin.Bundle == DualRepoBundle
 }
 
 // ReleasedDualRepoWorkflow returns the byte-verified release definition for

@@ -12,14 +12,20 @@ import (
 	"agentflow/internal/repo"
 )
 
+const testDualRepoFull = "generic-dualrepo-full"
+
+func isReleasedBundleFixture(w domain.WorkflowDefinition) bool {
+	return w.BuiltinOrigin != nil && w.BuiltinOrigin.Bundle == repo.DualRepoBundle
+}
+
 func copyDualFixture(s *repo.Store, id, name, project string) (domain.WorkflowDefinition, error) {
 	request := repo.CatalogCopyRequest{ProjectID: project, RequestID: "fixture-" + id}
 	for _, source := range s.GenericTemplates() {
-		if !repo.IsDualRepo(source.Workflow) {
+		if !isReleasedBundleFixture(source.Workflow) {
 			continue
 		}
 		target := id + "-" + strings.TrimPrefix(source.Workflow.ID, "generic-dualrepo-")
-		if source.Workflow.ID == repo.DualRepoFull {
+		if source.Workflow.ID == testDualRepoFull {
 			target = id
 		}
 		request.Items = append(request.Items, repo.CatalogCopyItem{Kind: "workflows", ID: source.Workflow.ID, TargetID: target, Name: name})
@@ -29,7 +35,7 @@ func copyDualFixture(s *repo.Store, id, name, project string) (domain.WorkflowDe
 		return domain.WorkflowDefinition{}, err
 	}
 	for _, item := range result.Items {
-		if item.ID == repo.DualRepoFull {
+		if item.ID == testDualRepoFull {
 			w, _ := s.Workflow(item.TargetID)
 			return w, nil
 		}
