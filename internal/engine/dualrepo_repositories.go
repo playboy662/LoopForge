@@ -15,6 +15,11 @@ import (
 
 var deliveryCommitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+func dualRepoGitWriteStep(w domain.WorkflowDefinition, nodeID string) bool {
+	return repo.IsDualRepo(w) && (w.BuiltinOrigin.Source == "generic-dualrepo-development" && nodeID == "development-submit" ||
+		w.BuiltinOrigin.Source == "generic-dualrepo-delivery" && nodeID == "acceptance-merge")
+}
+
 // Repository requirements belong to the executing step, not to enabling a
 // planning graph. Use frozen reviewed evidence, never names or project totals.
 // This guard also covers project copies installed before this release.
@@ -154,6 +159,27 @@ func (e *Engine) guardDualRepoRepositories(run domain.Run, nodeID, command strin
 	// the actual machine before letting the frozen script read its aliases.
 	raw, _ := json.Marshal(hashes)
 	guard := "import hashlib,json,pathlib\nroot=pathlib.Path.cwd().resolve()\nfor name,digest in json.loads(" + fmt.Sprintf("%q", string(raw)) + ").items():\n p=root/name\n if p.is_symlink() or not p.resolve().is_relative_to(root) or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest: raise RuntimeError('交付输入与冻结归档不一致，未执行提交或合并')\n"
+	if dualRepoGitWriteStep(w, nodeID) {
+		// Run on the actual execution host with its task-scoped Git credentials.
+		// A dry run checks receive-pack access for every target before the first
+		// real push. Server hooks, branch policy changes and races can still
+		// reject the final push; the original script preserves incomplete state.
+		var probes []map[string]string
+		for p, rc := range targets {
+			branch := rc.DefaultBranch
+			if nodeID == "development-submit" {
+				branch = rc.WorkBranch
+			}
+			probes = append(probes, map[string]string{"path": p, "remote": rc.CloneURL, "branch": branch, "fallback": rc.DefaultBranch})
+		}
+		raw, _ := json.Marshal(probes)
+		guard += "import subprocess\n" +
+			"def git(d,*args):\n r=subprocess.run(['git','-C',str(d),*args],capture_output=True,text=True,timeout=30)\n if r.returncode: raise RuntimeError('Git 写入授权预检失败，未执行提交或合并；请核对本轮责任人的仓库写权限')\n return r.stdout.strip()\n" +
+			"for item in json.loads(" + fmt.Sprintf("%q", string(raw)) + "):\n" +
+			" d=(root/item['path']).resolve()\n if not d.is_relative_to(root) or git(d,'remote','get-url','--push','--all','origin')!=item['remote']: raise RuntimeError('推送目标与已审绑定不符，未执行提交或合并')\n" +
+			" branch=item['branch']\n advertised=git(d,'ls-remote','--heads','origin','refs/heads/'+branch)\n ref=branch if advertised else item['fallback']\n" +
+			" git(d,'fetch','--no-tags','origin','refs/heads/'+ref)\n git(d,'push','--dry-run','--porcelain','origin','FETCH_HEAD:refs/heads/'+branch)\n"
+	}
 	return "python3 -c " + shellSingleQuote(guard) + " || exit 1\n" + command, nil
 }
 

@@ -50,6 +50,10 @@ for index in range(count):
     targets.append(dict(repoId=design_id, repoPath=rid, branch='work', commit=commit,
                         targetBranch='test', targetCommit=base))
     remotes.append(dict(path=str(remote), before=base))
+if case == 'remote-reject-second':
+    hook = Path(remotes[1]['path']) / 'hooks/pre-receive'
+    save(hook, '#!/bin/sh\nexit 1\n')
+    hook.chmod(0o755)
 if case in ('readonly', 'second-readonly'): bindings[-1]['readOnly'] = True
 if case == 'wrong-branch': bindings[0]['defaultBranch'] = 'main'
 if case == 'no-binding': bindings = None

@@ -931,7 +931,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	legacyRunner := runnerID != "" && !runner.SupportsArtifactTransfer()
 	// Review receipts require the original bytes, including chunked members.
 	// Progress is intentionally metadata-only.
-	fullInputs := legacyRunner || managedDelivery(wf)
+	fullInputs := legacyRunner || managedDelivery(wf) || dualRepoGitWriteStep(wf, node.ID)
 	if fullInputs {
 		var ok bool
 		current, ok = e.repo.RunState(runID)
@@ -953,17 +953,16 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		}
 	}
 	gitCredentials := sb.credentialSnapshot()
-	if !current.IsWorkspace() && !current.ExecutionContext.IsEvolutionReplay() && e.requiresGitDelivery(wf) {
-		for _, rc := range current.RepositoryContexts() {
-			if err := e.checkGitDelivery(ctx, current.ExecutionContext.ResponsibleUserID, rc, gitCredentials.GitHTTPCredentials, runnerID == ""); err != nil {
-				failNode(err, false)
+	gitWriteRepositories, err := e.checkGitDeliveryNode(ctx, current, node.ID, gitCredentials.GitHTTPCredentials, runnerID == "")
+	if err != nil {
+		failNode(err, false)
+		return
+	}
+	for _, rc := range gitWriteRepositories {
+		if runnerID == "" && !rc.ReadOnly && !rc.AlignOnly {
+			if err := gitwork.ProbeHTTPDelivery(ctx, "", rc.CloneURL, gitCredentials.GitHTTPCredentials); err != nil {
+				failNode(fmt.Errorf("%s: %w", rc.Name, err), false)
 				return
-			}
-			if runnerID == "" && !rc.ReadOnly && !rc.AlignOnly {
-				if err := gitwork.ProbeHTTPDelivery(ctx, "", rc.CloneURL, gitCredentials.GitHTTPCredentials); err != nil {
-					failNode(fmt.Errorf("%s: %w", rc.Name, err), false)
-					return
-				}
 			}
 		}
 	}

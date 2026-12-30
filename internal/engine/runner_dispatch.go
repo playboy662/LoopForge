@@ -870,14 +870,22 @@ func (e *Engine) dispatchWorkspaceCommand(ctx context.Context, runnerID, runID s
 }
 
 func (e *Engine) markHTTPDelivery(inv *domain.RunnerInvocation, run domain.Run) {
-	if run.IsWorkspace() || run.ExecutionContext.IsEvolutionReplay() || len(inv.Repositories) == 0 || !e.requiresGitDelivery(run.WorkflowSnapshot) {
+	if len(inv.Repositories) == 0 {
+		return
+	}
+	targets, err := e.gitDeliveryNodeRepositories(run, inv.NodeID)
+	if err != nil {
+		for i := range inv.Repositories {
+			inv.Repositories[i].RequireHTTPDelivery = true
+			inv.Repositories[i].GitDeliveryError = "无法核实已审 Git 写入范围，未执行本节点"
+		}
 		return
 	}
 	for i, r := range inv.Repositories {
 		if _, ok := gitwork.GitHTTPRemoteEndpoint(r.CloneURL); !ok {
 			continue
 		}
-		for _, rc := range run.RepositoryContexts() {
+		for _, rc := range targets {
 			if rc.RepositoryID == r.RepositoryID && rc.WorkspaceDir == r.Dir && !rc.ReadOnly && !rc.AlignOnly {
 				inv.Repositories[i].RequireHTTPDelivery = true
 				break

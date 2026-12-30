@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -304,4 +305,58 @@ func (e *Engine) preflightGitDelivery(ctx context.Context, wf domain.WorkflowDef
 		}
 	}
 	return nil
+}
+
+// The installed seven-graph scripts write Git directly without an MR gate.
+// Require credentials only at their two write steps, for the exact reviewed
+// change set. Planning, read-only inputs and ordinary workflows keep their
+// existing admission rules. The guard supplies the same checks to old copies.
+func (e *Engine) gitDeliveryNodeRepositories(run domain.Run, nodeID string) ([]domain.RepositoryContext, error) {
+	if run.IsWorkspace() || run.ExecutionContext.IsEvolutionReplay() {
+		return nil, nil
+	}
+	if !dualRepoGitWriteStep(run.WorkflowSnapshot, nodeID) {
+		if e.requiresGitDelivery(run.WorkflowSnapshot) {
+			return run.RepositoryContexts(), nil
+		}
+		return nil, nil
+	}
+	if _, err := e.guardDualRepoRepositories(run, nodeID, ""); err != nil {
+		return nil, err
+	}
+	a, err := originalInput(run, "technical-evidence")
+	if err != nil {
+		return nil, err
+	}
+	var design struct {
+		Repositories []struct{ RepoPath, Access string }
+	}
+	if err = json.Unmarshal([]byte(a.Content), &design); err != nil {
+		return nil, err
+	}
+	var targets []domain.RepositoryContext
+	for _, row := range design.Repositories {
+		if row.Access != "change" {
+			continue
+		}
+		for _, rc := range run.RepositoryContexts() {
+			if p, _ := deliveryRepositoryPath(rc.WorkspaceDir); p == row.RepoPath {
+				targets = append(targets, rc)
+			}
+		}
+	}
+	return targets, nil
+}
+
+func (e *Engine) checkGitDeliveryNode(ctx context.Context, run domain.Run, nodeID string, snapshot map[string]domain.GitHTTPExecutionCredential, checkSnapshot bool) ([]domain.RepositoryContext, error) {
+	targets, err := e.gitDeliveryNodeRepositories(run, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, rc := range targets {
+		if err := e.checkGitDelivery(ctx, run.ExecutionContext.ResponsibleUserID, rc, snapshot, checkSnapshot); err != nil {
+			return nil, err
+		}
+	}
+	return targets, nil
 }

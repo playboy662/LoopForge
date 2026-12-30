@@ -2,11 +2,15 @@ package engine
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"agentflow/internal/domain"
@@ -14,7 +18,7 @@ import (
 )
 
 func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
-	for _, name := range []string{"zero", "empty-target", "no-binding", "no-decision", "readonly", "wrong-branch", "stale-doc", "stale-target", "stale-source", "package-mismatch", "partial", "extra", "duplicate", "outside", "duplicate-binding", "second-readonly", "no-approval", "revoked-writer", "cross-project", "tampered-input", "wrong-design-id", "swapped-design-id", "ambiguous-design-path", "ambiguous-design-id", "noncanonical-design", "noncanonical-receipt", "single", "dual", "real-single", "real-dual"} {
+	for _, name := range []string{"zero", "empty-target", "no-binding", "no-decision", "readonly", "wrong-branch", "stale-doc", "stale-target", "stale-source", "package-mismatch", "partial", "extra", "duplicate", "outside", "duplicate-binding", "second-readonly", "no-approval", "revoked-writer", "cross-project", "tampered-input", "wrong-design-id", "swapped-design-id", "ambiguous-design-path", "ambiguous-design-id", "noncanonical-design", "noncanonical-receipt", "second-no-grant", "second-denied-write", "remote-reject-second", "single", "dual", "http-single", "http-dual", "real-single", "real-dual"} {
 		t.Run(name, func(t *testing.T) {
 			if strings.HasPrefix(name, "real-") && runtime.GOOS != "linux" && os.Getenv("LOOPFORGE_TEST_LINUX_IMAGE") == "" {
 				t.Skip("原验收脚本读取 Linux /proc；在 Linux 或显式隔离 Linux 测试镜像中执行")
@@ -45,7 +49,7 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 			if name == "zero" {
 				count = "0"
 			}
-			if name == "partial" || name == "dual" || name == "second-readonly" || name == "duplicate" || name == "real-dual" || name == "swapped-design-id" {
+			if name == "partial" || name == "dual" || name == "second-readonly" || name == "duplicate" || name == "real-dual" || name == "http-dual" || name == "swapped-design-id" || name == "second-no-grant" || name == "second-denied-write" || name == "remote-reject-second" {
 				count = "2"
 			}
 			setup := exec.Command("python3", "testdata/dualrepo_merge_fixture.py", root, name, count)
@@ -61,7 +65,45 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 			if err = json.Unmarshal(out, &fixture); err != nil {
 				t.Fatalf("fixture JSON: %v %s", err, out)
 			}
+			if name == "second-no-grant" {
+				fixture.Bindings[1].CloneURL = "https://missing-write-grant.example.invalid/repo.git"
+			}
 			project, _ := s.Project("platform")
+			var gitSnapshot map[string]domain.GitHTTPExecutionCredential
+			var deniedSecond atomic.Bool
+			if name == "second-denied-write" || strings.HasPrefix(name, "http-") {
+				env = append(env, "GIT_ALLOW_PROTOCOL=file:http")
+				gitBinary, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				backend := &cgi.Handler{Path: gitBinary, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=isolated-test"}}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if name == "second-denied-write" && strings.HasPrefix(r.URL.Path, "/local1.git/") && (r.URL.Query().Get("service") == "git-receive-pack" || strings.HasSuffix(r.URL.Path, "/git-receive-pack")) {
+						deniedSecond.Store(true)
+						http.Error(w, "write access denied", http.StatusForbidden)
+						return
+					}
+					backend.ServeHTTP(w, r)
+				}))
+				defer server.Close()
+				entry := repo.PlatformGitHTTPHost{Host: strings.TrimPrefix(server.URL, "http://")}
+				if err := s.CreatePlatformGitHTTPHost(t.Context(), &entry); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.SaveGitHTTPCredential(project.OwnerID, "", domain.GitHTTPCredentialSecret{GitHTTPCredential: domain.GitHTTPCredential{Host: server.URL}, Token: "isolated-test-only"}); err != nil {
+					t.Fatal(err)
+				}
+				gitSnapshot = s.GitHTTPCredentialSecrets(t.Context(), project.OwnerID)
+				for i := range fixture.Bindings {
+					rc := &fixture.Bindings[i]
+					rc.CloneURL = server.URL + "/" + rc.RepositoryID + ".git"
+					cmd := exec.Command("git", "-C", filepath.Join(root, "lab", rc.WorkspaceDir), "remote", "set-url", "origin", rc.CloneURL)
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("bind isolated HTTP origin: %v %s", err, out)
+					}
+				}
+			}
 			run := domain.Run{ID: "lab", WorkflowID: w.ID, WorkflowSnapshot: w, ExecutionContext: domain.TelemetryContext{ProjectID: project.ID, ResponsibleUserID: project.OwnerID}, Repositories: fixture.Bindings, Nodes: map[string]*domain.NodeRun{
 				"acceptance-ready": {Status: "succeeded", Attempt: 1}, "product-acceptance": {Status: "succeeded", Attempt: 1},
 			}}
@@ -101,7 +143,54 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 			}
 			run.Artifacts = append(run.Artifacts, newArtifact(run.ID, "acceptance-ready", 1, "acceptance-receipt", ".loopforge-delivery/acceptance-receipt.json", "application/json", raw))
 			node := reviewNode(w, "acceptance-merge")
-			command, guardErr := e.guardDualRepoRepositories(run, node.ID, "python3 -c "+shellSingleQuote(node.Script))
+			_, guardErr := e.checkGitDeliveryNode(t.Context(), run, node.ID, gitSnapshot, true)
+			var command string
+			if guardErr == nil {
+				command, guardErr = e.guardDualRepoRepositories(run, node.ID, "python3 -c "+shellSingleQuote(node.Script))
+			}
+			if name == "second-no-grant" {
+				if guardErr == nil || !strings.Contains(guardErr.Error(), "未配置") {
+					t.Fatalf("missing second grant was not checked: %v", guardErr)
+				}
+				inv := e.gateCommandInvocation(run, node.ID)
+				if len(inv.Repositories) != 2 || !inv.Repositories[1].RequireHTTPDelivery {
+					t.Fatal("runner did not require the reviewed second HTTP target")
+				}
+				for _, development := range s.Workflows() {
+					if development.ProjectID != project.ID || development.BuiltinOrigin == nil || development.BuiltinOrigin.Source != "generic-dualrepo-development" {
+						continue
+					}
+					devRun := run
+					devRun.WorkflowID, devRun.WorkflowSnapshot = development.ID, development
+					if _, err = e.checkGitDeliveryNode(t.Context(), devRun, "development-submit", nil, true); err == nil {
+						t.Fatal("03 ignored the missing second grant")
+					}
+					if repos, err := e.checkGitDeliveryNode(t.Context(), devRun, "development-stage", nil, true); err != nil || len(repos) != 0 {
+						t.Fatal("early development acquired Git write requirements", err)
+					}
+					devRun.Repositories = append([]domain.RepositoryContext(nil), run.Repositories...)
+					devRun.Repositories[1].ReadOnly = true
+					devRun.Artifacts = append([]domain.Artifact(nil), run.Artifacts...)
+					for i, a := range devRun.Artifacts {
+						if a.NodeID != deliveryInputNode || a.Name != "technical-evidence" {
+							continue
+						}
+						var design map[string]any
+						if err := json.Unmarshal([]byte(a.Content), &design); err != nil {
+							t.Fatal(err)
+						}
+						design["repositories"].([]any)[1].(map[string]any)["access"] = "read_only"
+						raw, _ := json.Marshal(design)
+						devRun.Artifacts[i] = newArtifact(run.ID, a.NodeID, 0, a.Name, a.Path, a.MediaType, raw)
+					}
+					if repos, err := e.checkGitDeliveryNode(t.Context(), devRun, "development-submit", nil, true); err != nil || len(repos) != 1 {
+						t.Fatal("read-only repository acquired a write requirement", err)
+					}
+					if inv := e.gateCommandInvocation(devRun, "development-submit"); inv.Repositories[1].RequireHTTPDelivery {
+						t.Fatal("runner required a write grant for a read-only repository")
+					}
+				}
+			}
 			var executeErr error
 			var executeOutput string
 			if guardErr == nil {
@@ -118,11 +207,20 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 					return string(out), err
 				})
 			}
-			wantSuccess := name == "single" || name == "dual" || strings.HasPrefix(name, "real-")
+			wantSuccess := name == "single" || name == "dual" || strings.HasPrefix(name, "real-") || strings.HasPrefix(name, "http-")
+			if name == "second-denied-write" && (guardErr != nil || executeErr == nil || !deniedSecond.Load() || !strings.Contains(executeOutput, "写入授权预检失败")) {
+				t.Fatalf("did not reach the actual second receive-pack rejection: guard=%v execute=%v %s", guardErr, executeErr, executeOutput)
+			}
 			if wantSuccess != (guardErr == nil && executeErr == nil) {
 				t.Fatalf("success=%v guard=%v execute=%v\n%s", wantSuccess, guardErr, executeErr, executeOutput)
 			}
-			for _, remote := range fixture.Remotes {
+			if name == "remote-reject-second" {
+				ledger, err := os.ReadFile(filepath.Join(workspace, ".loopforge-delivery/acceptance-merge.json"))
+				if err != nil || !strings.Contains(string(ledger), `"status": "incomplete"`) {
+					t.Fatal("final remote rejection did not preserve incomplete state", err)
+				}
+			}
+			for i, remote := range fixture.Remotes {
 				cmd := exec.Command("git", "-C", remote.Path, "rev-parse", "test")
 				cmd.Env = env
 				out, err := cmd.Output()
@@ -130,8 +228,9 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 					t.Fatal(err)
 				}
 				changed := strings.TrimSpace(string(out)) != remote.Before
-				if changed != wantSuccess {
-					t.Fatalf("remote changed=%v wanted=%v", changed, wantSuccess)
+				wantChanged := wantSuccess || name == "remote-reject-second" && i == 0
+				if changed != wantChanged {
+					t.Fatalf("remote changed=%v wanted=%v", changed, wantChanged)
 				}
 			}
 		})
