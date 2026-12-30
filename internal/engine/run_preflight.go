@@ -114,7 +114,7 @@ func ValidateWorkflowEnabled(st *repo.Store, wf domain.WorkflowDefinition, lang 
 // ValidateWorkflowEnabledForProject resolves shared and template dependencies
 // in the consuming project, just as the runtime resolver does.
 func ValidateWorkflowEnabledForProject(st *repo.Store, wf domain.WorkflowDefinition, projectID string, lang locale.Language) error {
-	
+
 	if wf.ID == domain.BaselineAlignWorkflowID {
 		return nil
 	}
@@ -156,7 +156,7 @@ func validateWorkflowReferencesEnabled(st *repo.Store, wf domain.WorkflowDefinit
 			}
 			role, ok := workflowAgent(st, wf, agentID)
 			if !ok {
-				
+
 				continue
 			}
 			if role.Disabled {
@@ -228,9 +228,6 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 		return out, errors.New(lang.Text("该 LOOP 已归档，请先恢复或选择其他流程", "This LOOP is archived. Restore it or select another LOOP."))
 	}
 	repositories = slices.Clone(repositories)
-	if err := e.resolveDelivery(&wf, repositories, ec); err != nil {
-		return out, err
-	}
 	if err := ValidateWorkflowEnabledForProject(e.repo, wf, ec.ProjectID, lang); err != nil {
 		return out, err
 	}
@@ -378,7 +375,7 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	}
 	for _, executor := range out.Executors {
 		if !executor.Configured {
-			
+
 			name := cmp.Or(executor.Name, executor.Kind, lang.Text("责任人的默认执行器", "the responsible user's default executor"))
 			out.Warnings = append(out.Warnings, fmt.Sprintf(lang.Text("执行器「%s」在当前环境不可用。运行到对应步骤时会失败，可配置后重试。", "Executor %q is unavailable in this environment. Configure it before running the affected step."), name))
 		}
@@ -395,7 +392,7 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	for _, repository := range repositories {
 		name := cmp.Or(repository.Name, repository.RepositoryID, lang.Text("代码仓库", "Repository"))
 		remote := repositoryCheckoutRemote(repository)
-		
+
 		if remote == "" {
 			continue
 		}
@@ -492,5 +489,3 @@ func unconditionalSOPSteps(wf domain.WorkflowDefinition) map[string]bool {
 	}
 	return cache
 }
-
-

@@ -38,11 +38,11 @@ func applyPromptPlaceholders(st *repo.Store, wf domain.WorkflowDefinition, node 
 			role = &translated
 		}
 	}
-	
+
 	prompt := ""
 	if role != nil && strings.TrimSpace(role.Prompt) != "" {
 		instructions := role.Prompt
-		
+
 		prompt = compileTaskPrompt(node, role.Name, instructions, role.Verification, lang)
 	}
 	if lang == locale.English {
@@ -123,7 +123,7 @@ func applyPromptPlaceholders(st *repo.Store, wf domain.WorkflowDefinition, node 
 		}
 	}
 	upstream := upstreamNodeOutputs(wf, node, run)
-	
+
 	if len(upstream) > 0 && !strings.Contains(prompt, "{{upstream}}") {
 		prompt += lang.Text("\n\n## 上游节点输出\n\n{{upstream}}", "\n\n## Upstream node outputs\n\n{{upstream}}")
 	}
@@ -366,9 +366,3 @@ func appendArtifactContract(prompt string, node domain.WorkflowNode, repositorie
 	}
 	return b.String()
 }
-
-
-
-const deliverySeriesCriteria = `
-多项连续操作后须刷新并同库重启逐项回查时，只用一个 restart，必须加 series，禁止拆成单值或省略目标。series 对象填写 key（唯一键字段名，也是查询参数名）、idField（资源标识字段名）、query（查询按钮文字）、empty（零行提示）、rowsPath 和 countPath（从 JSON 根以点分隔的列表和总数字段路径，根数组时两者均为空串）、有业务状态时填写 successPath（读写成功必须为 true 的字段路径）或同时填写 codePath 和 successCode（成功码路径与整数值），可两者并用。填写 checks（按操作顺序 2–12 项）。
-每项 checks 填 method、control、read、row。read 是同源绝对路径加唯一键精确查询串，可带数字 page、pageSize；row 是唯一键和可见字段的非空字符串映射，每项字段名一致、键值不重复。POST 新增、PUT/PATCH 编辑、DELETE 确认删除均须写实际成功 HTTP status 数字、control 写操作按钮文字。写路径为查询接口去掉查询串，非 POST 再追加 /资源标识，若 idField 等于 key 且接口用 JSON 正文中的键定位而不追加路径，标明 bodyKey=true。CANCEL 取消删除不填 status，GET 表示仅保留原值，status 为 200、control 为查询按钮文字。CANCEL 和 DELETE 的带标签确认框须在该项用 confirmText 写不含按钮的完整单段可见文案，每个 row 字段恰用一次 {字段名}，用空格或冒号、逗号等标点隔开，如“编号：{code}，名称：{name}？”，按实际字段和标签填写。仅两字段的单一文本可省略，格式为无空白的键值、一个空格和另一字段值。删除项 row 写删除前原值，两轮回查均须零条，其余均须一条。外层不填 response，control 为最后一组非 GET 的末次点击，inputs 仅计各组实际 fill，不含执行端自动回查，expected 必须为实际填入并成功写入的非键新值。所有操作在同一案完成，勿在先前用例提前消费同一组数据。`

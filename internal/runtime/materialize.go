@@ -203,9 +203,6 @@ func materializeInvocationForDriver(workspace, invocationID string, ex domain.Ex
 		if err != nil {
 			return compiled, err
 		}
-		if options.ReviewDraftKind != "" {
-			gateServer.Environment["AGENTFLOW_REVIEW_DRAFT"] = options.RunID + "/" + options.ReviewDraftKind
-		}
 		mergedMCP = append(mergedMCP, gateServer)
 	}
 	if options.BrowserMCP != nil {

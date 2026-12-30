@@ -862,27 +862,7 @@ func reviewMaterials(run domain.Run, gate domain.WorkflowNode, project domain.Pr
 		}
 		return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
 	}
-	refs := make(map[string]string, len(batch.Files))
-	for _, ref := range batch.Files {
-		refs[ref.ID] = ref.SHA256
-	}
-	var files []domain.Artifact
-	for _, a := range run.Artifacts {
-		if a.NodeID != gate.ReviewSource || a.Attempt != source.Attempt {
-			continue
-		}
-		name, ok := strings.CutPrefix(a.Path, "delivery/confirmed/")
-		if !ok || !domain.ValidReviewPath(batch.Kind, name) || a.RepositoryDir != "" || a.Stale || a.RunID != run.ID || a.SHA256 == "" || refs[a.ID] != a.SHA256 {
-			return nil, nil
-		}
-		delete(refs, a.ID)
-		a.Content = ""
-		files = append(files, a)
-	}
-	if len(files) != len(batch.Files) {
-		return nil, nil
-	}
-	return &domain.NodeRun{NodeID: gate.ReviewSource, Status: source.Status, Attempt: source.Attempt, ReviewBatch: batch}, files
+	return nil, nil
 }
 
 func (d deps) allowReviewFile(c *gin.Context, id string) bool {

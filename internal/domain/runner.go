@@ -803,13 +803,6 @@ type CodexMCPPolicy struct {
 // credentials, Codex approval policy and delivery preflight.
 const RunnerVersionLoopPreflight = "0.13.9"
 
-// The verification contract is not understood by older runners.
-const RunnerVersionDeliveryEvidence = "0.13.12"
-
-func (r Runner) SupportsDeliveryEvidence() bool {
-	return versionAtLeast(r.RunnerVersion, RunnerVersionDeliveryEvidence)
-}
-
 func (r Runner) SupportsLoopPreflight() bool {
 	return versionAtLeast(r.RunnerVersion, RunnerVersionLoopPreflight)
 }
@@ -819,11 +812,8 @@ func (r Runner) SupportsLoopPreflight() bool {
 // credentials are included only when the runtime selects personal credentials
 // and are scrubbed from durable storage when the task finishes.
 type RunnerInvocation struct {
-	Prototype            *PrototypeBinding     `json:"prototype,omitempty"`
-	DeliveryVerification *DeliveryVerification `json:"deliveryVerification,omitempty"`
-	ReviewAttempt        int                   `json:"reviewAttempt,omitempty"`
-	ReviewRework         int                   `json:"reviewRework,omitempty"`
-	LoopProjectID        string                `json:"loopProjectId,omitempty"`
+	Prototype     *PrototypeBinding `json:"prototype,omitempty"`
+	LoopProjectID string            `json:"loopProjectId,omitempty"`
 
 	CodexMCPPolicy  *CodexMCPPolicy         `json:"codexMcpPolicy,omitempty"`
 	ArchivedFiles   []WorkspaceArtifactFile `json:"archivedFiles,omitempty"`
@@ -833,7 +823,6 @@ type RunnerInvocation struct {
 	Language        string                  `json:"language,omitempty"`
 	ResumeSessionID string                  `json:"resumeSessionId,omitempty"`
 	GateResultPath  string                  `json:"gateResultPath,omitempty"`
-	ReviewDraftKind string                  `json:"reviewDraftKind,omitempty"`
 	DisableBrowser  bool                    `json:"disableBrowser,omitempty"`
 	Executor        ExecutorDefinition      `json:"executor"`
 	Agent           AgentDefinition         `json:"agent"`
@@ -985,11 +974,8 @@ type RunnerInputFile struct {
 // RunnerTaskOutputs is what a runner reports about the task workspace after
 // an invocation or script.
 type RunnerTaskOutputs struct {
-	VerifiedDeliverySHA string `json:"verifiedDeliverySha,omitempty"`
-	// ReviewUpload is the local envelope identity, even if the PUT response was lost.
-	ReviewUpload  *ArtifactBlob `json:"reviewUpload,omitempty"`
-	RecoveryState string        `json:"recoveryState,omitempty"`
-	DockerExit    string        `json:"dockerExit,omitempty"`
+	RecoveryState string `json:"recoveryState,omitempty"`
+	DockerExit    string `json:"dockerExit,omitempty"`
 	// Files maps a workspace-relative OutputFiles path to its content. Missing
 	// files and non-regular files are absent; oversized ones are in TooLarge.
 	Files      map[string]string       `json:"files,omitempty"`

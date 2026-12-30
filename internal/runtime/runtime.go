@@ -104,7 +104,6 @@ type InvocationOptions struct {
 	NodeID                string
 	ResumeSessionID       string
 	GateResultPath        string
-	ReviewDraftKind       string
 	Repositories          []domain.RepositoryContext
 	RunnerLogin           bool
 	CodexContextWindow    int64

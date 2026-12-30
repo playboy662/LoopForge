@@ -42,7 +42,7 @@ func archivedWorkspaceArtifacts(run domain.Run, executingNode string) map[string
 		if a.Name == "repository-patch" || excluded[a.NodeID] || syntheticResults[a.NodeID] && a.Name == "result" && a.Path == "result.md" {
 			continue
 		}
-		if executingNode != "" && a.NodeID != deliveryInputNode && run.WorkflowSnapshot.CollaborationMode != "group" {
+		if executingNode != "" && run.WorkflowSnapshot.CollaborationMode != "group" {
 			if n := run.Nodes[a.NodeID]; n == nil || n.Status != "succeeded" {
 				continue
 			}
@@ -103,9 +103,6 @@ func (e *Engine) restoreLocalArchivedOutputs(ctx context.Context, workspace stri
 			_, body, err := e.repo.OpenArtifactContent(ctx, run.ID, artifact.ID)
 			return body, err
 		})
-		if err == nil && managedDelivery(run.WorkflowSnapshot) && reviewInputPath(path) {
-			err = runtime.VerifyWorkspaceArtifact(workspace, path, artifact.SHA256)
-		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}

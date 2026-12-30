@@ -30,7 +30,6 @@ import (
 // only makes outbound connections: HTTPS for durable task data and one WSS
 // control channel for low-latency server push (cli-connect.md).
 type Daemon struct {
-	tested                sync.Map // test task id -> *testedService
 	conversationProcesses runtime.ConversationProcessPool
 	conversationMu        sync.Mutex
 	conversationForward   runtime.ConversationToolForward
@@ -210,7 +209,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 		<-d.dockerHelperSyncDone
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	d.closeTestedServices("")
 	d.closeAllRunSandboxes(closeCtx)
 	cancel()
 	d.disconnect(context.Background())
@@ -738,9 +736,6 @@ func (d *Daemon) executeTask(ctx context.Context, task domain.RunnerTask) {
 	var artifacts map[string]string
 	managed := d.managedTaskState(task.ID)
 	var workspaceErr error
-	if task.Invocation != nil && task.Invocation.DeliveryVerification != nil {
-		workspaceErr = d.checkDeliveryTask(task)
-	}
 	if workspaceErr == nil && task.RunID != "" && task.Action == "" {
 		workspaceErr = d.bindWorkspace(relativeWorkspaceOwner(task.Workspace), true)
 	}
@@ -805,17 +800,7 @@ func (d *Daemon) executeTask(ctx context.Context, task domain.RunnerTask) {
 	if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errTaskCancelRequested) {
 		return
 	}
-	if result.status == domain.RunnerTaskSuccess && task.Invocation != nil && task.Invocation.DeliveryVerification != nil {
-		if err := d.verifyDelivery(ctx, task, result.outputs); err != nil {
-			result.status = domain.RunnerTaskFailed
-			result.errMsg = err.Error()
-			result.exitCode = 1
-		}
-	}
-	// A failed pack script may have rejected a stale envelope still on disk.
-	if task.Invocation == nil || (task.Invocation.ReviewAttempt == 0 && task.Invocation.DeliveryVerification == nil) || result.status == domain.RunnerTaskSuccess {
-		d.uploadTaskOutputs(ctx, task, result.outputs)
-	}
+	d.uploadTaskOutputs(ctx, task, result.outputs)
 	if result.dockerExit != "" || task.Invocation != nil && result.status == domain.RunnerTaskFailed {
 		if result.outputs == nil {
 			result.outputs = &domain.RunnerTaskOutputs{}
@@ -893,7 +878,6 @@ func (d *Daemon) executeRunCleanup(ctx context.Context, task domain.RunnerTask) 
 			return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("cleanup docker sandbox: %v", err)}
 		}
 	}
-	d.closeTestedServices(task.RunID)
 	if err := runtime.RemoveWorkspaceTree(target); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("remove runner workspace: %v", err)}
 	}
@@ -1178,7 +1162,6 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	}
 	options.RunID, options.NodeID, options.ResumeSessionID = inv.RunID, inv.NodeID, inv.ResumeSessionID
 	options.Language, options.GateResultPath, options.Repositories = inv.Language, inv.GateResultPath, invocationRepositoryContexts(inv)
-	options.ReviewDraftKind = inv.ReviewDraftKind
 	options.Prototype = inv.Prototype
 	options.BrowserMCP, options.RunnerLogin, options.DisableBrowser = browserMCP, inv.CredentialSource == domain.RuntimeAuthLocal, inv.DisableBrowser
 	options.CodexContextWindow = inv.CodexContextWindow

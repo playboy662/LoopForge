@@ -241,15 +241,7 @@ func (d *Daemon) uploadOutputFile(ctx context.Context, task domain.RunnerTask, r
 		return blob, domain.ErrArtifactTooLarge
 	}
 	taskID := task.ID
-	if inv := task.Invocation; inv.ReviewAttempt > 0 {
-		hash := sha256.New()
-		size, err := io.Copy(hash, io.LimitReader(file, domain.MaxSOPArtifactBytes+1))
-		digest := fmt.Sprintf("%x", hash.Sum(nil))
-		if err != nil || size != info.Size() || inv.RetainedOutputSHA256[rel] != "" && inv.RetainedOutputSHA256[rel] != digest {
-			return blob, errors.New("送审包已变化，请核实原件")
-		}
-		out.ReviewUpload = &domain.ArtifactBlob{ID: domain.RunnerOutputBlobID(taskID, rel), Size: size, SHA256: digest}
-	}
+
 	err = retryTaskTransfer(ctx, func() error {
 		var err error
 		blob, err = d.client.uploadTaskOutput(ctx, taskID, rel, io.NewSectionReader(file, 0, info.Size()), info.Size())
