@@ -70,7 +70,7 @@ func TestBusinessModuleRouting(t *testing.T) {
 	d := &deps{repo: st}
 	issue := domain.Issue{ID: "sample", ProjectID: p.ID, Title: "wms入库"}
 	plan, err := planIssueDispatch(d, dispatchRequest{}, issue, user.ID)
-	if err != nil || plan.workflowID != "product" || len(plan.repositories) != 2 || plan.execution.ProductTarget.ProductRepositoryID != "web" {
+	if err != nil || plan.workflowID != "product" || len(plan.repositories) != 2 || plan.execution.BusinessModule != "WMS" {
 		t.Fatalf("plan %v %+v", err, plan)
 	}
 	for _, text := range []string{"WMS 运输", "awms2", "无匹配"} {
@@ -85,7 +85,11 @@ func TestBusinessModuleRouting(t *testing.T) {
 	if err != nil || plan.workflowID != "explicit" || len(plan.repositories) != 1 {
 		t.Fatalf("explicit %v", err)
 	}
-	for _, id := range []string{"draft", "unsafe"} {
+	// A module cannot rewrite or prohibit an ordinary configured script.
+	if plan, err := planIssueDispatch(d, dispatchRequest{WorkflowID: "unsafe"}, issue, user.ID); err != nil || plan.workflowID != "unsafe" {
+		t.Fatalf("configured script rejected: %v", err)
+	}
+	for _, id := range []string{"draft"} {
 		if _, err := planIssueDispatch(d, dispatchRequest{WorkflowID: id}, issue, user.ID); err == nil {
 			t.Fatal(id)
 		}
@@ -173,7 +177,7 @@ func TestBusinessModuleDispatchSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, ok := f.s.RunState(task.RunID)
-	if !ok || run.ExecutionContext.ProductTarget == nil || run.ExecutionContext.ProductTarget.ProductDir != "docs/wms" || len(run.RepositoryContexts()) != 1 || !strings.Contains(run.Input, `"selectedModule":"WMS"`) || run.WorkflowSnapshot.Nodes[0].Type != "approval" {
-		t.Fatal("dispatch lost target, approval or prompt context")
+	if !ok || run.ExecutionContext.BusinessModule != "WMS" || len(run.RepositoryContexts()) != 1 || !strings.Contains(run.Input, `"selectedModule":"WMS"`) || run.WorkflowSnapshot.Nodes[0].Type != "approval" {
+		t.Fatal("dispatch lost scope, approval or prompt context")
 	}
 }

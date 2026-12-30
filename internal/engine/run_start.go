@@ -133,16 +133,6 @@ func (e *Engine) startWorkflowDefinition(ctx context.Context, wf domain.Workflow
 // startWorkflowDefinitionSeeded lets seed adjust the new run (node states,
 // artifacts) after every node is initialized and before it is persisted.
 func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.WorkflowDefinition, input string, repositories []domain.RepositoryContext, executionContext domain.TelemetryContext, workspace bool, seed func(*domain.Run)) (domain.Run, error) {
-	if executionContext.ProductTarget != nil {
-		if wf.Status != "published" {
-			return domain.Run{}, fmt.Errorf("业务模块仅允许已发布的 LOOP")
-		}
-		for _, node := range wf.Nodes {
-			if err := node.CheckModuleScript(); err != nil {
-				return domain.Run{}, err
-			}
-		}
-	}
 	if executionContext.IsEvolutionReplay() {
 		if err := e.validateEvolutionReplayDefinition(wf, repositories); err != nil {
 			return domain.Run{}, err
@@ -233,11 +223,6 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 			return domain.Run{}, err
 		}
 	}
-	if !workspace {
-		if err := e.preflightGitDelivery(ctx, wf, executionContext, repositories); err != nil {
-			return domain.Run{}, err
-		}
-	}
 	autoAssign := e.selectSOPExecutionTarget(&executionContext, !workspace)
 	if err := e.requireWorkspaceDeliveryRunner(executionContext.DeliveryMode, executionContext.ExecutionRunnerID); err != nil {
 		return domain.Run{}, err
@@ -315,22 +300,13 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 		if err := e.assignSOPWorkBranches(ctx, executionContext, repositories, input, time.Now().UTC(), nil); err != nil {
 			return domain.Run{}, err
 		}
-		if target := executionContext.ProductTarget; target != nil {
-			if _, err := productDeliveryCommand(target, repositories); err != nil {
-				return domain.Run{}, err
-			}
-		}
 		if err := e.requireRunnerRepositoryCapabilities(executionContext.ExecutionRunnerID, repositories); err != nil {
 			return domain.Run{}, err
 		}
 	}
 	if !workspace && executionContext.ProjectID != "" && executionContext.ParentRunID == "" {
 		if p, ok := e.repo.Project(executionContext.ProjectID); ok {
-			selected := ""
-			if m := executionContext.ProductTarget; m != nil {
-				selected = m.Name
-			}
-			input += p.BusinessContext(input, selected)
+			input += p.BusinessContext(input, executionContext.BusinessModule)
 		}
 	}
 	now := time.Now().UTC()

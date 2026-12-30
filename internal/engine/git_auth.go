@@ -242,17 +242,6 @@ func applyWorkspaceGitAuth(ctx context.Context, workspace string) error {
 	return nil
 }
 
-// Require a token only when a workflow explicitly configures that policy.
-// Unrelated credentials must not turn the target green.
-func (e *Engine) requiresGitDelivery(wf domain.WorkflowDefinition) bool {
-	for _, node := range wf.Nodes {
-		if node.GitWrite != nil && node.GitWrite.CredentialPolicy == "http-token" {
-			return true
-		}
-	}
-	return false
-}
-
 func (e *Engine) checkGitDelivery(ctx context.Context, uid int64, rc domain.RepositoryContext, snapshot map[string]domain.GitHTTPExecutionCredential, checkSnapshot bool) error {
 	if rc.ReadOnly || rc.AlignOnly {
 		return nil
@@ -277,18 +266,6 @@ func (e *Engine) checkGitDelivery(ctx context.Context, uid int64, rc domain.Repo
 	return nil
 }
 
-func (e *Engine) preflightGitDelivery(ctx context.Context, wf domain.WorkflowDefinition, ec domain.TelemetryContext, repositories []domain.RepositoryContext) error {
-	if ec.IsEvolutionReplay() || len(repositories) == 0 || !e.requiresGitDelivery(wf) {
-		return nil
-	}
-	for _, rc := range repositories {
-		if err := e.checkGitDelivery(ctx, ec.ResponsibleUserID, rc, nil, false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // Explicit Git writes use the approved configured scope. Ordinary workflows
 // retain their existing repository authentication requirements.
 func (e *Engine) gitDeliveryNodeRepositories(run domain.Run, nodeID string) ([]domain.RepositoryContext, error) {
@@ -301,12 +278,6 @@ func (e *Engine) gitDeliveryNodeRepositories(run domain.Run, nodeID string) ([]d
 			return nil, nil
 		}
 		return targets, err
-	}
-	if run.IsWorkspace() || run.ExecutionContext.IsEvolutionReplay() {
-		return nil, nil
-	}
-	if e.requiresGitDelivery(run.WorkflowSnapshot) {
-		return run.RepositoryContexts(), nil
 	}
 	return nil, nil
 }

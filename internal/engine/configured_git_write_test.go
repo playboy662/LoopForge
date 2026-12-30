@@ -134,9 +134,13 @@ func TestConfiguredGitWriteRunnerUsesExactCredentialTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.Repositories = append(run.Repositories, domain.RepositoryContext{RepositoryID: "readonly-reference", CloneURL: "https://other.invalid/reference.git", WorkspaceDir: "reference", ReadOnly: true})
+	run.Repositories = append(run.Repositories, domain.RepositoryContext{RepositoryID: "other-writable", CloneURL: "git@other.invalid:other.git", WorkspaceDir: "other", WorkBranch: "feature/other"})
 	inv := e.gateCommandInvocation(run, node.ID)
-	if len(inv.Repositories) != 2 || !inv.Repositories[0].RequireHTTPDelivery || inv.Repositories[1].RequireHTTPDelivery {
+	if len(inv.Repositories) != 3 || !inv.Repositories[0].RequireHTTPDelivery || inv.Repositories[1].RequireHTTPDelivery || inv.Repositories[2].RequireHTTPDelivery {
 		t.Fatal("Runner did not preserve exact approved writable target", inv.Repositories)
+	}
+	if targets, err := e.gitDeliveryNodeRepositories(run, "describe-target"); err != nil || len(targets) != 0 {
+		t.Fatal("another node imposed a run-wide HTTP policy", targets, err)
 	}
 	if _, err := e.checkGitDeliveryNode(t.Context(), run, node.ID, nil, true); err == nil {
 		t.Fatal("missing real credential accepted")

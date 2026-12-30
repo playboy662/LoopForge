@@ -43,8 +43,8 @@ func validateModuleBindings(st *repo.Store, p domain.Project) error {
 	return nil
 }
 
-// Check the actual graph, including nested LOOPs. The engine repeats the
-// check on its snapshot so a changed script cannot inherit an earlier pass.
+// Check visibility, publication and enabled state of the actual graph.
+// Commands and artifact destinations belong to the published definition.
 func checkModuleWorkflow(st *repo.Store, pid, id string, seen map[string]bool) error {
 	if seen[id] {
 		return nil
@@ -61,9 +61,6 @@ func checkModuleWorkflow(st *repo.Store, pid, id string, seen map[string]bool) e
 		}
 	}
 	for _, n := range wf.Nodes {
-		if err := n.CheckModuleScript(); err != nil {
-			return err
-		}
 		if n.Type == "sop" {
 			if err := checkModuleWorkflow(st, pid, n.SOPWorkflowID, seen); err != nil {
 				return err

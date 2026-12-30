@@ -35,8 +35,10 @@ type TelemetryContext struct {
 	DeliveryMode string `json:"deliveryMode,omitempty"`
 	// Passed only between issue dispatch and admission. The accepted text
 	// is frozen in run input and handoff files, never in telemetry.
-	ConfirmedRequirement string          `json:"-"`
-	ProductTarget        *BusinessModule `json:"productTarget,omitempty"`
+	ConfirmedRequirement string `json:"-"`
+	// BusinessModule freezes the selected label as prompt data only. It does
+	// not select commands, artifact paths or repository write permissions.
+	BusinessModule string `json:"businessModule,omitempty"`
 	// Language is pinned when the run starts so retries and child runs use the same language.
 	Language        string `json:"language,omitempty"`
 	ExecutionPinned bool   `json:"executionPinned,omitempty"`

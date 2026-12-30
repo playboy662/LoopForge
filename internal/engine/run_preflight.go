@@ -380,9 +380,6 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 			out.Warnings = append(out.Warnings, fmt.Sprintf(lang.Text("执行器「%s」在当前环境不可用。运行到对应步骤时会失败，可配置后重试。", "Executor %q is unavailable in this environment. Configure it before running the affected step."), name))
 		}
 	}
-	if err := e.preflightGitDelivery(ctx, wf, ec, repositories); err != nil {
-		return out, err
-	}
 	gitTokenStatus := "pending"
 	checkedHTTPS, missingHTTPS := 0, false
 	var configuredHTTP map[string]string
