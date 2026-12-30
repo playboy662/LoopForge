@@ -99,6 +99,11 @@ func sevenGraphRunnerFixture(t *testing.T) (autoAssignFixture, string, string) {
 		if w.ProjectID != f.ec.ProjectID || w.BuiltinOrigin == nil {
 			continue
 		}
+		// This executor fixture explicitly tests standalone product without a
+		// repository. The released child template itself keeps default policy.
+		if w.BuiltinOrigin.Source == "generic-dualrepo-product" {
+			w.RepositoryPolicy = "optional"
+		}
 		for i := range w.Nodes {
 			w.Nodes[i].ExecutionRunnerID = ""
 			if w.Nodes[i].Type == "approval" {
@@ -156,6 +161,20 @@ func sevenGraphRunnerFixture(t *testing.T) (autoAssignFixture, string, string) {
 	return f, root.ID, root.ID + "-product"
 }
 
+func sevenGraphChildContext(t *testing.T, e *Engine, parent domain.Run) domain.TelemetryContext {
+	t.Helper()
+	if err := e.updateRunErr(parent.ID, func(run *domain.Run) {
+		run.Status = "running"
+		run.Nodes["product"].Status, run.Nodes["product"].Attempt = "running", 1
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ec := parent.ExecutionContext
+	ec.ParentRunID, ec.ParentNodeID, ec.WorkspaceRunID = parent.ID, "product", workspaceRunID(parent)
+	ec.RunID, ec.WorkflowID = "", ""
+	return ec
+}
+
 func TestSevenGraphsFollowProjectDefaultsForIndependentAndParentStarts(t *testing.T) {
 	for _, mode := range []string{domain.RunnerSelectionModeAuto, "fixed", domain.RunnerSelectionModePlatform} {
 		t.Run(mode, func(t *testing.T) {
@@ -186,10 +205,7 @@ func TestSevenGraphsFollowProjectDefaultsForIndependentAndParentStarts(t *testin
 					t.Fatal("platform pool rejected")
 				}
 				if id == root {
-					ec := run.ExecutionContext
-					ec.ParentRunID, ec.ParentNodeID = run.ID, "product"
-					ec.RunID = ""
-					ec.WorkflowID = ""
+					ec := sevenGraphChildContext(t, f.e, run)
 					child, err := f.e.startWithRepositories(t.Context(), product, "Isolated child", nil, ec, true)
 					if err != nil {
 						t.Fatal("child", err)

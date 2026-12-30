@@ -82,6 +82,11 @@ func testSevenGraphsEnableThroughHTTPFollowingProject(t *testing.T, mode string)
 		if !isReleasedBundleFixture(w) || w.ProjectID != root.ProjectID {
 			continue
 		}
+		// The standalone no-repository scenario explicitly opts this fixture
+		// into workspace mode; released child defaults are not changed.
+		if w.BuiltinOrigin.Source == "generic-dualrepo-product" {
+			w.RepositoryPolicy = "optional"
+		}
 		if mode == "auto-defaults" {
 			w.AutoSelectSandbox, w.SandboxProfileID = true, ""
 		}

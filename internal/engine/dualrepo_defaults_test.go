@@ -87,8 +87,7 @@ func TestSevenGraphsExecutorDefaultsAndResponsibleReviews(t *testing.T) {
 					t.Fatal("ordinary start:", err)
 				}
 				if id == root {
-					ec := run.ExecutionContext
-					ec.ParentRunID, ec.ParentNodeID = run.ID, "product"
+					ec := sevenGraphChildContext(t, f.e, run)
 					run, err = f.e.startWithRepositories(t.Context(), product, "Isolated child", nil, ec, true)
 					if err != nil {
 						t.Fatal("parent-to-child:", err)

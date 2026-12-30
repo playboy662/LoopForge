@@ -360,7 +360,14 @@ func checkNewBindings(tx *gorm.DB, next, previous any) error {
 				if err != nil {
 					return err
 				}
-				if t.Workflow.Disabled {
+				// A disabled template can declare inputs from other disabled
+				// templates without making either runnable. Private copies and
+				// publication retain their normal enabled-dependency checks.
+				draftInput := false
+				if workflow, ok := next.(domain.WorkflowDefinition); ok {
+					draftInput = workflow.Generic && workflow.Disabled && workflow.Status == "draft" && strings.HasPrefix(ref.slot, "input/")
+				}
+				if t.Workflow.Disabled && !draftInput {
 					return fmt.Errorf("%s引用的 LOOP %q 已禁用，请先启用或更换", source, ref.id)
 				}
 				continue

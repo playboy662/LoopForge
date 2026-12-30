@@ -80,4 +80,15 @@ printf '%s' '# QA evidence' > defects.md`,
 	if err := ValidateWorkflowRouting(wf); err == nil {
 		t.Fatal("shared workflow was permitted to file a defect")
 	}
+	wf.Shared, wf.Generic, wf.ProjectID = false, true, ""
+	if err := ValidateWorkflowRouting(wf); err != nil {
+		t.Fatalf("template contract cannot be edited: %v", err)
+	}
+	state.WorkflowSnapshot = wf
+	if err := store.PutRun(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.executeDefectIssueNode(context.Background(), state.ID, wf.Nodes[1], 1, state.Generation); err == nil || !strings.Contains(err.Error(), "真实需求运行") {
+		t.Fatalf("template directly executed a project write: %v", err)
+	}
 }

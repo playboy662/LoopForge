@@ -1537,6 +1537,20 @@ func (h *catalogHandlers) requireWorkflowSandbox(c *gin.Context, wf domain.Workf
 	}
 	profile, exists := h.repo.Sandbox(wf.SandboxProfileID)
 	if !exists {
+		// An installed, disabled draft may keep its own embedded recipe while
+		// being edited. This does not install a shared sandbox or make that
+		// recipe executable; project copies still resolve real private assets.
+		if template, ok := h.repo.GenericTemplateByWorkflow(wf.ID); ok &&
+			template.Workflow.Disabled && wf.Status == "draft" &&
+			template.Workflow.SandboxProfileID == wf.SandboxProfileID {
+			for _, embedded := range template.Sandboxes {
+				if embedded.ID == wf.SandboxProfileID && embedded.ProjectID == "" && !embedded.Shared && domain.ValidateSandboxAssets(embedded) == nil {
+					return embedded, true
+				}
+			}
+		}
+	}
+	if !exists {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": "sandbox profile not found"})
 		return domain.SandboxProfile{}, false
 	}

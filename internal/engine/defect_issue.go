@@ -22,7 +22,10 @@ func validateDefectIssueNodes(wf domain.WorkflowDefinition, nodes map[string]dom
 			continue
 		}
 		config := node.DefectIssue
-		if config == nil || config.Routing == config.Defects || wf.ProjectID == "" || wf.Generic || wf.Shared {
+		// Templates declare the same contract for later private copies. Actual
+		// execution below still requires a private workflow and a real issue.
+		privateOrTemplate := wf.ProjectID != "" && !wf.Generic || wf.Generic && wf.ProjectID == ""
+		if config == nil || config.Routing == config.Defects || !privateOrTemplate || wf.Shared {
 			return fmt.Errorf("节点 %s 需要项目私有 LOOP 及两份不同的上游产物", node.ID)
 		}
 		upstream := ancestors(wf, node.ID)
@@ -96,7 +99,7 @@ func (e *Engine) executeDefectIssueNode(ctx context.Context, runID string, node 
 	if err != nil {
 		return err
 	}
-	
+
 	origin := domain.IssueDefectOrigin{IssueID: source.ID, RunID: runID, NodeID: node.ID}
 	issue := domain.Issue{
 		ID: routing.ID, ProjectID: source.ProjectID, Status: "todo",
