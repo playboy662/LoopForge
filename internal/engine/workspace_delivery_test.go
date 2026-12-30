@@ -311,6 +311,47 @@ func TestWorkspaceQASelectionPinsExactSuccessfulSource(t *testing.T) {
 	if files, err := e.workspaceQAInputs(w, &selected, build); err != nil || len(files) != 4 || selected.WorkspaceQARunID != qa.ID {
 		t.Fatal("unique successful QA not selected", err)
 	}
+	for _, marker := range []string{"parent-run", "parent-node", "orphan-child"} {
+		t.Run(marker, func(t *testing.T) {
+			var child domain.Run
+			raw, _ := json.Marshal(qa)
+			_ = json.Unmarshal(raw, &child)
+			child.ID = "qa-residual-" + marker
+			if marker != "parent-node" {
+				child.ExecutionContext.ParentRunID = "missing-prior-parent"
+			}
+			if marker != "parent-run" {
+				child.ExecutionContext.ParentNodeID = "testing"
+			}
+			for i, a := range child.Artifacts {
+				child.Artifacts[i] = newArtifact(child.ID, a.NodeID, a.Attempt, a.Name, a.Path, a.MediaType, []byte(a.Content))
+			}
+			if err := s.PutRun(child); err != nil {
+				t.Fatal(err)
+			}
+			ctx := ec
+			if _, err := e.workspaceQAInputs(w, &ctx, build); err != nil || ctx.WorkspaceQARunID != qa.ID {
+				t.Error("standalone delivery did not ignore a child QA:", err)
+			}
+			ctx = ec
+			ctx.WorkspaceQARunID = child.ID
+			if _, err := e.workspaceQAInputs(w, &ctx, build); err == nil {
+				t.Error("explicit pin accepted a child/orphan QA as standalone")
+			}
+			qa.Status = "failed"
+			if err := s.PutRun(qa); err != nil {
+				t.Fatal(err)
+			}
+			ctx = ec
+			if _, err := e.workspaceQAInputs(w, &ctx, build); err == nil {
+				t.Error("child-only QA was accepted by standalone delivery")
+			}
+			qa.Status = "succeeded"
+			if err := s.PutRun(qa); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	second := qa
 	second.ID, second.Artifacts = "qa-second", nil
 	for _, a := range qa.Artifacts {

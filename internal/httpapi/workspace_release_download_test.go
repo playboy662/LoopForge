@@ -32,18 +32,6 @@ func TestWorkspaceReleaseFormalDownloadAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := domain.Run{ID: "workspace-formal-download", Status: "succeeded", WorkflowID: "workspace-delivery", ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: f.user.ID, DeliveryMode: "workspace_v1"}, Nodes: map[string]*domain.NodeRun{"delivery": {NodeID: "delivery", Status: "succeeded", Attempt: 1}}}
-	var manifest struct {
-		SourceDigest string
-		Files        []struct {
-			Path, SHA256 string
-			Size         int64
-			Mode         uint32
-		}
-		Parts []struct {
-			Name, SHA256 string
-			Size         int64
-		}
-	}
 	for i, entry := range entries {
 		if entry.Name() == "test-packages.json" {
 			continue
@@ -62,10 +50,6 @@ func TestWorkspaceReleaseFormalDownloadAndRestore(t *testing.T) {
 		media := "application/octet-stream"
 		if entry.Name() == "release-manifest.json" {
 			media = "application/json"
-			raw, err := os.ReadFile(path)
-			if err != nil || json.Unmarshal(raw, &manifest) != nil {
-				t.Fatal(err)
-			}
 		}
 		if entry.Name() == "restore.py" {
 			media = "text/x-python"
@@ -75,6 +59,49 @@ func TestWorkspaceReleaseFormalDownloadAndRestore(t *testing.T) {
 	if err = f.s.PutRun(run); err != nil {
 		t.Fatal(err)
 	}
+	assertWorkspaceReleaseDownloadAndRestore(t, f, run)
+}
+
+// Read exact committed database rows exported by the real 05 executeNode
+// integration test. Neither success nor output identities are reconstructed.
+func TestWorkspaceCommittedDeliveryDownloadAndRestore(t *testing.T) {
+	fixture := os.Getenv("LOOPFORGE_TEST_WORKSPACE_COMMIT_INPUT")
+	if fixture == "" {
+		t.Skip("run TestWorkspaceDeliveryCommitsFromPersistedMetadata with LOOPFORGE_TEST_WORKSPACE_COMMIT_OUTPUT first")
+	}
+	for _, target := range []string{"platform", "runner"} {
+		t.Run(target, func(t *testing.T) {
+			t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+			f := cvBNewHTTPFixture(t)
+			if err := f.s.DB.Exec("ATTACH DATABASE ? AS committed", filepath.Join(fixture, target+".sqlite")).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, table := range []string{"runs", "run_nodes", "run_artifacts", "run_artifact_blobs", "run_artifact_blob_chunks", "run_events"} {
+				if err := f.s.DB.Exec("INSERT INTO " + table + " SELECT * FROM committed." + table).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.s.DB.Exec("DETACH DATABASE committed").Error; err != nil {
+				t.Fatal(err)
+			}
+			run, ok := f.s.RunProgress("lab")
+			if !ok || run.Nodes["delivery"] == nil || run.Nodes["delivery"].Status != "succeeded" {
+				t.Fatal("snapshot lacks actual successful 05 commit")
+			}
+			formal := run.Artifacts[:0]
+			for _, a := range run.Artifacts {
+				if a.NodeID == "delivery" {
+					formal = append(formal, a)
+				}
+			}
+			run.Artifacts = formal
+			assertWorkspaceReleaseDownloadAndRestore(t, f, run)
+		})
+	}
+}
+
+func assertWorkspaceReleaseDownloadAndRestore(t *testing.T, f cvBHTTPFixture, run domain.Run) {
+	t.Helper()
 	server := httptest.NewServer(f.h)
 	defer server.Close()
 	downloaded := t.TempDir()
@@ -107,6 +134,22 @@ func TestWorkspaceReleaseFormalDownloadAndRestore(t *testing.T) {
 	}
 	if downloadedBytes <= 20<<20 {
 		t.Fatal("did not download a real release larger than20MiB")
+	}
+	var manifest struct {
+		SourceDigest string
+		Files        []struct {
+			Path, SHA256 string
+			Size         int64
+			Mode         uint32
+		}
+		Parts []struct {
+			Name, SHA256 string
+			Size         int64
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(downloaded, "release-manifest.json"))
+	if err != nil || json.Unmarshal(raw, &manifest) != nil || len(manifest.Files) == 0 {
+		t.Fatal("downloaded manifest is invalid", err)
 	}
 	restoreBase, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

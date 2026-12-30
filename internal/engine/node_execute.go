@@ -1921,7 +1921,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		})
 	}
 	if err == nil {
-		err = validateWorkspaceReleaseArtifacts(current, effectiveNode, artifacts)
+		err = e.validateWorkspaceRelease(ctx, current, effectiveNode, artifacts)
 	}
 	if err != nil {
 		e.markNodeKnowledgeReads(runID, node.ID, executionGeneration, executionAttempt, output, nil)

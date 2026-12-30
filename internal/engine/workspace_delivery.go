@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"reflect"
 	"slices"
@@ -225,6 +227,33 @@ func workspaceReleaseContracts() []domain.ArtifactContract {
 }
 
 // Archive metadata and every part must be committed together before success.
+func (e *Engine) validateWorkspaceRelease(ctx context.Context, run domain.Run, node domain.WorkflowNode, artifacts []domain.Artifact) error {
+	if isWorkspaceDelivery(run) && run.WorkflowSnapshot.BuiltinOrigin.Source == "generic-dualrepo-delivery" && node.ID == "delivery" {
+		// RunProgress omits bodies. Read only the frozen build reference, never
+		// the complete run (which may contain hundreds of MiB of release parts).
+		run.Artifacts = slices.Clone(run.Artifacts)
+		for i, frozen := range run.Artifacts {
+			if frozen.NodeID != deliveryInputNode || frozen.Name != "test-packages" {
+				continue
+			}
+			if frozen.ID == "" || frozen.RunID != run.ID || frozen.Attempt != 0 || frozen.Stale || frozen.RepositoryDir != "" || frozen.Size <= 0 || frozen.Size > domain.MaxSOPArtifactBytes {
+				return errTechnical
+			}
+			stored, body, err := e.repo.OpenArtifactContent(ctx, run.ID, frozen.ID)
+			if err != nil {
+				return errTechnical
+			}
+			data, readErr := io.ReadAll(io.LimitReader(body, frozen.Size+1))
+			closeErr := body.Close()
+			if readErr != nil || closeErr != nil || stored.ID != frozen.ID || stored.RunID != frozen.RunID || stored.NodeID != frozen.NodeID || stored.Attempt != frozen.Attempt || stored.Name != frozen.Name || stored.Path != frozen.Path || stored.MediaType != frozen.MediaType || stored.RepositoryDir != frozen.RepositoryDir || stored.BlobID != frozen.BlobID || stored.Size != frozen.Size || stored.SHA256 != frozen.SHA256 || int64(len(data)) != frozen.Size || sha256Hex(data) != frozen.SHA256 {
+				return errTechnical
+			}
+			run.Artifacts[i].Content = string(data)
+		}
+	}
+	return validateWorkspaceReleaseArtifacts(run, node, artifacts)
+}
+
 func validateWorkspaceReleaseArtifacts(run domain.Run, node domain.WorkflowNode, artifacts []domain.Artifact) error {
 	if !isWorkspaceDelivery(run) || node.ID != "package-test" && !(run.WorkflowSnapshot.BuiltinOrigin.Source == "generic-dualrepo-delivery" && node.ID == "delivery") {
 		return nil
@@ -422,6 +451,9 @@ func (e *Engine) workspaceQAInputs(w domain.WorkflowDefinition, ec *domain.Telem
 	var source domain.Run
 	for _, candidate := range e.repo.Runs() {
 		c := candidate.ExecutionContext
+		if ec.ParentRunID == "" && (c.ParentRunID != "" || c.ParentNodeID != "") {
+			continue
+		}
 		if selected != "" && candidate.ID != selected {
 			continue
 		}
