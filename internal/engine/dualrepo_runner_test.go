@@ -159,7 +159,7 @@ func TestSevenGraphsExplicitRunnerStillFailsWhenSharingIsRevoked(t *testing.T) {
 	}
 }
 
-func TestSevenGraphsIssueRunnerDoesNotHideInvalidExplicitBindings(t *testing.T) {
+func TestSevenGraphsIssueRunnerUsesOrdinaryPriorityOverUnusedBindings(t *testing.T) {
 	for _, scenario := range []string{"root-revoked", "child-revoked", "parent-child-conflict"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, root, product := sevenGraphRunnerFixture(t)
@@ -184,14 +184,23 @@ func TestSevenGraphsIssueRunnerDoesNotHideInvalidExplicitBindings(t *testing.T) 
 				t.Fatal(err)
 			}
 			before := len(f.s.Runs())
-			if _, err := f.e.PreflightSOPRun(t.Context(), root, nil, ec); err == nil {
-				t.Fatal("valid issue runner hid invalid explicit bindings in preflight")
+			// Without a requirement override these are the actual selected
+			// bindings, and ordinary authorization/conflict checks still reject.
+			if _, err := f.e.PreflightSOPRun(t.Context(), root, nil, f.ec); err == nil {
+				t.Fatal("invalid effective binding passed preflight")
 			}
-			if _, err := f.e.StartWithRepositories(t.Context(), root, "Rejected", nil, ec); err == nil {
-				t.Fatal("invalid explicit binding started")
+			if _, err := f.e.StartWithRepositories(t.Context(), root, "Rejected", nil, f.ec); err == nil {
+				t.Fatal("invalid effective binding started")
 			}
 			if len(f.s.Runs()) != before {
 				t.Fatal("rejected start created a run")
+			}
+			if _, err := f.e.PreflightSOPRun(t.Context(), root, nil, ec); err != nil {
+				t.Fatal("ordinary requirement priority rejected:", err)
+			}
+			run, err := f.e.StartWithRepositories(t.Context(), root, "Isolated requirement override; execution disabled", nil, ec)
+			if err != nil || run.ExecutionContext.ExecutionRunnerID != "seven-other" {
+				t.Fatalf("selected requirement machine: %+v, %v", run.ExecutionContext, err)
 			}
 		})
 	}

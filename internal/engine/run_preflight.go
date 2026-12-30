@@ -220,6 +220,7 @@ func (e *Engine) PreflightSOPDefinition(ctx context.Context, wf domain.WorkflowD
 	if err := e.repo.ValidateDualRepoStart(wf); err != nil {
 		return out, apperr.New(apperr.Conflict, err.Error())
 	}
+	wf = dualRepoRunDefaults(wf)
 	if wf.Status == "archived" {
 		return out, errors.New(lang.Text("该 LOOP 已归档，请先恢复或选择其他流程", "This LOOP is archived. Restore it or select another LOOP."))
 	}

@@ -74,6 +74,7 @@ func (e *Engine) startWithRepositories(ctx context.Context, workflowID, input st
 	if err := e.repo.ValidateDualRepoStart(wf); err != nil {
 		return domain.Run{}, apperr.New(apperr.Conflict, err.Error())
 	}
+	wf = dualRepoRunDefaults(wf)
 	if wf.Status == "archived" {
 		return domain.Run{}, apperr.New(apperr.Conflict, "该 LOOP 已归档，请先恢复或选择其他流程")
 	}

@@ -149,8 +149,8 @@ func TestDualRepoRealPackageCopiesIndependentClosureAndFiles(t *testing.T) {
 		if files != 240 {
 			t.Fatalf("file count %d", files)
 		}
-		if err := s.ValidateDualRepoReady(root); err == nil {
-			t.Fatal("unbound group must fail closed")
+		if err := s.ValidatePrivateWorkflowDefinition(root, root.ProjectID); err == nil {
+			t.Fatal("ordinary admission must reject disabled private dependencies")
 		}
 	}
 }
@@ -338,11 +338,11 @@ func TestDualRepoBindingAndGateSafety(t *testing.T) {
 	if err := s.ValidateDualRepoReady(root); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("missing approver", func(t *testing.T) {
+	t.Run("default responsible approver", func(t *testing.T) {
 		w, _ := s.Workflow("safe-product")
 		w.Nodes[len(w.Nodes)-1].Approvers = nil
-		if err := s.ValidateDualRepoReady(w); err == nil {
-			t.Fatal("empty approval accepted")
+		if err := s.ValidateDualRepoReady(w); err != nil {
+			t.Fatal("new runs resolve an empty approval to their responsible user:", err)
 		}
 	})
 	t.Run("foreign approver", func(t *testing.T) {
@@ -508,8 +508,8 @@ func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
 	if err := s.ValidateDualRepoStart(product); err != nil {
 		t.Fatal("01 independent admission:", err)
 	}
-	if err := s.ValidateDualRepoStart(root); err == nil {
-		t.Fatal("00 accepted unconfigured other stages")
+	if err := s.ValidatePrivateWorkflowDefinition(root, root.ProjectID); err == nil {
+		t.Fatal("ordinary 00 admission accepted disabled referenced stages")
 	}
 	project, _ := s.Project(root.ProjectID)
 	project.WorkflowID = product.ID
@@ -534,7 +534,7 @@ func TestDualRepoProductOnlyDoesNotRequireOrSelectFullDelivery(t *testing.T) {
 		t.Fatal("saving a default must not dispatch 00 or any work")
 	}
 	product.Nodes[len(product.Nodes)-1].Approvers = nil
-	if err := s.ValidateDualRepoStart(product); err == nil {
-		t.Fatal("01 missing its own approval accepted")
+	if err := s.ValidateDualRepoStart(product); err != nil {
+		t.Fatal("01 default responsible approval rejected:", err)
 	}
 }

@@ -455,8 +455,9 @@ func (r *CatalogRepo) CopyDualRepoTemplates(id, name, owner, projectID string) (
 	return result, err
 }
 
-// ValidateDualRepoReady is used both when enabling and admitting new work.
-// It never fills defaults or grants access on behalf of the copying user.
+// ValidateDualRepoReady preserves the reviewed source and human-review route.
+// Configuration, resources, executors and lifecycle use the ordinary workflow
+// rules; an independent stage does not depend on unreferenced group members.
 func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 	if !IsDualRepo(w) {
 		return nil
@@ -468,65 +469,29 @@ func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 	if projectErr != nil || project.ArchivedAt != nil {
 		return errors.New("副本项目不存在或已归档")
 	}
-	group := map[string]domain.WorkflowDefinition{}
-	for _, v := range payloadList[domain.WorkflowDefinition](r.DB, "workflows", "") {
-		if v.ID == w.ID {
-			v = w
-		}
-		if IsDualRepo(v) && v.BuiltinOrigin.Group == w.BuiltinOrigin.Group && v.ProjectID == w.ProjectID {
-			if v.Generic || v.Shared {
-				return errors.New("交付副本必须是本项目私有")
-			}
-			if _, duplicate := group[v.BuiltinOrigin.Source]; duplicate {
-				return errors.New("交付副本来源重复")
-			}
-			group[v.BuiltinOrigin.Source] = v
-		}
-	}
-	if len(group) != 7 {
-		return errors.New("七图副本不完整")
-	}
 	p, err := releasedDualRepoPackage()
 	if err != nil {
 		return err
 	}
-	root, ok := group[DualRepoFull]
-	if !ok {
-		return errors.New("缺少00项目副本")
+	originals := map[string]domain.WorkflowDefinition{}
+	for _, t := range p.Templates {
+		originals[t.Workflow.ID] = t.Workflow
 	}
-	var runnerID string
-	runners := RunnersRepo{deps: r.deps, projects: r.projects}
-	checkRunner := func(id string) error {
-		id = strings.TrimSpace(id)
-		// Empty is the ordinary "follow project" setting. Do not borrow an
-		// untraversed 00 binding for an independent stage.
-		if id == "" {
+	seen := map[string]bool{}
+	var visit func(domain.WorkflowDefinition) error
+	visit = func(v domain.WorkflowDefinition) error {
+		if !IsDualRepo(v) || v.Generic || v.Shared || v.ProjectID != w.ProjectID || v.BuiltinOrigin.Group != w.BuiltinOrigin.Group {
+			return errors.New("交付子流程须来自本项目同组私有副本")
+		}
+		if seen[v.ID] {
 			return nil
 		}
-		if runnerID != "" && runnerID != id {
-			return errors.New("共享工作区的步骤须使用同一项目执行机器")
-		}
-		runner, ok := runners.Runner(id)
-		if !ok || !runnerSharedByWritableOwner(runner, project) {
-			return errors.New("显式绑定的执行机器未共享给本项目，或机器绑定人没有项目写权限")
-		}
-		runnerID = id
-		return nil
-	}
-	for _, t := range p.Templates {
-		// A standalone stage only needs its own bindings; selecting 00
-		// validates the complete seven-stage closure.
-		if w.BuiltinOrigin.Source != DualRepoFull && t.Workflow.ID != w.BuiltinOrigin.Source {
-			continue
-		}
-		v, ok := group[t.Workflow.ID]
+		seen[v.ID] = true
+		original, ok := originals[v.BuiltinOrigin.Source]
 		if !ok {
-			return errors.New("交付副本来源不完整")
+			return errors.New("交付副本来源不匹配")
 		}
-		if v.Status == "archived" {
-			return errors.New("请先恢复本阶段项目副本")
-		}
-		for _, sourceNode := range t.Workflow.Nodes {
+		for _, sourceNode := range original.Nodes {
 			if sourceNode.Type != "sop" {
 				continue
 			}
@@ -539,49 +504,18 @@ func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 				return errors.New("子流程阶段来源不匹配")
 			}
 		}
-		sandbox, ok := r.Sandbox(v.SandboxProfileID)
-		if !ok || sandbox.ProjectID != w.ProjectID || sandbox.Shared || sandbox.Disabled {
-			return errors.New("请绑定本项目已启用的独立沙箱")
-		}
 		for _, n := range v.Nodes {
-			if err := checkRunner(n.ExecutionRunnerID); err != nil {
-				return err
-			}
 			if n.Type == "sop" {
 				child, ok := r.Workflow(n.SOPWorkflowID)
-				if !ok || !IsDualRepo(child) || child.BuiltinOrigin.Group != root.ID || child.ProjectID != w.ProjectID || child.Shared || child.Generic {
+				if !ok {
 					return errors.New("子流程绑定须来自本项目同组副本")
 				}
-			}
-			if n.Type != "agent" {
-				continue
-			}
-			a, ok := r.Agent(n.AgentID)
-			if !ok || a.ProjectID != w.ProjectID || a.Shared || a.Disabled || a.ExecutorID == "" || a.Model == "" {
-				return errors.New("请为本项目七岗明确配置执行器和模型")
-			}
-			if _, ok := r.Executor(a.ExecutorID); !ok {
-				return errors.New("项目角色执行器不可用")
-			}
-			if n.ExecutionRunnerID == "" {
-				if err := checkRunner(a.ExecutionRunnerID); err != nil {
+				if err := visit(child); err != nil {
 					return err
 				}
 			}
-			for _, id := range a.Skills {
-				skill, ok := r.Skill(id)
-				if !ok || skill.ProjectID != w.ProjectID || skill.Disabled {
-					return errors.New("角色技能须来自本项目且已启用")
-				}
-			}
-			for _, id := range a.Rules {
-				rule, ok := r.Rule(id)
-				if !ok || rule.ProjectID != w.ProjectID || rule.Disabled {
-					return errors.New("角色规则须来自本项目且已启用")
-				}
-			}
 		}
-		for _, gate := range t.Workflow.Nodes {
+		for _, gate := range original.Nodes {
 			if gate.Type != "approval" {
 				continue
 			}
@@ -590,37 +524,29 @@ func (r *CatalogRepo) ValidateDualRepoReady(w domain.WorkflowDefinition) error {
 				return errors.New("交付副本不能移除人工审批")
 			}
 			n := v.Nodes[index]
-			if n.Type != "approval" || n.Approvers.Empty() || !reflect.DeepEqual(n.ReviewDocuments, gate.ReviewDocuments) || n.ReviewSource != gate.ReviewSource || n.RejectTo != gate.RejectTo || !sameDualRepoRouting(v, t.Workflow) {
-				return errors.New("请明确绑定四处审批并保留原件及必经审核路径")
+			if n.Type != "approval" || !reflect.DeepEqual(n.ReviewDocuments, gate.ReviewDocuments) || n.ReviewSource != gate.ReviewSource || n.RejectTo != gate.RejectTo || !sameDualRepoRouting(v, original) {
+				return errors.New("请保留四处人工审批、原件及必经审核路径")
 			}
 			if err := domain.ValidateWorkflowApprovers(v); err != nil {
 				return err
 			}
-			for _, uid := range n.Approvers.UserIDs {
-				if !project.HasWritableMember(uid) {
-					return errors.New("审批人必须是本项目可写成员")
+			if !n.Approvers.Empty() {
+				for _, uid := range n.Approvers.UserIDs {
+					if !project.HasWritableMember(uid) {
+						return errors.New("审批人必须是本项目可写成员")
+					}
 				}
 			}
 		}
-	}
-	return nil
-}
-
-// Admission rechecks the complete group's lifecycle before any start script
-// can run. Enabling stages individually remains possible during setup.
-func (r *CatalogRepo) ValidateDualRepoStart(w domain.WorkflowDefinition) error {
-	if err := r.ValidateDualRepoReady(w); err != nil {
-		return err
-	}
-	if !IsDualRepo(w) {
 		return nil
 	}
-	for _, v := range payloadList[domain.WorkflowDefinition](r.DB, "workflows", "") {
-		if IsDualRepo(v) && v.BuiltinOrigin.Group == w.BuiltinOrigin.Group && v.ProjectID == w.ProjectID && (w.BuiltinOrigin.Source == DualRepoFull || v.ID == w.ID) && (v.Disabled || v.Status != "published") {
-			return errors.New("请先配置、发布并启用所选阶段；00运行需要完整七图")
-		}
-	}
-	return nil
+	return visit(w)
+}
+
+// Admission uses the same source checks as configuration. The engine applies
+// ordinary lifecycle, dependency, runner and credential checks to actual use.
+func (r *CatalogRepo) ValidateDualRepoStart(w domain.WorkflowDefinition) error {
+	return r.ValidateDualRepoReady(w)
 }
 
 // Preserve the reviewed routing, including its explicit upstream-rework exit.
