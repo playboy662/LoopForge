@@ -236,7 +236,7 @@ export function useConversationRuns(session, refreshKey = 0, viewer = "") {
       loading = true;
       clearTimeout(timer);
       const now = Date.now();
-      await Promise.all(ids.map(async id => {
+      const fetchRun = async id => {
         if (!force && entries.get(id)?.due > now) return;
         try {
           const run = await api(`/api/runs/${encodeURIComponent(id)}`, { signal, cache: "no-store" });
@@ -249,13 +249,35 @@ export function useConversationRuns(session, refreshKey = 0, viewer = "") {
           if (!signal.aborted) entries.set(id, { run: null, due: Date.now() +
             ([401,403,404].includes(err.status) ? 60000 : 10000) });
         }
-      }));
+      };
+      await Promise.all(ids.map(fetchRun));
+      // Only follow reciprocal child links from the authenticated initiating
+      // conversation. Do not use a chat GET to discover or create a source.
+      const children = new Map(), visited = new Set(ids);
+      const collect = async (parent, rootID, depth = 0) => {
+        if (depth >= 32 || parent?.sourceTarget?.status !== "available" || parent.sourceTarget.kind !== "conversation" || parent.sourceTarget.id !== session?.id) return;
+        for (const [nodeID, node] of Object.entries(parent.nodes || {})) {
+          const id = node?.childRunId;
+          if (!id || visited.has(id)) continue;
+          visited.add(id);
+          await fetchRun(id);
+          const child = entries.get(id)?.run;
+          if (child?.executionContext?.parentRunId !== parent.id || child.executionContext?.parentNodeId !== nodeID || child.sourceTarget?.id !== session.id) continue;
+          if (!children.has(rootID)) children.set(rootID, []);
+          children.get(rootID).push(child);
+          await collect(child, rootID, depth + 1);
+        }
+      };
+      await Promise.all(ids.map(id => collect(entries.get(id)?.run, id)));
       if (signal.aborted) return;
       loading = false;
-      setState({ scope, runs: ids.map(id => entries.get(id)?.run).filter(Boolean) });
+      setState({ scope, runs: ids.map(id => {
+        const run = entries.get(id)?.run;
+        return run ? {...run, conversationChildren: children.get(id) || []} : null;
+      }).filter(Boolean) });
       if (pending) { pending = false; void load(true); return; }
       if (ids.length) {
-        const due = Math.min(...ids.map(id => entries.get(id).due));
+        const due = Math.min(...[...visited].map(id => entries.get(id)?.due || Date.now() + 10000));
         timer = setTimeout(() => load(), Math.max(0, due - Date.now()));
       }
     };

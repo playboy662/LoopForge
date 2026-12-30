@@ -501,6 +501,37 @@ func (h *runsHandlers) run(c *gin.Context) {
 		}
 		c.JSON(202, map[string]bool{"accepted": true})
 	case "/api/runs/:id/artifacts/:name":
+		// Interactive result links remain bound to the current attempt and,
+		// when selected by a result card, the still-valid review receipt.
+		if c.Query("current") == "1" || c.Query("resultNode") != "" {
+			run, found := h.repo.RunView(id)
+			allowed := false
+			if found {
+				for _, file := range run.Artifacts {
+					node := run.Nodes[file.NodeID]
+					if file.ID == c.Param("name") && file.RunID == id && !file.Stale && node != nil && node.Status == "succeeded" && file.Attempt == node.Attempt {
+						allowed = true
+					}
+				}
+				if resultNode := c.Query("resultNode"); resultNode != "" {
+					allowed = false
+					run = h.sourceTargets(c, []domain.Run{run})[0]
+					for _, result := range run.ConversationResults {
+						if result.NodeID == resultNode {
+							for _, file := range result.Artifacts {
+								if file.ID == c.Param("name") {
+									allowed = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if !allowed {
+				c.JSON(http.StatusGone, gin.H{"error": "此结果已失效，请返回会话查看当前原件"})
+				return
+			}
+		}
 		artifact, body, err := h.repo.OpenArtifactContent(c.Request.Context(), id, c.Param("name"))
 		if errors.Is(err, repo.ErrFileStorage) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": repo.ErrFileStorage.Error()})

@@ -1,4 +1,5 @@
 import { sendPreview } from "./legacyPreview";
+import { artifactBrowserURL, artifactSourceURL, verifyArchiveDigest } from "./artifact-browser.js";
 import React, {
   createContext,
   useContext,
@@ -883,22 +884,46 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
         current = false;
       };
     }
-    if (artifact?.url && readable && !oversized)
-      fetch(artifact.url)
-        .then((r) => {
-          if (!r.ok) throw Error("文件读取失败");
+    const controller = new AbortController();
+    let loading = false;
+    const canRead = artifact?.url && readable && !oversized;
+    const guarded = canRead && artifactSourceURL(artifact.url) && (declaredHtml || artifact.url.includes("resultNode="));
+    const reload = () => {
+      if (!current || loading) return;
+      loading = true;
+      const timeout = guarded ? setTimeout(() => controller.abort(), 10000) : null;
+      const response = guarded
+        ? fetch(artifact.url, {cache:"no-store", credentials:"same-origin", signal:controller.signal})
+        : fetch(artifact.url);
+      response
+        .then(async (r) => {
+          if (!r.ok) throw Error("文件已失效或无权访问，请返回会话查看当前原件");
+          if (guarded && artifact.sha256) {
+            const bytes = new Uint8Array(await r.arrayBuffer());
+            verifyArchiveDigest(bytes, artifact.sha256);
+            return new TextDecoder().decode(bytes);
+          }
           return r.text();
         })
         .then((value) => {
-          if (current) setText(value);
+          if (current) { setText(value); setError(""); }
         })
         .catch((e) => {
-          if (current) setError(e.message);
-        });
+          if (current) { setText(null); setError(e.message); }
+        })
+        .finally(() => { clearTimeout(timeout); loading = false; });
+    };
+    if (canRead) reload();
+    const refresh = () => { if (!document.hidden) reload(); };
+    const timer = guarded ? setInterval(refresh,15000) : null;
+    if (guarded) window.addEventListener("focus",refresh);
     return () => {
       current = false;
+      controller.abort();
+      clearInterval(timer);
+      if (guarded) window.removeEventListener("focus",refresh);
     };
-  }, [artifact?.id, artifact?.url, artifact?.localDataUrl, readable, oversized]);
+  }, [artifact?.id, artifact?.url, artifact?.localDataUrl, readable, oversized, declaredHtml]);
   if (!artifact) return null;
   const source = artifact.url ? text : (artifact.content ?? text);
   const binary = Boolean(artifact.url && text) && looksBinary(text);
@@ -982,6 +1007,9 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
             role="group"
             aria-label="产物操作"
           >
+            {artifactBrowserURL({...artifact, kind: effectiveKind}) ? (
+              <a className="icon-button artifact-preview-icon-action" aria-label="在浏览器中打开" title="在浏览器中打开" href={artifactBrowserURL({...artifact, kind: effectiveKind})} target="_blank" rel="noopener noreferrer"><HarnessIcon name="globe" size={15} /></a>
+            ) : null}
             {hasSource ? (
               <CopyButton
                 className="artifact-preview-icon-action"

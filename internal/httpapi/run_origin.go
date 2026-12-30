@@ -107,6 +107,7 @@ func (d deps) sourceTargets(c *gin.Context, runs []domain.Run) []domain.Run {
 	sessions, _ := d.repo.AssistantSessionTargets(keys(chats))
 	issueTargets, _ := d.repo.IssueTargets(keys(issues))
 	for index := range runs {
+		runs[index].ConversationResults = nil
 		target := &domain.RunSourceTarget{Status: "unrecorded"}
 		root, ok := roots[runs[index].ID]
 		if !ok {
@@ -141,6 +142,7 @@ func (d deps) sourceTargets(c *gin.Context, runs []domain.Run) []domain.Run {
 			target = &domain.RunSourceTarget{Status: "available", Kind: "direct"}
 		}
 		runs[index].SourceTarget = target
+		runs[index].ConversationResults = conversationResults(runs[index])
 	}
 	return runs
 }

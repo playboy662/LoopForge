@@ -469,3 +469,5 @@
   opacity: 0.4;
   cursor: default;
 }
+.agent-browser-prototypes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; font-size: 13px; background: var(--surface, #f6f7f9); border-bottom: 1px solid var(--border, #ddd); }
+.agent-browser-prototypes a { color: var(--accent, #4957b8); text-decoration: underline; }

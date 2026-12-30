@@ -1472,6 +1472,13 @@ function flowReviewDocumentPane(n){
   const internal=nodes.flatMap(node=>(node.artifactOutputs||[]).filter(a=>node.executionScope!=='repositories').map(a=>`<label class="fd-check"><input type="checkbox" data-review-evidence-node="${escapeHTML(node.id)}" data-review-name="${escapeHTML(a.name)}" ${evidence.some(ref=>ref.nodeId===node.id&&ref.name===a.name)?'checked':''}><span>${escapeHTML(node.name||node.id)} · ${escapeHTML(a.name)}${a.required?'':'（可选产物）'}</span></label>`));
   return `<div class="fd-field"><label>审核收件来源</label><select class="select" data-p="reviewSource"><option value="">不使用原件清单</option>${options}</select></div><div class="fd-field"><label>送审原件</label>${files.join('')||'<p class="prop-hint">上游节点尚无可选文档产物。</p>'}</div><div class="fd-field"><label>内部校验证据</label>${internal.join('')}</div>`;
 }
+function flowConversationResultPane(n){
+  const approved=n.type==='approval',cfg=n.conversationResult;
+  const refs=approved?(n.reviewDocuments||[]):(n.artifactOutputs||[]).map(a=>({nodeId:n.id,name:a.name}));
+  const selected=cfg?.artifacts?.length?cfg.artifacts:refs;
+  const files=refs.map(ref=>`<label class="fd-check"><input type="checkbox" data-result-node="${escapeHTML(ref.nodeId)}" data-result-name="${escapeHTML(ref.name)}" ${selected.some(x=>x.nodeId===ref.nodeId&&x.name===ref.name)?'checked':''}><span>${escapeHTML(ref.name)}</span></label>`).join('');
+  return `<div class="fd-field"><label>回传发起会话</label><select class="select" id="conversationResultWhen"><option value="">不自动回传</option><option value="${approved?'approved':'succeeded'}" ${cfg?.when===(approved?'approved':'succeeded')?'selected':''}>${approved?'原件审批通过后':'本步骤执行成功后'}</option><option value="run_succeeded" ${cfg?.when==='run_succeeded'?'selected':''}>整轮执行成功后</option></select><p class="prop-hint">只在发起本轮的原会话显示归档原件；阶段完成不代表整轮成功。${approved?'复用上方送审文档。':'复用本步骤声明的产物。'}</p>${cfg?(files||'<p class="prop-hint">请先声明产物或选择送审文档。</p>'):''}</div>`;
+}
 function flowDrawerHead(n,kind,label){
   const agent=kind==='agent'?workflowAgent(n.agentId):null;
   const tile=agent?escapeHTML(flowPalette.initial(agent.name)):flowPalette.icon(FLOW_NODE_TYPES[kind].icon,16);
@@ -1697,7 +1704,7 @@ function renderProperties(){
       const source=n.defectIssue?.[key];
       return `<div class="fd-field"><label>${label}</label><p>${escapeHTML(source?`${source.nodeId} / ${source.name}`:'未配置')}</p></div>`;
     }).join(''):'';
-    const main=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">主配置</span></div><div class="fd-sec-b">${n.type==='agent'?agentBindCard(n)+knowledgeBtn:''}${sopSelect}${scriptPane}${approvalPane}${flowReviewDocumentPane(n)}${nodePromptPane}${prototypePane}${scriptArtifacts}${defectInputs}</div></section>`;
+    const main=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">主配置</span></div><div class="fd-sec-b">${n.type==='agent'?agentBindCard(n)+knowledgeBtn:''}${sopSelect}${scriptPane}${approvalPane}${flowReviewDocumentPane(n)}${nodePromptPane}${prototypePane}${scriptArtifacts}${defectInputs}${flowConversationResultPane(n)}</div></section>`;
     const gates=n.type==='agent'?flowFold('gates','校验顺序',`${effectiveNodeArtifacts(n,workflowAgent(n.agentId)).length} 产物 · ${roleGates(workflowAgent(n.agentId)).length} 门禁`,nodeGatePane(n),false):'';
     const wantReject=state.flowWantReject??(n.onFailure==='reject');
     const stale=n.rejectTo&&!flowRejectTargetOK(n.id,n.rejectTo)?state.workflow.nodes.find(x=>x.id===n.rejectTo):null;
@@ -1758,6 +1765,18 @@ function flowRunnerExecutorWarning(n,runners,selected){
     `Role ${role.name||role.id} uses ${executor.name||executor.id}, which is not enabled on ${machine} (enabled: ${names}). Pick another machine or change the role's CLI.`);
 }
 function bindNodeProperties(host,n){
+  host.querySelector('#conversationResultWhen')?.addEventListener('change',e=>{
+    if(flowReadOnly())return;
+    flowHistory.record();
+    if(e.target.value)n.conversationResult={when:e.target.value};else delete n.conversationResult;
+    dirty();renderProperties();
+  });
+  host.querySelectorAll('[data-result-node]').forEach(el=>el.onchange=()=>{
+    if(flowReadOnly())return;
+    const artifacts=[...host.querySelectorAll('[data-result-node]:checked')].map(x=>({nodeId:x.dataset.resultNode,name:x.dataset.resultName}));
+    if(!artifacts.length){el.checked=true;toast('至少选择一份回传原件，或关闭自动回传');return}
+    flowHistory.record();n.conversationResult.artifacts=artifacts;dirty();
+  });
   host.querySelectorAll('[data-review-node]').forEach(el=>el.onchange=()=>{
     if(flowReadOnly())return;
     flowHistory.record();

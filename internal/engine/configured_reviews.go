@@ -101,6 +101,17 @@ func ConfiguredReviewFiles(r domain.Run, gateID string) []domain.Artifact {
 	return files
 }
 
+// ApprovedReviewFiles projects only a still-valid accepted batch. It does not
+// grant access; callers must authorize the run and its conversation first.
+func ApprovedReviewFiles(r domain.Run, gateID string) []domain.Artifact {
+	gate := reviewNode(r.WorkflowSnapshot, gateID)
+	n, source := r.Nodes[gateID], r.Nodes[gate.ReviewSource]
+	if n == nil || n.Status != "succeeded" || source == nil || source.ReviewBatch == nil || !source.ReviewBatch.Accepted {
+		return nil
+	}
+	return ConfiguredReviewFiles(r, gateID)
+}
+
 // Read only the selected IDs. A metadata-only run must never turn a missing
 // body into an empty successful verification, nor require loading unrelated blobs.
 func (e *Engine) verifyConfiguredReviewBytes(ctx context.Context, r domain.Run, files []domain.Artifact) error {

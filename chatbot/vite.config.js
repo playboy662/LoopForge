@@ -12,6 +12,7 @@ export default defineConfig({
       external: [loginLandscape],
       input: {
         main: new URL("./index.html", import.meta.url).pathname,
+        artifact: new URL("./artifact.html", import.meta.url).pathname,
         "prompt-editor": new URL("./src/prompt-editor-entry.jsx", import.meta.url).pathname,
       },
       output: { entryFileNames: (chunk) => chunk.name === "prompt-editor" ? "prompt-editor.js" : "assets/[name]-[hash].js" },

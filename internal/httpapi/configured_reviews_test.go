@@ -49,10 +49,14 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 		{ID: "script-validation", Name: "脚本核验", Type: "script", RequireExecution: true, ScriptLanguage: "shell", Script: "test -s audit/view.html"},
 		{ID: "customer-accepts", Name: "客户确认", Type: "approval", RequireApprovers: true, Approvers: &domain.NodeApprovers{UserIDs: []int64{checker.ID}}, ReviewSource: "script-validation", ReviewDocuments: []domain.WorkflowArtifactRef{{NodeID: "map-writer", Name: "map"}, {NodeID: "optional-writer", Name: "optional-note"}}, ReviewEvidence: []domain.WorkflowArtifactRef{{NodeID: "map-writer", Name: "internal"}}},
 	}, Edges: []domain.WorkflowEdge{{ID: "one", Source: "map-writer", Target: "optional-writer"}, {ID: "two", Source: "optional-writer", Target: "script-validation"}, {ID: "three", Source: "script-validation", Target: "customer-accepts"}}}
+	w.Nodes[3].ConversationResult = &domain.ConversationResultConfig{When: "approved"}
+	if err := f.s.PutAssistantSession(f.user.ID, domain.AssistantSession{ID: "results-chat", UserID: f.user.ID, ProjectID: project.ID}); err != nil {
+		t.Fatal(err)
+	}
 	requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "PUT", "/api/workflows", w, 200)
 	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/workflows/"+w.ID+"/publish", nil, 200)
 	stored := requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "GET", "/api/workflows/"+w.ID, nil, 200)
-	if len(stored.Nodes[3].ReviewDocuments) != 2 || len(stored.Nodes[3].ReviewEvidence) != 1 || !stored.Nodes[2].RequireExecution {
+	if stored.Nodes[3].ConversationResult == nil || stored.Nodes[3].ConversationResult.When != "approved" || len(stored.Nodes[3].ReviewDocuments) != 2 || len(stored.Nodes[3].ReviewEvidence) != 1 || !stored.Nodes[2].RequireExecution {
 		t.Fatal("published selection lost")
 	}
 	other := domain.Project{ID: "review-copy-project", Name: "另一项目", OwnerID: f.user.ID, Members: []domain.ProjectMember{{UserID: checker.ID, Role: domain.ProjectRoleMember}}}
@@ -60,7 +64,7 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	copy := requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "POST", "/api/workflows/"+w.ID+"/clone", map[string]string{"id": "copied-custom-review", "name": "任意审核副本", "projectId": other.ID}, 201)
-	if copy.ProjectID != other.ID || copy.Nodes[3].ReviewSource != "script-validation" || len(copy.Nodes[3].ReviewDocuments) != 2 || !copy.Nodes[2].RequireExecution {
+	if copy.Nodes[3].ConversationResult == nil || copy.Nodes[3].ConversationResult.When != "approved" || copy.ProjectID != other.ID || copy.Nodes[3].ReviewSource != "script-validation" || len(copy.Nodes[3].ReviewDocuments) != 2 || !copy.Nodes[2].RequireExecution {
 		t.Fatal("copy lost configured review")
 	}
 	copy.Nodes[3].ReviewDocuments = copy.Nodes[3].ReviewDocuments[:1]
@@ -69,7 +73,11 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 	if len(source.Nodes[3].ReviewDocuments) != 2 {
 		t.Fatal("editing copy changed source project")
 	}
-	started := requestJSONAuthed[domain.Run](t, f.h, f.user, "POST", "/api/runs", map[string]any{"workflowId": w.ID, "projectId": project.ID}, 201)
+	startHandler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		request.Header.Set(chatSessionHeader, "results-chat")
+		f.h.ServeHTTP(writer, request)
+	})
+	started := requestJSONAuthed[domain.Run](t, startHandler, f.user, "POST", "/api/runs", map[string]any{"workflowId": w.ID, "projectId": project.ID}, 201)
 	var run domain.Run
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		run, _ = f.s.RunState(started.ID)
@@ -134,6 +142,10 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 			requestJSONAuthed[map[string]any](t, f.h, checker, "GET", "/api/runs/"+run.ID+"/artifacts/"+other.ID, nil, 403)
 		}
 	}
+	before := requestJSONAuthed[domain.Run](t, f.h, f.user, "GET", "/api/runs/"+run.ID, nil, 200)
+	if len(before.ConversationResults) != 0 {
+		t.Fatal("unapproved result was returned")
+	}
 	batch := pending[0].Nodes["script-validation"].ReviewBatch
 	body := domain.HumanDecision{NodeID: "customer-accepts", Expected: &domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: batch.Files}}
 	requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/runs/"+run.ID+"/approve", body, 403)
@@ -143,6 +155,67 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 		t.Fatal("review did not persist")
 	}
 	requestJSONAuthed[map[string]any](t, f.h, checker, "GET", "/api/runs/"+run.ID+"/artifacts/"+a.ID, nil, 403)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		got, _ = f.s.RunState(run.ID)
+		if got.Status == "succeeded" {
+			break
+		}
+	}
+	approved := requestJSONAuthed[domain.Run](t, f.h, f.user, "GET", "/api/runs/"+run.ID, nil, 200)
+	if len(approved.ConversationResults) != 1 || len(approved.ConversationResults[0].Artifacts) != 1 || approved.ConversationResults[0].Artifacts[0].ID != a.ID || approved.ConversationResults[0].Artifacts[0].Content != "" {
+		t.Fatalf("approved projection: %+v", approved.ConversationResults)
+	}
+	archiveURL := "/api/runs/" + run.ID + "/artifacts/" + a.ID + "?current=1&resultNode=customer-accepts"
+	requestJSONAuthed[map[string]any](t, f.h, unassigned, "GET", archiveURL, nil, 403)
+	// Failure later in a LOOP leaves the approved phase visible, without
+	// making the whole run successful. Rework and changed receipts remove it.
+	baseline, _ := json.Marshal(got)
+	for _, scenario := range []string{"later-failure", "rejected", "old-attempt", "wrong-original", "changed-evidence", "unaccepted", "revoked-source"} {
+		t.Run("conversation-result-"+scenario, func(t *testing.T) {
+			var current domain.Run
+			if err := json.Unmarshal(baseline, &current); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "later-failure":
+				current.Status = "failed"
+			case "rejected":
+				current.Nodes["customer-accepts"].Status = "pending"
+			case "old-attempt":
+				current.Nodes["map-writer"].Attempt++
+			case "wrong-original":
+				for i := range current.Artifacts {
+					if current.Artifacts[i].ID == a.ID {
+						current.Artifacts[i].ID += "-wrong-original"
+						current.Artifacts[i].BlobID = ""
+						current.Artifacts[i].Content = "different original"
+					}
+				}
+			case "changed-evidence":
+				current.Nodes["script-validation"].Attempt++
+			case "unaccepted":
+				current.Nodes["script-validation"].ReviewBatch.Accepted = false
+			case "revoked-source":
+				if err := f.s.PutAssistantSession(f.user.ID, domain.AssistantSession{ID: "results-chat", UserID: f.user.ID, ProjectID: "other-project"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.s.PutRun(current); err != nil {
+				t.Fatal(err)
+			}
+			view := requestJSONAuthed[domain.Run](t, f.h, f.user, "GET", "/api/runs/"+run.ID, nil, 200)
+			if scenario == "later-failure" {
+				if len(view.ConversationResults) != 1 || view.Status != "failed" {
+					t.Fatal("later failure hid approved stage or changed run status")
+				}
+			} else {
+				if len(view.ConversationResults) != 0 {
+					t.Fatal("invalid result remained visible")
+				}
+				requestJSONAuthed[map[string]any](t, f.h, f.user, "GET", archiveURL, nil, 410)
+			}
+		})
+	}
 }
 
 func TestConfiguredReviewVisibleDocumentsHTTP(t *testing.T) {

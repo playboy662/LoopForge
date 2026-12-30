@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>原型预览</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        font: 14px system-ui;
+        background: #f7f7f8;
+        color: #24262b;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        padding: 12px 20px;
+        border-bottom: 1px solid #ddd;
+      }
+      p {
+        margin: 0;
+      }
+      iframe {
+        width: 100%;
+        flex: 1;
+        border: 0;
+        background: white;
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <p id="artifact-status" role="status">正在核验原件访问权限…</p>
+    </header>
+    <main id="artifact-viewer" style="display: contents"></main>
+    <script type="module" src="/src/artifact-viewer.js"></script>
+  </body>
+</html>

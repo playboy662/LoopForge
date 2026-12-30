@@ -66,6 +66,9 @@ func (limits *CodexToolLimits) UnmarshalJSON(raw []byte) error {
 }
 
 type WorkflowNode struct {
+	// ConversationResult returns selected originals to the initiating chat. It
+	// changes presentation only; it never approves or schedules a step.
+	ConversationResult *ConversationResultConfig `json:"conversationResult,omitempty"`
 	// WorkspaceExecution replaces this node's executable payload only when
 	// repository policy admits a run without any repository binding.
 	WorkspaceExecution *WorkspaceExecution `json:"workspaceExecution,omitempty"`
@@ -275,6 +278,9 @@ func ReviewDocumentType(path, media string) bool {
 }
 
 func ValidateWorkflowReviewDocuments(wf WorkflowDefinition) error {
+	if err := ValidateWorkflowConversationResults(wf); err != nil {
+		return err
+	}
 	sources := map[string]bool{}
 	for _, node := range wf.Nodes {
 		if _, err := ReviewDocumentOutputs(wf, node); err != nil {

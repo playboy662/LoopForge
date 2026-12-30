@@ -56,6 +56,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+test("a blank sandbox offers the current prototype without navigating or replacing an existing page", async () => {
+  const prototype = {name:"班表.html",kind:"html",url:"/api/runs/run-p/artifacts/a"};
+  render(<AgentBrowser runId="run-p" prototypes={[prototype]} />);
+  await act(async () => { lastSocket().open(); lastSocket().state({...live,url:"about:blank"}); });
+  expect(screen.getByRole("link",{name:/打开 班表/})).toHaveAttribute("target","_blank");
+  expect(lastSocket().sent.some(x=>x.operation==="navigate")).toBe(false);
+  await act(async () => lastSocket().state({...live,url:"https://existing.example/page"}));
+  expect(screen.queryByRole("link",{name:/打开 班表/})).toBeNull();
+  expect(lastSocket().sent.some(x=>x.operation==="navigate")).toBe(false);
+});
+
 describe("devServerTarget", () => {
   test("maps plain-HTTP execution machine addresses to a port and path", () => {
     expect(devServerTarget("http://localhost:5173/a/b?c=1#d")).toEqual({ port: 5173, path: "/a/b?c=1#d" });

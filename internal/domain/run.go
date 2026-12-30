@@ -22,6 +22,8 @@ func (r Run) RetainsEnvironment() bool {
 }
 
 type Run struct {
+	ConversationResults []ConversationResult `json:"conversationResults,omitempty"`
+
 	SourceTarget       *RunSourceTarget   `json:"sourceTarget,omitempty"`
 	DiscardReviewIDs   []string           `json:"-"`
 	DiscardTransfer    string             `json:"-"`

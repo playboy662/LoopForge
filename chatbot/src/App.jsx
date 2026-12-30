@@ -56,6 +56,7 @@ import ArtifactPanel from "./ArtifactPanel";
 import { useWorkspaceChanges } from "./useWorkspaceChanges";
 import { localId } from "./local-id.js";
 import RunAlerts from "./RunAlerts";
+import ConversationResults from "./ConversationResults";
 import { runProblems, useConversationRuns } from "./runs.js";
 import { isWorkflowDocument, reconcileOperation, visibleSidebarArtifact } from "./platform.js";
 import { isGeneratedArtifact, shouldRevealArtifactPanel } from "./artifact-autoreveal.js";
@@ -2719,6 +2720,7 @@ export default function App() {
               }} />
               {!chat.local && !chat.busy && chat.generation?.failure && !messages.some((m) => m.generationId === chat.generation.id && m.failure) ? <GenerationDiagnostics canDiagnose={canDiagnose} sessionId={chat.session?.id} generationId={chat.generation.id} failure={chat.generation.failure} onCLIInstall={chat.adoptCLIInstall} readOnly={chat.readOnly} /> : null}
               {canDiagnose && !chat.busy && chat.generation?.id && chat.generation.status === "cancelled" && !chat.generation.failure && !messages.some((m) => m.generationId === chat.generation.id) ? <GenerationDiagnostics canDiagnose={canDiagnose} sessionId={chat.session?.id} generationId={chat.generation.id} compact /> : null}
+              <ConversationResults session={chat.session} runs={conversationRuns} onPreview={openArtifact} />
               <RunAlerts
                 key={JSON.stringify([chat.user?.id, chat.session?.id])}
                 sessionId={chat.session?.id}

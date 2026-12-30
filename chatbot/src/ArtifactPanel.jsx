@@ -5,7 +5,8 @@ import { ArtifactPreview, RichContent } from "./RichContent";
 import { DraftCard } from "./SidePanel";
 import SopRunPanel, { runStatus } from "./SopRunPanel";
 import ChangesPanel from "./ChangesPanel";
-import AgentBrowser from "./AgentBrowser";
+import AgentBrowser, { PrototypeLinks } from "./AgentBrowser";
+import { conversationPrototypes } from "./artifact-browser.js";
 import WorkspaceIDE from "./WorkspaceIDE";
 import { SubagentSession, subagentName, subagentStatus } from "./SubagentSession";
 import { collectSubagents, resumeMissed } from "./activity";
@@ -202,6 +203,7 @@ export default function ArtifactPanel({
   const [nodeId, setNodeId] = useState(selected?.nodeId || null);
   const [search, setSearch] = useState("");
   const browsing = view === "browser";
+  const prototypes = conversationPrototypes(chat?.session, runs, artifacts);
   const coding = view === "ide";
   const listView = view !== "changes" && !browsing && !coding;
   const live = !!chat?.busy;
@@ -630,6 +632,7 @@ export default function ArtifactPanel({
             {workspaceRunId && open ? (
               <AgentBrowser
                 key={workspaceRunId}
+                prototypes={prototypes}
                 runId={workspaceRunId}
                 request={browserRequest}
                 onRequestHandled={onBrowserRequestHandled}
@@ -647,6 +650,7 @@ export default function ArtifactPanel({
               <div className="agent-browser-empty" role="status">
                 <HarnessIcon name="stage-browser" size={28} />
                 <p>本次会话还没有工作区。让助手打开工作区或网页后，可以在这里实时查看和操作它用的浏览器。</p>
+                <PrototypeLinks artifacts={prototypes} />
               </div>
             )}
           </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import HarnessIcon from "./HarnessIcon";
 import { api } from "./api";
+import { artifactBrowserURL, blankBrowserPage } from "./artifact-browser.js";
 import { uiText } from "./display-copy.js";
 import { devServerAddress, devServerLabel, devServerOrigin, devServerPrefix, devServerTarget, devServerURL } from "./agent-browser-links.js";
 import { elementLabel, elementReference, inspectionReference } from "./element-context.js";
@@ -20,7 +21,13 @@ const startingLabel = () => uiText("正在启动 Agent 浏览器…", "Starting 
 // browser on the execution machine as a live screencast.
 // onAddElement, when given, lets the user pick an element of a native page
 // and add it to the composer as context for the Agent.
-export default function AgentBrowser({ runId, request = null, onRequestHandled = () => {}, onAddElement = null }) {
+export function PrototypeLinks({ artifacts = [] }) {
+  const links = artifacts.filter(a => artifactBrowserURL(a));
+  if (!links.length) return null;
+  return <div className="agent-browser-prototypes" role="note"><span>当前会话的原型可在隔离浏览器页中交互查看：</span>{links.map(a => <a key={a.url} href={artifactBrowserURL(a)} target="_blank" rel="noopener noreferrer">打开 {a.name}{a.runId ? ` · ${a.runId}` : ""}</a>)}</div>;
+}
+
+export default function AgentBrowser({ runId, request = null, onRequestHandled = () => {}, onAddElement = null, prototypes = [] }) {
   // Decided before the first render, so a native page never starts a screencast.
   const [native, setNative] = useState(() => {
     const target = request?.url ? devServerTarget(request.url) : null;
@@ -74,6 +81,7 @@ export default function AgentBrowser({ runId, request = null, onRequestHandled =
       onRequestHandled={forwarded}
       onNative={(target) => setNative({ ...target, key: `${Date.now()}` })}
       onAddElement={onAddElement}
+      prototypes={prototypes}
     />
   );
 }
@@ -634,6 +642,7 @@ function ScreencastBrowser({
   onRequestHandled = () => {},
   onNative = () => {},
   onAddElement = null,
+  prototypes = [],
 }) {
   const stageRef = useRef(null);
   const screenRef = useRef(null);
@@ -707,6 +716,7 @@ function ScreencastBrowser({
         setAddress(next.url && next.url !== "about:blank" ? next.url : "");
       setPage({
         available: true,
+        url: next.url,
         canGoBack: !!next.canGoBack,
         canGoForward: !!next.canGoForward,
         tabs: next.tabs || [],
@@ -1168,6 +1178,7 @@ function ScreencastBrowser({
           ))}
         </div>
       ) : null}
+      {blankBrowserPage(page) ? <PrototypeLinks artifacts={prototypes} /> : null}
       <div
         ref={stageRef}
         className={`agent-browser-stage${page.available ? "" : " is-offline"}`}
