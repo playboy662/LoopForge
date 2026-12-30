@@ -448,6 +448,7 @@ func (r *AssistantRepo) putAssistantSession(userID int64, v domain.AssistantSess
 		v.IssueID = old.IssueID
 		v.Archived = old.Archived
 		v.Shared = old.Shared
+		v.ProjectShared = old.ProjectShared
 		// Environment preferences are changed only by the dedicated, locked setter.
 		v.KnowledgeRestricted = old.KnowledgeRestricted || len(old.KnowledgeRefs) > 0
 		v.KnowledgeRefs = old.KnowledgeRefs

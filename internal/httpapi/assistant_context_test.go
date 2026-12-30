@@ -71,7 +71,10 @@ func TestSessionIssueBindingContextAndPrivacy(t *testing.T) {
 	if err := h.prepareWorkbenchContext(c, &req, u); err != nil || !strings.Contains(req.contextText, "主需求最新版") || strings.Contains(req.contextText, "主需求初版") {
 		t.Fatal(err, req.contextText)
 	}
-	// Project conversations linked to an issue are visible to project members.
+	// Explicitly shared conversations linked to an issue are visible to project members.
+	if _, err := h.repo.SetAssistantSessionSharing(u.ID, old.ID, "workbench", true); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.repo.PutUser(domain.User{LoginName: "context-peer"}); err != nil {
 		t.Fatal(err)
 	}

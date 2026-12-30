@@ -19,6 +19,7 @@ import (
 )
 
 type assistantAssetObserverKey struct{}
+type assistantHistoryProjectKey struct{}
 
 type assistantMCPCall struct {
 	Server    string         `json:"server"`
@@ -147,6 +148,16 @@ func (h *assistantHandlers) callAssistantPlatformForTurn(ctx context.Context, us
 	ctx = context.WithValue(ctx, requestUserContextKey{}, domainUserToAuth(user))
 	ctx = context.WithValue(ctx, assistantEditSourceContextKey{}, domain.EvoVersionChatbot)
 	input := assistantToolInput(call)
+	if assistantSessionReadOperation(op.Name) {
+		// Model history retrieval stays inside the current project. The HTTP
+		// handlers still authorize the caller's access to each conversation.
+		ctx = context.WithValue(ctx, assistantHistoryProjectKey{}, projectID)
+		if op.Name == "assistant_sessions_get" {
+			if session, found := h.repo.AssistantSessionMetadata(input.Path["id"]); found && session.ProjectID != projectID {
+				return "", fmt.Errorf("只能检索当前项目的会话历史")
+			}
+		}
+	}
 	if op.Name == "runs_start" && projectID != "" {
 		if body, ok := input.Body.(map[string]any); ok {
 			id, _ := body["projectId"].(string)
@@ -228,8 +239,8 @@ func (h *assistantHandlers) callAssistantPlatformForTurn(ctx context.Context, us
 		}
 		return "", fmt.Errorf("%s", truncateRunes(text, 500))
 	}
-	// Conversations legitimately belong to a project other than the current one;
-	// the handler already scopes them by owner / shared run / membership.
+	// History reads were restricted to this project before invocation; the
+	// handler also scopes them by owner / explicit sharing / membership.
 	if !assistantSessionReadOperation(op.Name) && !scheduledAssetRead(ctx, projectID, op.Name, input.Path["id"]) {
 		if err := assistantRejectForeignProject(projectID, result.Body, op.Name == "workflows_get"); err != nil {
 			return "", err
@@ -615,9 +626,7 @@ func redactAssistantSecrets(text string, user domain.User) string {
 }
 
 // assistantSessionReadOperation marks read-only platform tools that return
-// conversation records. Such records carry the project the conversation is
-// bound to, so the single-project guard must not reject them after the
-// handler has authorized the read.
+// conversation records, filtered by project and access before returning them.
 func assistantSessionReadOperation(name string) bool {
 	return name == "assistant_sessions_list" || name == "assistant_sessions_get"
 }

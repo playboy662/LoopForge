@@ -260,7 +260,7 @@ func TestScheduledTaskKeepsPlaintextAndDoesNotParseJSON(t *testing.T) {
 	}
 }
 
-func TestAssistantPlatformReadsSessionByLink(t *testing.T) {
+func TestAssistantPlatformReadsOnlyCurrentProjectSessions(t *testing.T) {
 	st, err := repo.OpenTest()
 	if err != nil {
 		t.Fatal(err)
@@ -274,25 +274,34 @@ func TestAssistantPlatformReadsSessionByLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.PutAssistantSession(user.ID, domain.AssistantSession{
-		ID:        "chat-link",
-		UserID:    user.ID,
-		Title:     "跨项目对话",
-		ProjectID: "other",
-		Messages:  []domain.AssistantMessage{{Role: "user", Content: "帮我看看构建失败的原因"}},
+		ID:            "chat-link",
+		ProjectShared: true,
+		UserID:        user.ID,
+		Title:         "跨项目对话",
+		ProjectID:     "other",
+		Messages:      []domain.AssistantMessage{{Role: "user", Content: "帮我看看构建失败的原因"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	api := New(st, engine.New(st, runtime.NewManager(filepath.Join(t.TempDir(), "workspaces"))), tracker.NewService(), "", "")
 	h := &assistantHandlers{deps: &deps{repo: st}, api: api}
-	got, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_get", Arguments: map[string]any{"path": map[string]any{"id": "chat-link"}}})
+	got, err := h.callAssistantPlatform(context.Background(), user, "other", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_get", Arguments: map[string]any{"path": map[string]any{"id": "chat-link"}}})
 	if err != nil || !strings.Contains(got, "帮我看看构建失败的原因") {
 		t.Fatalf("assistant_sessions_get: %s %v", got, err)
 	}
-	listed, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_list"})
+	listed, err := h.callAssistantPlatform(context.Background(), user, "other", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_list"})
 	if err != nil || !strings.Contains(listed, "跨项目对话") {
 		t.Fatalf("assistant_sessions_list: %s %v", listed, err)
 	}
 
+	foreign, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "assistant_sessions_get", Path: map[string]any{"id": "chat-link"}})
+	if err == nil || strings.Contains(foreign, "帮我看看构建失败的原因") {
+		t.Fatalf("cross-project history exposed: %s %v", foreign, err)
+	}
+	foreignList, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "assistant_sessions_list"})
+	if err != nil || strings.Contains(foreignList, "chat-link") {
+		t.Fatalf("cross-project list exposed: %s %v", foreignList, err)
+	}
 	// The storage owner also needs current membership, even with the exact link.
 	project, ok := st.Project("other")
 	if !ok {
@@ -302,11 +311,11 @@ func TestAssistantPlatformReadsSessionByLink(t *testing.T) {
 	if err := st.PutProject(project); err != nil {
 		t.Fatal(err)
 	}
-	denied, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "assistant_sessions_get", Path: map[string]any{"id": "chat-link"}})
+	denied, err := h.callAssistantPlatform(context.Background(), user, "other", assistantMCPCall{Tool: "assistant_sessions_get", Path: map[string]any{"id": "chat-link"}})
 	if err == nil || strings.Contains(denied, "帮我看看构建失败的原因") {
 		t.Fatalf("removed member read conversation: %s %v", denied, err)
 	}
-	after, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Tool: "assistant_sessions_list"})
+	after, err := h.callAssistantPlatform(context.Background(), user, "other", assistantMCPCall{Tool: "assistant_sessions_list"})
 	if err != nil || strings.Contains(after, "chat-link") || strings.Contains(after, "跨项目对话") {
 		t.Fatalf("removed member saw conversation: %s %v", after, err)
 	}
@@ -328,15 +337,15 @@ func TestAssistantPlatformReadsSessionByLink(t *testing.T) {
 	if !ok {
 		t.Fatal("stranger user")
 	}
-	leaked, err := h.callAssistantPlatform(context.Background(), stranger, "platform", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_get", Arguments: map[string]any{"path": map[string]any{"id": "chat-private"}}})
+	leaked, err := h.callAssistantPlatform(context.Background(), stranger, "", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_get", Arguments: map[string]any{"path": map[string]any{"id": "chat-private"}}})
 	if err == nil || strings.Contains(leaked, "只给自己看的内容") {
 		t.Fatalf("stranger must not read another user's personal conversation: %s %v", leaked, err)
 	}
-	strangerList, err := h.callAssistantPlatform(context.Background(), stranger, "platform", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_list"})
+	strangerList, err := h.callAssistantPlatform(context.Background(), stranger, "", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_list"})
 	if err != nil || strings.Contains(strangerList, "私人对话") {
 		t.Fatalf("stranger list must not include another user's personal conversation: %s %v", strangerList, err)
 	}
-	own, err := h.callAssistantPlatform(context.Background(), user, "platform", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_get", Arguments: map[string]any{"path": map[string]any{"id": "chat-private"}}})
+	own, err := h.callAssistantPlatform(context.Background(), user, "", assistantMCPCall{Server: "agentflow", Tool: "assistant_sessions_get", Arguments: map[string]any{"path": map[string]any{"id": "chat-private"}}})
 	if err != nil || !strings.Contains(own, "只给自己看的内容") {
 		t.Fatalf("owner reads own personal conversation: %s %v", own, err)
 	}

@@ -21,6 +21,7 @@ import (
 	"agentflow/internal/engine"
 	"agentflow/internal/locale"
 	"agentflow/internal/mcpserver"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"github.com/gin-gonic/gin"
 )
@@ -383,6 +384,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		sess.RunID = req.RunID
 		sess.ChatSessionID = req.SessionID
 		sess.ChatOwnerID = ownerID
+		sess.projectShared = repo.ProjectSharedAssistantSession(savedConversation)
 		sess.turnMessages = append([]assistantMessage(nil), req.Messages...)
 		sess.ExecutionRunnerID = savedConversation.Execution().RunnerID
 		sess.runnerLogin = runnerLogin

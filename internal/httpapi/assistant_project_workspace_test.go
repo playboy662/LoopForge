@@ -31,7 +31,7 @@ func TestProjectParticipantsKeepConversationToolsAndWorkspace(t *testing.T) {
 			if err := h.repo.PutRun(run); err != nil {
 				t.Fatal(err)
 			}
-			chat := domain.AssistantSession{ID: "project-workspace-chat", ProjectID: project.ID, WorkspaceRunID: run.ID, OwnWorkspaceRunIDs: []string{run.ID}, SandboxProfileID: "business", Messages: []domain.AssistantMessage{{Role: "user", AuthorID: owner.ID, Content: "start"}, {Role: "assistant", Content: "started"}}}
+			chat := domain.AssistantSession{ID: "project-workspace-chat", ProjectShared: true, ProjectID: project.ID, WorkspaceRunID: run.ID, OwnWorkspaceRunIDs: []string{run.ID}, SandboxProfileID: "business", Messages: []domain.AssistantMessage{{Role: "user", AuthorID: owner.ID, Content: "start"}, {Role: "assistant", Content: "started"}}}
 			if err := h.repo.PutAssistantSession(owner.ID, chat); err != nil {
 				t.Fatal(err)
 			}
@@ -139,6 +139,9 @@ func TestProjectParticipantOpensAndSwitchesSharedWorkspace(t *testing.T) {
 	if err := h.repo.PutProject(project); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.repo.SetAssistantSessionSharing(owner.ID, session.ChatSessionID, session.ProjectID, true); err != nil {
+		t.Fatal(err)
+	}
 	session.UserID, session.User = peer.ID, peer
 	gateway := &agentToolGateway{deps: h.deps}
 	first, err := gateway.bindConversationWorkspace(context.Background(), session, workspaceOpenChoice{SandboxID: "business"})
@@ -170,7 +173,7 @@ func TestProjectParticipantOpensAndSwitchesSharedWorkspace(t *testing.T) {
 	if stored.IssueID != issue.ID {
 		t.Fatalf("issue link was not saved to original conversation: %+v", stored)
 	}
-	dispatch := domain.AssistantSession{ID: "shared-dispatch-chat", ProjectID: project.ID}
+	dispatch := domain.AssistantSession{ID: "shared-dispatch-chat", ProjectShared: true, ProjectID: project.ID}
 	if err := h.repo.PutAssistantSession(owner.ID, dispatch); err != nil {
 		t.Fatal(err)
 	}

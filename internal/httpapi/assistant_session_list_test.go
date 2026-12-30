@@ -89,7 +89,7 @@ func TestAssistantSessionMessageSearchKeepsConversationVisibility(t *testing.T) 
 		{"internal", memberProject, domain.AssistantMessage{Role: "system", Content: needle}},
 	} {
 		putSessionListConversation(t, h, owner.ID, domain.AssistantSession{
-			ID: prefix + item.id, ProjectID: item.project, Title: "Delivery", Archived: true,
+			ID: prefix + item.id, ProjectShared: item.project != "", ProjectID: item.project, Title: "Delivery", Archived: true,
 			Messages: []domain.AssistantMessage{item.message},
 		})
 	}
@@ -224,6 +224,7 @@ func TestAssistantSessionListMarksUnreadRepliesUntilOpened(t *testing.T) {
 		session := domain.AssistantSession{ID: prefix + key, Title: key, Messages: question}
 		if key == "team-chat" {
 			session.ProjectID = project
+			session.ProjectShared = true
 		}
 		putSessionListConversation(t, h, owner.ID, session)
 	}
@@ -285,7 +286,7 @@ func TestAssistantSessionListMarksUnreadRepliesUntilOpened(t *testing.T) {
 	if got := unread(viewer); !reflect.DeepEqual(got, map[string]bool{"team-chat": false}) {
 		t.Fatalf("viewer unread marks: %v", got)
 	}
-	if code := markRead(viewer, "done", prefix+"g1"); code != 404 {
+	if code := markRead(viewer, "done", prefix+"g1"); code != 403 {
 		t.Fatalf("another user's private conversation was marked read: %d", code)
 	}
 	var stray int64

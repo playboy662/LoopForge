@@ -295,6 +295,12 @@ func (h *assistantHandlers) generation(c *gin.Context) {
 	if c.Query("stream") == "1" {
 		h.serveAssistantGenerationStream(c, g, func() (domain.AssistantGeneration, bool) {
 			return h.currentGeneration(ownerID, g.SessionID)
+		}, func() bool {
+			if ownerID == user.ID {
+				return true
+			}
+			owner, _, _, err := h.conversationReadScope(c, g.SessionID, user.ID)
+			return err == nil && owner == ownerID
 		})
 		return
 	}

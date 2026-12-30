@@ -1238,6 +1238,21 @@ small {
     display: none;
   }
 }
+.conversation-visibility.conversation-sharing-button {
+  display: inline-flex;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.conversation-sharing-button[aria-pressed="true"] {
+  color: var(--text);
+}
+.conversation-sharing-button:disabled {
+  cursor: default;
+  opacity: .6;
+}
 .message-image {
   border: 1px solid var(--line);
   border-radius: 14px;

@@ -220,6 +220,12 @@ func (r *AssistantRepo) BeginAssistantGenerationAtVersion(g domain.AssistantGene
 			if expected != nil && (session.Updated == nil || !session.Updated.Equal(*expected)) {
 				return ErrAssistantSessionVersion
 			}
+			if session.ID != "" && g.ActorID > 0 && g.ActorID != session.UserID {
+				stored := decodeAssistantSession(session)
+				if !validSharedAssistantSession(stored) && !ProjectSharedAssistantSession(stored) {
+					return fmt.Errorf("会话共享已关闭，请重新打开")
+				}
+			}
 			if len(pending) > 0 {
 				next := pending[0]
 				next.ExecutionTargetLocked = true

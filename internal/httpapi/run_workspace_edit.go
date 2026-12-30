@@ -151,6 +151,9 @@ func (h *runsHandlers) workspaceWrite(c *gin.Context) {
 // workspaceEditAllowed reports whether userID may edit run's task workspace
 // from the task panel: platform admins, the project owner and non-viewer members.
 func (h *runsHandlers) workspaceEditAllowed(r *http.Request, run domain.Run, userID int64) bool {
+	if run.IsWorkspace() && !h.canReadRun(r, run) {
+		return false
+	}
 	if run.IsPersonalWorkspace() {
 		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
 	}

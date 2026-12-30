@@ -41,7 +41,7 @@ func TestRenameAssistantSessionDuringGeneration(t *testing.T) {
 
 	const id = "running-title"
 	if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{
-		ID: id, ProjectID: "workbench", Title: "之前手动设置的名称", TitleEdited: true,
+		ID: id, ProjectShared: true, ProjectID: "workbench", Title: "之前手动设置的名称", TitleEdited: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestRenameAssistantSessionPermissionsAndValidation(t *testing.T) {
 	h, owner, peer, outsider, flowRun := sharedWorkbenchFixture(t)
 	for _, session := range []domain.AssistantSession{
 		{ID: "private-title", Title: "私有会话"},
-		{ID: "project-title", Title: "项目会话", ProjectID: "workbench"},
+		{ID: "project-title", ProjectShared: true, Title: "项目会话", ProjectID: "workbench"},
 	} {
 		if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
 			t.Fatal(err)

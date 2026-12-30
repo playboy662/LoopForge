@@ -58,6 +58,25 @@ import { useArtifactPanelLayout } from "../src/useArtifactPanelLayout.js";
 import { useConversationRuns } from "../src/runs.js";
 
 describe("conversation hooks", () => {
+  test("explicit sharing updates the current header and list only after the server accepts", async () => {
+    history.replaceState({}, "", "/?session=s1");
+    const { result, unmount } = renderHook(useChat);
+    try {
+      await waitFor(() => expect(result.current.session?.id).toBe("s1"));
+      await act(async () => { await result.current.setProjectShared(true); });
+      expect(writeMock).toHaveBeenCalledWith("/api/assistant/sessions/s1/sharing", { projectShared: true }, "PUT");
+      expect(result.current.session.projectShared).toBe(true);
+      expect(result.current.sessions.find(row => row.id === "s1").projectShared).toBe(true);
+      writeMock.mockRejectedValueOnce(new Error("只有会话所有者可以设置共享"));
+      await act(async () => {
+        await expect(result.current.setProjectShared(false)).rejects.toThrow("只有会话所有者");
+      });
+      expect(result.current.session.projectShared).toBe(true);
+      await act(async () => { await result.current.setProjectShared(false); });
+      expect(result.current.session.projectShared).toBe(false);
+      expect(result.current.sessions.find(row => row.id === "s1").projectShared).toBe(false);
+    } finally { unmount(); }
+  });
   test.each(["sidebar", "shell"])("explicitly reopening from the %s reads the latest transcript without foreground reloads", async (entry) => {
     const original = apiMock.getMockImplementation();
     let answer = "first";

@@ -11,6 +11,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
 	"agentflow/internal/mcpserver"
+	"agentflow/internal/repo"
 )
 
 type mainBotWorkspaceKey struct{}
@@ -52,6 +53,12 @@ func (s *AgentToolSession) canOpenConversationWorkspace() bool {
 func (h *agentToolGateway) mayUseWorkspace(s *AgentToolSession, run domain.Run) bool {
 	if run.ExecutionContext.ProjectID != s.ProjectID || s.User.ID != s.UserID {
 		return false
+	}
+	if s.ChatSessionID != "" && s.ChatOwnerID != s.UserID {
+		conv, ok := h.repo.AssistantSession(s.ChatOwnerID, s.ChatSessionID)
+		if !ok || !repo.ProjectSharedAssistantSession(conv) && !conv.Shared {
+			return false
+		}
 	}
 	if !run.IsPersonalWorkspace() {
 		return true

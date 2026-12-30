@@ -226,7 +226,7 @@ func workspaceTurnFixture(t *testing.T) (*assistantHandlers, domain.User, *Agent
 	}
 	ids := []string{id + "-first", id + "-second"}
 	for _, rid := range ids {
-		run := domain.Run{ID: rid, Kind: domain.RunKindWorkspace, Status: "waiting", WorkflowSnapshot: domain.WorkflowDefinition{SandboxProfileID: turnSandbox(rid)}, ExecutionContext: domain.TelemetryContext{ProjectID: id}, Nodes: map[string]*domain.NodeRun{}}
+		run := domain.Run{ID: rid, Kind: domain.RunKindWorkspace, Status: "waiting", WorkflowSnapshot: domain.WorkflowDefinition{SandboxProfileID: turnSandbox(rid)}, ExecutionContext: domain.TelemetryContext{ProjectID: id, ResponsibleUserID: user.ID}, Nodes: map[string]*domain.NodeRun{}}
 		if err := st.PutRun(run); err != nil {
 			t.Fatal(err)
 		}

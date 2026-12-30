@@ -82,7 +82,7 @@ func TestWorkspaceOpenRefusesSOPWorkspaceForViewer(t *testing.T) {
 
 	// A shared conversation another member bound to the LOOP: a viewer speaking
 	// there inherits the binding but may not enter it.
-	if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{ID: "shared-sop-chat", ProjectID: "workbench", WorkspaceRunID: sop.ID, RuntimeMode: domain.AssistantModeWorkspace}); err != nil {
+	if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{ID: "shared-sop-chat", ProjectShared: true, ProjectID: "workbench", WorkspaceRunID: sop.ID, RuntimeMode: domain.AssistantModeWorkspace}); err != nil {
 		t.Fatal(err)
 	}
 	conv, _ := h.repo.AssistantSession(owner.ID, "shared-sop-chat")
