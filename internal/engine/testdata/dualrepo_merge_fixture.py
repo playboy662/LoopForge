@@ -47,7 +47,7 @@ for index in range(count):
     repositories.append(dict(id=design_id, repoPath=rid, access='change'))
     bindings.append(dict(repositoryId=rid, cloneUrl=str(remote), defaultBranch='test',
                          workBranch='work', workspaceDir=rid, baseBranch='test'))
-    targets.append(dict(repoId=rid, repoPath=rid, branch='work', commit=commit,
+    targets.append(dict(repoId=design_id, repoPath=rid, branch='work', commit=commit,
                         targetBranch='test', targetCommit=base))
     remotes.append(dict(path=str(remote), before=base))
 if case in ('readonly', 'second-readonly'): bindings[-1]['readOnly'] = True
@@ -62,15 +62,31 @@ if case == 'extra': targets.append({**targets[0], 'repoId':'extra', 'repoPath':'
 if case == 'duplicate': targets[-1] = targets[0]
 if case == 'outside': targets[0]['repoPath'] = '../local0'
 if case == 'duplicate-binding': bindings.append(bindings[0])
+if case == 'wrong-design-id': targets[0]['repoId'] = 'local0'
+if case == 'swapped-design-id': targets[0]['repoId'], targets[1]['repoId'] = targets[1]['repoId'], targets[0]['repoId']
+if case == 'ambiguous-design-path': repositories.append({**repositories[0], 'id': 'other'})
+if case == 'ambiguous-design-id': repositories.append({**repositories[0], 'repoPath': 'other'})
+if case == 'noncanonical-design': repositories[0]['repoPath'] = 'other/../local0'
+if case == 'noncanonical-receipt': targets[0]['repoPath'] = 'other/../local0'
 ref = dict(runId='b', digest='a' * 64)
 identity = dict(flowId='F', baseId='b', planDigest=ref['digest'], roundId='round', commits=commits)
 save(originals / 'technical-reference.json', ref)
 save(originals / 'technical-evidence.json', dict(repositories=repositories))
-save(originals / 'test-packages.json', dict(**identity, technicalReference=ref, packages=[dict(serviceId='svc1', sha256='b'*64), dict(serviceId='svc2', sha256='c'*64)]))
+packages = []
+for sid in ('svc1', 'svc2'):
+    relative = '.loopforge-delivery/packages/' + sid + '.bin'
+    save(workspace / relative, 'isolated tested package ' + sid)
+    packages.append(dict(serviceId=sid, path=relative, sha256=hashlib.sha256((workspace / relative).read_bytes()).hexdigest()))
+save(originals / 'test-packages.json', dict(**identity, technicalReference=ref, packages=packages))
+save(originals / 'cases-reference.json', ref)
+save(originals / 'product-reference.json', ref)
+save(originals / 'test-plan.md', 'Approved isolated test plan')
+save(inputs / 'lab--qa-route/qa-routing.json', dict(**identity, readyForDelivery=True, casesReference=ref, productReference=ref,
+     caseDocumentSHA256=hashlib.sha256(b'Approved isolated test plan').hexdigest()))
 save(originals / 'database-evidence.json', dict(changesRequired=False))
 save(originals / 'technical-design.md', 'doc2' if case == 'stale-doc' else 'doc')
 receipt = dict(**identity, runId='lab', repositories=targets,
                originalHashes={'technical-design.md':hashlib.sha256(b'doc').hexdigest()},
-               packageHashes={'svc1':'b'*64, 'svc2':'c'*64})
+               packageHashes={p['serviceId']:p['sha256'] for p in packages})
 save(inputs / 'lab--acceptance-ready/acceptance-receipt.json', receipt)
 print(json.dumps(dict(bindings=bindings, remotes=remotes)))

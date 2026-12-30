@@ -57,13 +57,15 @@ func (e *Engine) guardDualRepoRepositories(run domain.Run, nodeID, command strin
 	}
 	targets := map[string]domain.RepositoryContext{}
 	designIDs := map[string]string{}
+	designPaths := map[string]bool{}
 	changeIDs := map[string]string{}
 	for _, row := range design.Repositories {
 		p, err := deliveryRepositoryPath(row.Path)
-		if err != nil || row.ID == "" || designIDs[row.ID] != "" {
+		if err != nil || p != row.Path || strings.TrimSpace(row.ID) == "" || designIDs[row.ID] != "" || designPaths[p] {
 			return fail("已审仓库标识或路径无效")
 		}
 		designIDs[row.ID] = p
+		designPaths[p] = true
 		if row.Access != "change" {
 			continue
 		}
@@ -131,7 +133,11 @@ func (e *Engine) guardDualRepoRepositories(run domain.Run, nodeID, command strin
 			for _, row := range receipt.Repositories {
 				p, err := deliveryRepositoryPath(row.Path)
 				rc, exists := targets[p]
-				if err != nil || !exists || seen[p] || row.ID != rc.RepositoryID || row.Branch != rc.WorkBranch || row.Target != rc.DefaultBranch {
+				// The frozen acceptance script records the reviewed design's
+				// repository ID, not the platform catalog ID. Bind that identity
+				// to its unique reviewed path, then check the actual project
+				// repository and branches through targets above.
+				if err != nil || p != row.Path || !exists || seen[p] || changeIDs[row.ID] != p || row.Branch != rc.WorkBranch || row.Target != rc.DefaultBranch {
 					return fail("验收目标漏仓、多仓或绑定不符")
 				}
 				seen[p] = true
