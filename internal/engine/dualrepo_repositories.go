@@ -20,13 +20,16 @@ func dualRepoGitWriteStep(w domain.WorkflowDefinition, nodeID string) bool {
 		w.BuiltinOrigin.Source == "generic-dualrepo-delivery" && nodeID == "acceptance-merge")
 }
 
+func dualRepoRepositoryGuardStep(w domain.WorkflowDefinition, nodeID string) bool {
+	return dualRepoGitWriteStep(w, nodeID) || repo.IsDualRepo(w) && w.BuiltinOrigin.Source == "generic-dualrepo-delivery" && nodeID == "acceptance-ready"
+}
+
 // Repository requirements belong to the executing step, not to enabling a
 // planning graph. Use frozen reviewed evidence, never names or project totals.
 // This guard also covers project copies installed before this release.
 func (e *Engine) guardDualRepoRepositories(run domain.Run, nodeID, command string) (string, error) {
 	w := run.WorkflowSnapshot
-	if !repo.IsDualRepo(w) || !((w.BuiltinOrigin.Source == "generic-dualrepo-development" && nodeID == "development-submit") ||
-		(w.BuiltinOrigin.Source == "generic-dualrepo-delivery" && (nodeID == "acceptance-ready" || nodeID == "acceptance-merge"))) {
+	if !dualRepoRepositoryGuardStep(w, nodeID) {
 		return command, nil
 	}
 	fail := func(reason string) (string, error) {

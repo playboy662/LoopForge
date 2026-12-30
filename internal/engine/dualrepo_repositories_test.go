@@ -15,7 +15,90 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
+	lfRuntime "agentflow/internal/runtime"
 )
+
+// Exercise the production executor from metadata-only persisted state. Supplying
+// RunState directly to the guard would hide a missing original-byte load.
+func TestDualRepoAcceptanceReadyLoadsPersistedOriginals(t *testing.T) {
+	for _, scenario := range []string{"valid", "missing", "tampered"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, err := repo.OpenTest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Close)
+			if err = s.InstallDualRepoTemplates(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.CopyDualRepoTemplates("persisted-ready", "原件执行加载", "", "platform"); err != nil {
+				t.Fatal(err)
+			}
+			w, _ := s.Workflow("persisted-ready-delivery")
+			root := t.TempDir()
+			setup := exec.Command("python3", "testdata/dualrepo_merge_fixture.py", root, "single", "1")
+			setup.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file", "GIT_AUTHOR_NAME=QA", "GIT_COMMITTER_NAME=QA", "GIT_AUTHOR_EMAIL=qa@example.invalid", "GIT_COMMITTER_EMAIL=qa@example.invalid")
+			out, err := setup.CombinedOutput()
+			if err != nil {
+				t.Fatal(err, string(out))
+			}
+			var fixture struct {
+				Bindings []domain.RepositoryContext `json:"bindings"`
+			}
+			if err = json.Unmarshal(out, &fixture); err != nil {
+				t.Fatal(err)
+			}
+			rc := fixture.Bindings[0]
+			rc.LocalPath = filepath.Join(root, "lab", rc.WorkspaceDir)
+			if err = s.PutRepository(domain.Repository{ID: rc.RepositoryID, ProjectID: "platform", Name: rc.RepositoryID, CloneURL: rc.CloneURL, DefaultBranch: rc.DefaultBranch}); err != nil {
+				t.Fatal(err)
+			}
+			node := domain.WorkflowNode{ID: "acceptance-ready", Type: "script", ScriptLanguage: "shell", Script: "echo PERSISTED-ORIGINALS-VERIFIED", MaxAttempts: 1}
+			w.Nodes, w.Edges, w.SandboxProfileID = []domain.WorkflowNode{node}, nil, "test-native"
+			// This fixture isolates persistence-to-executor loading. Approved
+			// product/technical admission has its own original-byte fixtures.
+			w.Tags = nil
+			w.Nodes = append(w.Nodes, domain.WorkflowNode{ID: deliveryInputNode, Type: "script"})
+			w.Edges = []domain.WorkflowEdge{{Source: deliveryInputNode, Target: node.ID}}
+			r := domain.Run{ID: "lab", WorkflowID: w.ID, WorkflowSnapshot: w, Repositories: []domain.RepositoryContext{rc}, ExecutionContext: domain.TelemetryContext{ProjectID: "platform", ResponsibleUserID: 1}, Nodes: map[string]*domain.NodeRun{node.ID: {NodeID: node.ID, Status: "pending"}}}
+			r.Nodes[deliveryInputNode] = &domain.NodeRun{NodeID: deliveryInputNode, Status: "succeeded"}
+			for _, name := range []string{"technical-evidence", "test-packages"} {
+				if scenario == "missing" && name == "technical-evidence" {
+					continue
+				}
+				raw, err := os.ReadFile(filepath.Join(root, "lab/.agentflow/inputs/lab--delivery-input", name+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "tampered" && name == "technical-evidence" {
+					raw = []byte(`{"repositories":[]}`)
+				}
+				r.Artifacts = append(r.Artifacts, newArtifact(r.ID, deliveryInputNode, 0, name, "delivery/"+name+".json", "application/json", raw))
+			}
+			e := New(s, lfRuntime.NewManagerWithLimit(t.TempDir(), 1))
+			leaseRunnerDispatch(t, e, r)
+			metadata, _ := s.RunProgress(r.ID)
+			for _, a := range metadata.Artifacts {
+				if a.Content != "" {
+					t.Fatal("fixture did not exercise metadata-only load")
+				}
+			}
+			e.executeNode(t.Context(), r.ID, w, node)
+			got, _ := s.RunState(r.ID)
+			nr := got.Nodes[node.ID]
+			if scenario == "valid" {
+				if nr.Status != "succeeded" || !strings.Contains(nr.Output, "PERSISTED-ORIGINALS-VERIFIED") {
+					t.Fatalf("production execution: %+v", nr)
+				}
+			} else if nr.Status != "failed" || strings.Contains(nr.Output, "PERSISTED-ORIGINALS-VERIFIED") {
+				t.Fatalf("invalid originals executed: %+v", nr)
+			}
+			if inv := e.gateCommandInvocation(got, node.ID); inv.Repositories[0].RequireHTTPDelivery {
+				t.Fatal("read-only acceptance acquired a write permission requirement")
+			}
+		})
+	}
+}
 
 func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 	for _, name := range []string{"zero", "empty-target", "no-binding", "no-decision", "readonly", "wrong-branch", "stale-doc", "stale-target", "stale-source", "package-mismatch", "partial", "extra", "duplicate", "outside", "duplicate-binding", "second-readonly", "no-approval", "revoked-writer", "cross-project", "tampered-input", "wrong-design-id", "swapped-design-id", "ambiguous-design-path", "ambiguous-design-id", "noncanonical-design", "noncanonical-receipt", "second-no-grant", "second-denied-write", "remote-reject-second", "single", "dual", "http-single", "http-dual", "real-single", "real-dual"} {

@@ -931,7 +931,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	legacyRunner := runnerID != "" && !runner.SupportsArtifactTransfer()
 	// Review receipts require the original bytes, including chunked members.
 	// Progress is intentionally metadata-only.
-	fullInputs := legacyRunner || managedDelivery(wf) || dualRepoGitWriteStep(wf, node.ID)
+	fullInputs := legacyRunner || managedDelivery(wf) || dualRepoRepositoryGuardStep(wf, node.ID)
 	if fullInputs {
 		var ok bool
 		current, ok = e.repo.RunState(runID)
