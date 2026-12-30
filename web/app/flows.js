@@ -1474,10 +1474,11 @@ function flowReviewDocumentPane(n){
 }
 function flowConversationResultPane(n){
   const approved=n.type==='approval',cfg=n.conversationResult;
-  const refs=approved?(n.reviewDocuments||[]):(n.artifactOutputs||[]).map(a=>({nodeId:n.id,name:a.name}));
+  const outputs=n.type==='agent'?effectiveNodeArtifacts(n,workflowAgent(n.agentId)):(n.artifactOutputs||[]);
+  const refs=approved?(n.reviewDocuments||[]):outputs.map(a=>({nodeId:n.id,name:a.name}));
   const selected=cfg?.artifacts?.length?cfg.artifacts:refs;
   const files=refs.map(ref=>`<label class="fd-check"><input type="checkbox" data-result-node="${escapeHTML(ref.nodeId)}" data-result-name="${escapeHTML(ref.name)}" ${selected.some(x=>x.nodeId===ref.nodeId&&x.name===ref.name)?'checked':''}><span>${escapeHTML(ref.name)}</span></label>`).join('');
-  return `<div class="fd-field"><label>回传发起会话</label><select class="select" id="conversationResultWhen"><option value="">不自动回传</option><option value="${approved?'approved':'succeeded'}" ${cfg?.when===(approved?'approved':'succeeded')?'selected':''}>${approved?'原件审批通过后':'本步骤执行成功后'}</option><option value="run_succeeded" ${cfg?.when==='run_succeeded'?'selected':''}>整轮执行成功后</option></select><p class="prop-hint">只在发起本轮的原会话显示归档原件；阶段完成不代表整轮成功。${approved?'复用上方送审文档。':'复用本步骤声明的产物。'}</p>${cfg?(files||'<p class="prop-hint">请先声明产物或选择送审文档。</p>'):''}</div>`;
+  return `<div class="fd-field"><label>回传发起会话</label><select class="select" id="conversationResultWhen"><option value="">不自动回传</option><option value="${approved?'approved':'succeeded'}" ${cfg?.when===(approved?'approved':'succeeded')?'selected':''}>${approved?'原件审批通过后':'本步骤执行成功后'}</option><option value="run_succeeded" ${cfg?.when==='run_succeeded'?'selected':''}>整轮执行成功后</option></select><p class="prop-hint">只在发起本轮的原会话显示归档原件；阶段完成不代表整轮成功。${approved?'复用上方送审文档。':'复用本步骤声明的产物；角色产物在开启时显式绑定到本节点，不修改角色。'}</p>${cfg?(files||'<p class="prop-hint">请先声明产物或选择送审文档。</p>'):''}</div>`;
 }
 function flowDrawerHead(n,kind,label){
   const agent=kind==='agent'?workflowAgent(n.agentId):null;
@@ -1768,7 +1769,10 @@ function bindNodeProperties(host,n){
   host.querySelector('#conversationResultWhen')?.addEventListener('change',e=>{
     if(flowReadOnly())return;
     flowHistory.record();
-    if(e.target.value)n.conversationResult={when:e.target.value};else delete n.conversationResult;
+    if(e.target.value){
+      if(n.type==='agent')n.artifactOutputs=effectiveNodeArtifacts(n,workflowAgent(n.agentId)).map(a=>({...a}));
+      n.conversationResult={...n.conversationResult,when:e.target.value};
+    }else delete n.conversationResult;
     dirty();renderProperties();
   });
   host.querySelectorAll('[data-result-node]').forEach(el=>el.onchange=()=>{

@@ -24,3 +24,13 @@ test('approval result configuration reuses review documents without exposing pri
   assert.equal(app.document.querySelectorAll('[data-result-name="private-check"]').length,0);
   assert.equal(app.evaluate('state.workflow.nodes[1].conversationResult.when'),'approved');
 });
+
+test('role-only artifact declarations become explicit node configuration without changing the role',async t=>{
+  const app=await loadApp();t.after(app.close);
+  app.evaluate(`switchView('flow');state.data.agents=[{id:'rota-author',projectId:'project-1',name:'排班专员',artifactOutputs:[{name:'rota',path:'team/rota.html',mediaType:'text/html',required:true}]}];state.workflow={id:'role-flow',projectId:'project-1',status:'draft',autoSelectSandbox:true,nodes:[{id:'prepare',type:'agent',agentId:'rota-author',position:{x:0,y:0}}],edges:[]};state.selectedNode='prepare';renderProperties()`);
+  const select=app.document.querySelector('#conversationResultWhen');select.value='succeeded';select.dispatchEvent(new app.window.Event('change'));
+  assert.equal(app.document.querySelector('[data-result-name="rota"]').checked,true);
+  assert.equal(app.evaluate('state.workflow.nodes[0].artifactOutputs[0].path'),'team/rota.html');
+  app.evaluate(`state.workflow.nodes[0].artifactOutputs[0].path='other.html'`);
+  assert.equal(app.evaluate('state.data.agents[0].artifactOutputs[0].path'),'team/rota.html');
+});
