@@ -816,9 +816,7 @@ function issueWorkflowOptions(issue){
   });
   const boundId=issue?.id?String(issue.workflowId||'').trim():'';
   const boundWf=boundId?(state.data.workflows||[]).find(w=>w.id===boundId):null;
-  const staleOption=boundId&&retainedTemplate(boundId)
-    ?`<option value="${escapeHTML(boundId)}" selected data-i18n-skip>${escapeHTML(boundId)}${lfT('（原绑定）',' (existing binding)')}</option>`
-    :boundId&&!runnable.some(w=>w.id===boundId)
+  const staleOption=boundId&&!runnable.some(w=>w.id===boundId)
     ?`<option value="${escapeHTML(boundId)}" selected disabled data-i18n-skip>${escapeHTML(boundWf?workflowDisplayName(boundWf):boundId)}${boundWf?.disabled?lfT('（已禁用，请启用或改选）',' (disabled — enable or choose another)'):lfT('（不可用，请改选）',' (unavailable — choose another)')}</option>`:'';
   const defaultWorkflow=issueWithoutSOP(issue)?lfT('不使用 LOOP','No LOOP'):lfT('使用来源默认流程',"Use source's default LOOP");
   const missing=issue.id&&missingIssueWorkflows(issue).length;
@@ -1412,7 +1410,6 @@ function defaultSOPForIssue(issue){
   }
   const bound=issue?.workflowId||issue?.sopBindings?.[0]?.workflowId;
   if(bound&&(inRunnable(bound)||knownSOP(bound)))return bound;
-  if(retainedTemplate(projectSOP))return '';
   const playbook=projectPlaybook(project);
   if(playbook?.bindings?.[0]&&(inRunnable(playbook.bindings[0].workflowId)||knownSOP(playbook.bindings[0].workflowId)))return playbook.bindings[0].workflowId;
   if(inRunnable(projectSOP))return projectSOP;

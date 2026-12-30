@@ -789,12 +789,6 @@ function resourceIdProblem(id){
   return '';
 }
 function uid(prefix){return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`}
-// The upgraded catalog still resolves these retired IDs for existing bindings only.
-function retainedTemplate(id){
-  return ['generic-backend-delivery','generic-product-delivery','generic-frontend-delivery','issue-fix-production'].includes(id)
-    && (state.data.workflows||[]).some(w=>w.generic&&w.id==='generic-full-delivery')
-    && !(state.data.workflows||[]).some(w=>w.id===id);
-}
 function catalogOwned(projectId,shared=false){return !shared&&!!state.projectFilter&&projectId===state.projectFilter}
 function catalogForeign(projectId){return !!projectId&&projectId!==state.projectFilter}
 function catalogShared(projectId,shared){return !projectId||!!shared}

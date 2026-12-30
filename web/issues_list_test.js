@@ -127,7 +127,7 @@ assert.match(workflowOptions, /<option value="old-review" data-search="old-revie
     runnableWorkflowOptions:()=>env.state.data.workflows,escapeHTML: String,lfT:zh=>zh,workflowDisplayName:w=>w.name
   });
   for(const [from,to] of [
-    ["function requiresDeliveryIssue(","function sopCardMenuItems("],["function retainedTemplate(","function catalogOwned("],["function issueWithoutSOP(","function openIssueInChatById("],
+    ["function requiresDeliveryIssue(","function sopCardMenuItems("],["function issueWithoutSOP(","function openIssueInChatById("],
     ["function missingIssueWorkflows(","function issueSOPLabel("],["function isRequirementWorkItem(","function projectSOPBindings("],
     ["function defaultSOPForIssue(","function bindIssueTriggers("],["function issueWorkflowOptions(","function openIssue("],
   ]) vm.runInContext(slice(from,to),env);
@@ -136,10 +136,10 @@ assert.match(workflowOptions, /<option value="old-review" data-search="old-revie
   assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement"}),full.id);
   assert.equal(env.defaultSOPForIssue({...issue,kind:"requirement",sopMode:"none"}),"");
   const old={...issue,id:"old",workflowId:"issue-fix-production"};
-  assert.equal(env.missingIssueWorkflows(old).length,0);
-  assert.equal(env.defaultSOPForIssue(old),old.workflowId);
+  assert.equal(env.missingIssueWorkflows(old).length,1);
+  assert.equal(env.defaultSOPForIssue(old),"");
   assert.equal(env.defaultSOPForIssue({...issue,workflowId:full.id}),full.id);
-  assert.match(env.issueWorkflowOptions(old),/value="issue-fix-production" selected data-i18n-skip/);
+  assert.match(env.issueWorkflowOptions(old),/value="issue-fix-production" selected disabled data-i18n-skip/);
   assert.doesNotMatch(env.issueWorkflowOptions(issue),/issue-fix-production/);
   assert.equal(env.missingIssueWorkflows({...old,workflowId:"deleted"}).length,1);
   const testing={...full,id:full.id+"-testing",name:"04 测试与缺陷"};
@@ -159,6 +159,17 @@ assert.match(workflowOptions, /<option value="old-review" data-search="old-revie
   assert.equal(env.defaultSOPForIssue(issue),"p-issue-fix");
   env.state.data.workflows=[{id:"issue-fix-production",generic:true}];
   assert.equal(env.defaultSOPForIssue(issue),"issue-fix-production");
+  // An unrelated disabled template must not hide a missing binding or
+  // change the normal source-default choice.
+  project.workflowId="generic-backend-delivery";
+  const fallback={id:"requirement-development-production",status:"published"};
+  env.state.data.workflows=[fallback];
+  const missing={id:"missing",projectId:"p",kind:"requirement",workflowId:project.workflowId};
+  assert.equal(env.defaultSOPForIssue({...missing,id:"",workflowId:""}),fallback.id);
+  assert.equal(env.missingIssueWorkflows(missing).length,1);
+  env.state.data.workflows.push({...full,disabled:true});
+  assert.equal(env.defaultSOPForIssue({...missing,id:"",workflowId:""}),fallback.id);
+  assert.equal(env.missingIssueWorkflows(missing).length,1);
 }
 
 async function testDispatchUsesSelectedWorkflow() {

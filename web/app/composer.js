@@ -175,7 +175,7 @@ function fillReqWorkflow(preferred){
   const preferredId=String(explicit?preferred:(select.value||recommended||'')).trim();
   // Keep a missing draft or module choice explicit instead of switching to full delivery.
   const available=opts.some(w=>w.id===preferredId);
-  const needsChoice=!available&&(explicit||preferredId||retainedTemplate(currentProject()?.workflowId));
+  const needsChoice=!available&&(explicit||preferredId);
   const fallback=defaultSOPForIssue({projectId:state.projectFilter,kind:'requirement'});
   const selected=available?preferredId:!needsChoice&&opts.some(w=>w.id===fallback)?fallback:'';
   const placeholder=!selected&&opts.length?`<option value="" disabled selected>${lfT('请手动选择可用 LOOP','Choose an available LOOP')}</option>`:'';
