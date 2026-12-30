@@ -70,8 +70,8 @@ func configuredReviewReceipt(r domain.Run, gateID string) ([]domain.Artifact, *d
 		}
 		keys = append(keys, file.NodeID, file.Attempt, file.ID, file.SHA256, file.Size)
 	}
-	if len(files) == 0 {
-		return nil, nil, errConfiguredReview
+	if len(batch.Files) == 0 {
+		return nil, nil, fmt.Errorf("%w：没有可见的送审文档，请先生成至少一份已声明文档", errConfiguredReview)
 	}
 	raw, _ := json.Marshal(keys)
 	batch.Digest = sha256Hex(raw)

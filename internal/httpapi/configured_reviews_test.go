@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,5 +108,92 @@ func TestConfiguredReviewPublishedExecutionHTTP(t *testing.T) {
 	got, _ := f.s.RunState(run.ID)
 	if !got.Nodes["script-validation"].ReviewBatch.Accepted || got.Nodes["customer-accepts"].Status != "succeeded" {
 		t.Fatal("review did not persist")
+	}
+}
+
+func TestConfiguredReviewVisibleDocumentsHTTP(t *testing.T) {
+	for _, scenario := range []string{"all-visible-missing", "partial-visible", "required-missing", "same-length-evidence", "ordinary-approval"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+			f := cvBNewPrivateHTTPFixture(t)
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = f.e.Drain(ctx)
+			})
+			writer := domain.WorkflowNode{ID: "write", Type: "script", ScriptLanguage: "shell", Script: "mkdir -p audit; printf internal > audit/check.txt", ArtifactOutputs: []domain.ArtifactContract{
+				{Name: "public", Path: "audit/public.md", MediaType: "text/markdown", Required: scenario == "required-missing"},
+				{Name: "optional", Path: "audit/optional.md", MediaType: "text/markdown"},
+				{Name: "hidden", Path: "audit/check.txt", MediaType: "text/plain", Required: true},
+			}}
+			gate := domain.WorkflowNode{ID: "approve", Type: "approval", RequireApprovers: true, Approvers: &domain.NodeApprovers{UserIDs: []int64{f.user.ID}}, ReviewSource: "write", ReviewDocuments: []domain.WorkflowArtifactRef{{NodeID: "write", Name: "public"}, {NodeID: "write", Name: "optional"}}, ReviewEvidence: []domain.WorkflowArtifactRef{{NodeID: "write", Name: "hidden"}}}
+			if scenario == "partial-visible" || scenario == "same-length-evidence" {
+				writer.Script += "; printf document > audit/public.md"
+			}
+			if scenario == "ordinary-approval" {
+				gate.ReviewSource, gate.ReviewDocuments, gate.ReviewEvidence = "", nil, nil
+			}
+			w := domain.WorkflowDefinition{ID: "visible-review", ProjectID: "platform", Name: "送审文档检查", SandboxProfileID: privateHTTPNativeSandbox(t, f.s, "platform"), Nodes: []domain.WorkflowNode{writer, gate, {ID: "after", Type: "script", ScriptLanguage: "shell", Script: "echo advanced"}}, Edges: []domain.WorkflowEdge{{Source: "write", Target: "approve"}, {Source: "approve", Target: "after"}}}
+			requestJSONAuthed[domain.WorkflowDefinition](t, f.h, f.user, "PUT", "/api/workflows", w, 200)
+			requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/workflows/"+w.ID+"/publish", nil, 200)
+			started := requestJSONAuthed[domain.Run](t, f.h, f.user, "POST", "/api/runs", map[string]any{"workflowId": w.ID, "projectId": "platform"}, 201)
+			var run domain.Run
+			for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				run, _ = f.s.RunState(started.ID)
+				if run.Nodes[gate.ID].Status == "waiting_approval" || run.Status == "failed" {
+					break
+				}
+			}
+			batch := run.Nodes["write"].ReviewBatch
+			if scenario == "all-visible-missing" || scenario == "required-missing" {
+				if run.Status != "failed" || batch != nil || run.Nodes["after"].Status == "succeeded" {
+					t.Fatal("missing public document left approvable state", run.Nodes)
+				}
+				if scenario == "all-visible-missing" && !strings.Contains(run.Nodes[gate.ID].Error, "没有可见的送审文档") {
+					t.Fatal("missing visible document message", run.Nodes[gate.ID].Error)
+				}
+				requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/runs/"+run.ID+"/approve", domain.HumanDecision{NodeID: gate.ID, Expected: &domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}, Review: &domain.ReviewChoice{}}, 400)
+				return
+			}
+			if run.Nodes[gate.ID].Status != "waiting_approval" {
+				t.Fatal("valid review did not wait", run.Nodes)
+			}
+			decision := domain.HumanDecision{NodeID: gate.ID, Expected: &domain.NodeDecisionExpectation{Status: "waiting_approval", Attempt: 1}}
+			if scenario != "ordinary-approval" {
+				if batch == nil || len(batch.Files) != 1 {
+					t.Fatal("partial optional documents or privacy changed", batch)
+				}
+				decision.Review = &domain.ReviewChoice{Digest: batch.Digest, Files: batch.Files}
+			}
+			if scenario == "same-length-evidence" {
+				for _, artifact := range run.Artifacts {
+					if artifact.Name == "hidden" {
+						// Artifact IDs are immutable through PutRun. Simulate a
+						// corrupted/replaced stored file, retaining its byte length.
+						blob, err := f.s.SaveArtifactBlob(t.Context(), run.ID, artifact.ID+"-changed", strings.NewReader("mutated!"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if blob.Size != artifact.Size {
+							t.Fatal("fixture changed evidence length")
+						}
+						if err = f.s.DB.Table("run_artifacts").Where("run_id = ? AND id = ?", run.ID, artifact.ID).Updates(map[string]any{"blob_id": blob.ID, "content": "", "sha256": blob.SHA256}).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/runs/"+run.ID+"/approve", decision, 400)
+				stored, _ := f.s.RunState(run.ID)
+				if stored.Nodes["write"].ReviewBatch.Accepted || stored.Nodes["after"].Status == "succeeded" {
+					t.Fatal("changed internal evidence advanced")
+				}
+				return
+			}
+			requestJSONAuthed[map[string]any](t, f.h, f.user, "POST", "/api/runs/"+run.ID+"/approve", decision, 200)
+			stored, _ := f.s.RunState(run.ID)
+			if stored.Nodes[gate.ID].Status != "succeeded" {
+				t.Fatal("valid approval did not persist")
+			}
+		})
 	}
 }

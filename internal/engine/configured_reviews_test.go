@@ -150,3 +150,44 @@ func TestConfiguredReviewKeepsEvidencePrivateAndRejectsChangedEvidence(t *testin
 		t.Fatal("changed private evidence approved using old receipt")
 	}
 }
+
+func TestConfiguredReviewRequiresPresentVisibleDocument(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		t.Run(map[bool]string{false: "all-visible-missing", true: "optional-visible-present"}[present], func(t *testing.T) {
+			e, run := configuredReviewFixture(t, false)
+			run.WorkflowSnapshot.Nodes[2].ReviewDocuments = []domain.WorkflowArtifactRef{{NodeID: "draw-map", Name: "notes"}}
+			run.WorkflowSnapshot.Nodes[2].ReviewEvidence = []domain.WorkflowArtifactRef{{NodeID: "draw-map", Name: "map"}}
+			if present {
+				run.Artifacts = append(run.Artifacts, newArtifact(run.ID, "draw-map", 1, "notes", "audit/notes.md", "text/markdown", []byte("Visible note")))
+			}
+			if err := domain.ValidateWorkflowReviewDocuments(run.WorkflowSnapshot); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.repo.PutRun(run); err != nil {
+				t.Fatal(err)
+			}
+			e.ConfigureExecution("visible-review", "isolated", time.Minute, true)
+			run = leaseRunnerDispatch(t, e, run)
+			e.executeNode(t.Context(), run.ID, run.WorkflowSnapshot, run.WorkflowSnapshot.Nodes[2])
+			e.executeRuns = false
+			view, _ := e.repo.RunProgress(run.ID)
+			batch := view.Nodes["check-by-script"].ReviewBatch
+			if !present {
+				if view.Nodes["customer-signoff"].Status == "waiting_approval" || batch != nil {
+					t.Fatal("empty visible review reached approval")
+				}
+				if err := e.ApproveBy(1, run.ID, "customer-signoff", "", NodeExpectation{NodeID: "customer-signoff", Review: &domain.ReviewChoice{}}); err == nil {
+					t.Fatal("empty visible review approved")
+				}
+				return
+			}
+			if batch == nil || len(batch.Files) != 1 || view.Nodes["customer-signoff"].Status != "waiting_approval" {
+				t.Fatal("present optional visible document rejected")
+			}
+			expected := NodeExpectation{NodeID: "customer-signoff", Status: "waiting_approval", Attempt: view.Nodes["customer-signoff"].Attempt, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: slices.Clone(batch.Files)}}
+			if err := e.ApproveBy(1, run.ID, "customer-signoff", "", expected); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
