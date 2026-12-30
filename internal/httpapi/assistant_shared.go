@@ -49,8 +49,18 @@ func (h *assistantHandlers) conversationScope(c *gin.Context, id, runID, project
 		}
 		return s.UserID, true, nil
 	}
-	if s, ok := h.repo.AssistantSessionMetadata(id); ok && s.UserID != userID {
-		return 0, false, fmt.Errorf("无权访问此私人会话")
+	if s, ok := h.repo.AssistantSessionMetadata(id); ok {
+		if s.UserID != userID {
+			return 0, false, fmt.Errorf("无权访问此私人会话")
+		}
+		if repo.OrdinaryProjectConversation(s) {
+			if projectID != "" && projectID != s.ProjectID {
+				return 0, false, fmt.Errorf("会话与项目不匹配")
+			}
+			if !h.workbenchProjectAllowed(c, s.ProjectID, userID) {
+				return 0, false, errProjectConversationReadOnly
+			}
+		}
 	}
 	return userID, false, nil
 }

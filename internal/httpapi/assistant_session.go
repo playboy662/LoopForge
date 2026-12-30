@@ -96,15 +96,7 @@ func (h *assistantHandlers) listSessions(c *gin.Context) {
 		}
 	}
 	out := visibleAssistantConversations(append(append(items, shared...), projectChats...), current.ID, sharedIDs, runProjects, allowedProjects)
-	if projectID, scoped := c.Request.Context().Value(assistantHistoryProjectKey{}).(string); scoped {
-		filtered := out[:0]
-		for _, item := range out {
-			if item.ProjectID == projectID {
-				filtered = append(filtered, item)
-			}
-		}
-		out = filtered
-	}
+
 	out = assistantSessionsForSurface(out, strings.TrimSpace(c.Query("surface")), strings.TrimSpace(c.Query("workflowId")), strings.TrimSpace(c.Query("projectId")), current.ID)
 	ids := make([]string, 0, len(out))
 	for _, item := range out {

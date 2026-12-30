@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -46,10 +45,6 @@ func assistantSharedSessionRoot(id string) string {
 	return filepath.Join(assistantConversationBase(), "shared", hex.EncodeToString(sum[:]))
 }
 
-func assistantProjectSharedSessionRoot(id string, userID int64) string {
-	return filepath.Join(assistantSharedSessionRoot(id), "members", strconv.FormatInt(userID, 10))
-}
-
 func assistantMessageHashes(messages []assistantMessage) []string {
 	hashes := make([]string, len(messages))
 	for i, message := range messages {
@@ -62,12 +57,6 @@ func assistantMessageHashes(messages []assistantMessage) []string {
 
 func openAssistantNativeSession(req assistantRequest, saved domain.AssistantSession, user domain.User, sourceRoot string) (*assistantNativeSession, error) {
 	root := assistantSharedSessionRoot(saved.ID)
-	if saved.ProjectShared && !saved.Shared {
-		// Explicitly shared ordinary chats expose public messages, never a
-		// different account's hidden native context. Leave legacy and LOOP
-		// continuation untouched; never adopt the unowned parent checkpoint.
-		root = assistantProjectSharedSessionRoot(saved.ID, user.ID)
-	}
 	if _, err := runtime.ConversationSkillLinks(root); err != nil {
 		return nil, err
 	}

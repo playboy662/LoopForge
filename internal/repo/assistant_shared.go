@@ -153,10 +153,11 @@ func validSharedAssistantSession(s domain.AssistantSession) bool {
 // stays private to its author too: it edits one person's unsaved canvas and
 // is not a project discussion.
 func ProjectSharedAssistantSession(s domain.AssistantSession) bool {
-	return s.ProjectShared && s.UserID > 0 && ordinaryProjectConversation(s)
+	return s.ProjectShared && s.UserID > 0 && OrdinaryProjectConversation(s)
 }
 
-func ordinaryProjectConversation(s domain.AssistantSession) bool {
+// OrdinaryProjectConversation keeps project continuation independent of visibility.
+func OrdinaryProjectConversation(s domain.AssistantSession) bool {
 	return !s.Shared && s.RunID == "" && strings.TrimSpace(s.ProjectID) != "" && !strings.HasPrefix(s.ID, "sop-") && s.Source != domain.AssistantSourceSOPDesigner
 }
 
@@ -193,14 +194,10 @@ func (r *AssistantRepo) SetAssistantSessionSharing(userID int64, id, projectID s
 			return ErrAssistantSessionNotFound
 		}
 		saved = decodeAssistantSession(row)
-		if userID <= 0 || saved.ProjectID != projectID || !ordinaryProjectConversation(saved) {
+		if userID <= 0 || saved.ProjectID != projectID || !OrdinaryProjectConversation(saved) {
 			return fmt.Errorf("只能由所有者设置普通项目会话的共享状态")
 		}
-		if saved.ProjectShared != shared {
-			// A visibility transition changes which native journal will resume.
-			// Rebuild it from the complete public transcript on the next turn.
-			saved.HistoryRevision++
-		}
+
 		saved.ProjectShared = shared
 		return tx.Model(&row).UpdateColumn("payload", encodeAssistantSession(saved)).Error
 	})

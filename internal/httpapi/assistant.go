@@ -384,7 +384,6 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		sess.RunID = req.RunID
 		sess.ChatSessionID = req.SessionID
 		sess.ChatOwnerID = ownerID
-		sess.projectShared = repo.ProjectSharedAssistantSession(savedConversation)
 		sess.turnMessages = append([]assistantMessage(nil), req.Messages...)
 		sess.ExecutionRunnerID = savedConversation.Execution().RunnerID
 		sess.runnerLogin = runnerLogin
@@ -551,11 +550,14 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		failure := assistantDiagnosticsFrom(modelCtx).fail(modelCtx, err, user)
 		fail(status, failure.Message)
 	}
+	// A project conversation retains the official shared native journal even
+	// when its visibility is private. The switch changes access, not memory.
+	nativeConversation := shared || repo.OrdinaryProjectConversation(savedConversation)
 	var nativeSession *assistantNativeSession
 	// Every conversation runs in its own CLI root; shared ones switch to the
 	// native session root below. The root's home also carries the skills.
 	cliRoot := assistantConversationRoot(ownerID, req.SessionID)
-	if !shared {
+	if !nativeConversation {
 		if _, err := runtime.ConversationSkillLinks(cliRoot); err != nil {
 			failSetup(err)
 			return
@@ -583,15 +585,15 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 			branch = saved.ParentSessionID != ""
 			rewritten = saved.HistoryRevision > 0
 		}
-		if saved, err := loadAssistantConversation(h.repo, user.ID, req.SessionID); err == nil && saved.ParentSessionID == "" && len(req.Messages) > 1 && !shared && !rewritten {
+		if saved, err := loadAssistantConversation(h.repo, user.ID, req.SessionID); err == nil && saved.ParentSessionID == "" && len(req.Messages) > 1 && !nativeConversation && !rewritten {
 			resume = true
 		}
 		cliSessionID := req.SessionID
-		if shared || branch || rewritten || c.Request.Context().Value(assistantFreshCLIKey{}) == true {
+		if nativeConversation || branch || rewritten || c.Request.Context().Value(assistantFreshCLIKey{}) == true {
 			resume = false
 			cliSessionID = newAssistantSessionID()
 		}
-		if shared {
+		if nativeConversation {
 			saved, ok := h.repo.AssistantSession(ownerID, req.SessionID)
 			if !ok {
 				fail(409, "共享会话不可用，请重新打开")

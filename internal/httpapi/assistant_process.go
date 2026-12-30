@@ -111,13 +111,7 @@ func (h *assistantHandlers) conversationExecutor(s *AgentToolSession, root strin
 				err = conversationNotStarted(err, preparingWorkspace)
 			}
 		}()
-		identity := fmt.Sprintf("%d/%s", s.ChatOwnerID, s.ChatSessionID)
-		if s.projectShared {
-			// Runners own the durable CLI HOME by this key, not SourceRoot.
-			// Match the per-actor checkpoint used by explicitly shared chats.
-			identity += fmt.Sprintf("/members/%d", s.UserID)
-		}
-		sum := sha256.Sum256([]byte(identity))
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d/%s", s.ChatOwnerID, s.ChatSessionID)))
 		key := hex.EncodeToString(sum[:])
 		request := domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationConversationCLI}
 		workspace := ""

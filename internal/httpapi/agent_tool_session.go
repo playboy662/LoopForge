@@ -75,7 +75,6 @@ type AgentToolSession struct {
 	// belongs to, so Main Bot can open and bind a temporary workspace there.
 	ChatSessionID string
 	ChatOwnerID   int64
-	projectShared bool // Explicitly shared ordinary conversation; isolate native state by actor.
 
 	requireRunnerShare      bool
 	projectCredentialIDs    []string

@@ -48,7 +48,7 @@ func TestConversationWorkspaceStartupRecovery(t *testing.T) {
 				if err := h.repo.SetAssistantRuntimeMode(user.ID, chatID, conversation.ProjectID, domain.AssistantModeWorkspace); err != nil {
 					t.Fatal(err)
 				}
-				old := assistantNativeSession{root: assistantProjectSharedSessionRoot(chatID, user.ID), checkpoint: assistantNativeCheckpoint{
+				old := assistantNativeSession{root: assistantSharedSessionRoot(chatID), checkpoint: assistantNativeCheckpoint{
 					SessionID: "previous-native-session", Ready: true, MessageHashes: assistantMessageHashes(conversation.Messages),
 				}}
 				if err := os.MkdirAll(old.root, 0o700); err != nil {

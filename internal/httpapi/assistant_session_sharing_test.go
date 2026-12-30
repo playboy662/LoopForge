@@ -112,6 +112,48 @@ func TestOrdinarySessionExplicitSharingAndRevocation(t *testing.T) {
 	}
 }
 
+func TestOrdinarySessionOwnerStillNeedsProjectMembership(t *testing.T) {
+	h, owner, peer, _, _ := sharedWorkbenchFixture(t)
+	project, _ := h.repo.Project("workbench")
+	project.OwnerID = peer.ID
+	project.Members = nil
+	if err := h.repo.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	file, err := saveWorkbenchImage(owner.ID, "membership.txt", "text/plain", []byte("membership-only-file"), project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := domain.AssistantSession{ID: "removed-private-owner", ProjectID: project.ID, Messages: []domain.AssistantMessage{{Role: "user", Content: "membership-search", Attachments: []domain.AssistantAttachment{file}}}}
+	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
+		t.Fatal(err)
+	}
+	for _, handler := range []gin.HandlerFunc{h.session, h.generation, h.forkSession} {
+		c, out := workbenchContext(owner, "GET", "/", bytes.NewBuffer(nil))
+		c.Params = gin.Params{{Key: "id", Value: session.ID}}
+		handler(c)
+		if out.Code != 403 {
+			t.Fatal("removed owner retained session access", out.Code, out.Body.String())
+		}
+	}
+	c, out := workbenchContext(owner, "GET", "/?sessionId="+session.ID, bytes.NewBuffer(nil))
+	c.Params = gin.Params{{Key: "id", Value: file.ID}}
+	h.downloadAttachment(c)
+	if out.Code != 403 {
+		t.Fatal("removed owner retained attachment access", out.Code)
+	}
+	h.generate = func(context.Context, string, domain.User) (string, error) {
+		t.Fatal("removed owner reached model generation")
+		return "", nil
+	}
+	body, _ := json.Marshal(assistantRequest{ProjectID: project.ID, SessionID: session.ID, Messages: session.Messages})
+	c, out = workbenchContext(owner, "POST", "/api/assistant/chat", bytes.NewBuffer(body))
+	h.chat(c)
+	if out.Code != 403 {
+		t.Fatal("removed owner sent a turn", out.Code, out.Body.String())
+	}
+}
+
 func TestSessionSharingRevokesTemporaryWorkspaceHTTPAndTools(t *testing.T) {
 	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
 	h, owner, peer, _, _ := sharedWorkbenchFixture(t)
@@ -272,142 +314,171 @@ func TestNewSessionCannotChooseSharingInTranscript(t *testing.T) {
 	}
 }
 
-func TestSessionSharingInvalidatesNativeHistoryOnlyOnChange(t *testing.T) {
+func TestSessionSharingDoesNotChangeNativeHistory(t *testing.T) {
 	h, owner, _, _, _ := sharedWorkbenchFixture(t)
-	session := domain.AssistantSession{ID: "sharing-history-transition", ProjectID: "workbench"}
+	session := domain.AssistantSession{ID: "sharing-history-stable", ProjectID: "workbench", HistoryRevision: 4}
 	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
 		t.Fatal(err)
 	}
-	for i, step := range []struct {
-		shared   bool
-		revision int
-	}{{true, 1}, {true, 1}, {false, 2}, {false, 2}, {true, 3}} {
-		saved, err := h.repo.SetAssistantSessionSharing(owner.ID, session.ID, session.ProjectID, step.shared)
-		if err != nil || saved.HistoryRevision != step.revision {
-			t.Fatalf("transition %d: revision=%d error=%v", i, saved.HistoryRevision, err)
-		}
-		// A reply or old tab must not undo the invalidation marker.
-		if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
-			t.Fatal(err)
-		}
-		saved, _ = h.repo.AssistantSession(owner.ID, session.ID)
-		if saved.HistoryRevision != step.revision || saved.ProjectShared != step.shared {
-			t.Fatal("late save reverted sharing history")
+	for _, enabled := range []bool{true, true, false, false, true} {
+		saved, err := h.repo.SetAssistantSessionSharing(owner.ID, session.ID, session.ProjectID, enabled)
+		if err != nil || saved.HistoryRevision != 4 {
+			t.Fatal("visibility changed native history", saved.HistoryRevision, err)
 		}
 	}
 }
 
-func TestSessionSharingTransitionsRebuildCompletePublicContext(t *testing.T) {
+func TestProjectSharingKeepsCanonicalNativeContinuation(t *testing.T) {
 	h, owner, peer, _, _ := sharedWorkbenchFixture(t)
-	_, calls := nativeCLIRecorder(t)
-	session := domain.AssistantSession{ID: "sharing-context-transition", ProjectID: "workbench", TitleEdited: true,
-		Messages: []domain.AssistantMessage{{Role: "user", Content: "PUBLIC-INITIAL"}, {Role: "assistant", Content: "PUBLIC-WELCOME"}}}
+	callsFile, calls := nativeCLIRecorder(t)
+	_ = callsFile
+	session := domain.AssistantSession{ID: "canonical-project-continuation", ProjectID: "workbench", TitleEdited: true,
+		Messages: []domain.AssistantMessage{{Role: "user", Content: "public initial"}, {Role: "assistant", Content: "public response"}}}
 	if err := h.repo.PutAssistantSession(owner.ID, session); err != nil {
 		t.Fatal(err)
 	}
-	public := []string{"PUBLIC-INITIAL", "PUBLIC-WELCOME"}
-	for i, actor := range []domain.User{owner, owner, owner, peer, peer, owner, peer, owner, peer} {
-		transition := i == 2 || i == 6 || i == 8
-		if transition {
-			if _, err := h.repo.SetAssistantSessionSharing(owner.ID, session.ID, session.ProjectID, i != 6); err != nil {
+	for i, actor := range []domain.User{owner, owner, owner, peer, owner, owner, peer} {
+		if i == 2 || i == 4 || i == 6 {
+			if _, err := h.repo.SetAssistantSessionSharing(owner.ID, session.ID, session.ProjectID, i != 4); err != nil {
 				t.Fatal(err)
 			}
 		}
 		session, _ = h.repo.AssistantSession(owner.ID, session.ID)
-		message := fmt.Sprintf("PUBLIC-TURN-%d-END", i)
 		body, _ := json.Marshal(assistantRequest{ProjectID: session.ProjectID, SessionID: session.ID,
-			Messages: append(session.Messages, assistantMessage{Role: "user", Content: message})})
-		c, rec := workbenchContext(actor, "POST", "/api/assistant/chat", bytes.NewBuffer(body))
+			Messages: append(session.Messages, assistantMessage{Role: "user", Content: fmt.Sprintf("public-%d", i)})})
+		c, out := workbenchContext(actor, "POST", "/api/assistant/chat", bytes.NewBuffer(body))
 		h.chat(c)
-		if i == 6 {
-			if rec.Code != http.StatusForbidden {
-				t.Fatal("revoked peer sent a message", rec.Code)
-			}
-			continue
+		if out.Code != 200 {
+			t.Fatal(i, out.Code, out.Body.String())
 		}
-		if rec.Code != http.StatusOK {
-			t.Fatalf("turn %d: %d %s", i, rec.Code, rec.Body.String())
+		all := calls()
+		last := all[len(all)-1]
+		if (last.flag("--resume") != "") != (i > 0) {
+			t.Fatal("project visibility changed official continuation", i, last.args)
 		}
-		public = append(public, message)
-		if i == 2 || i == 7 || i == 8 {
-			all := calls()
-			last := all[len(all)-1]
-			if last.flag("--resume") != "" {
-				t.Fatal("transition resumed an obsolete journal", i)
-			}
-			previous := -1
-			for _, marker := range public {
-				at := strings.Index(last.prompt(), marker)
-				if strings.Count(last.prompt(), marker) != 1 || at <= previous {
-					t.Fatal("public message missing, duplicated or reordered", i, marker)
+	}
+}
+
+func TestOrdinaryForksStayPrivateThroughRecursiveSharing(t *testing.T) {
+	h, owner, peer, outsider, _ := sharedWorkbenchFixture(t)
+	h.api = New(h.repo, engine.New(h.repo, runtime.NewManager(t.TempDir())), tracker.NewService(), "", "")
+	file, err := saveWorkbenchImage(owner.ID, "fork.txt", "text/plain", []byte("fork-file-body"), "workbench")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := domain.AssistantSession{ID: "ordinary-fork-source", ProjectID: "workbench", ProjectShared: true, Messages: []domain.AssistantMessage{
+		{Role: "user", AuthorID: owner.ID, Content: "prefix-search-marker", Attachments: []domain.AssistantAttachment{file}},
+		{Role: "assistant", Content: `{"message":"prefix answer","drafts":[]}`},
+		{Role: "user", AuthorID: owner.ID, Content: "branch-here"},
+		{Role: "assistant", Content: `{"message":"must not inherit this answer","drafts":[]}`},
+	}}
+	if err := h.repo.PutAssistantSession(owner.ID, source); err != nil {
+		t.Fatal(err)
+	}
+	fork := func(actor domain.User, parent domain.AssistantSession, index int) domain.AssistantSession {
+		t.Helper()
+		parent, _ = h.repo.AssistantSession(parent.UserID, parent.ID)
+		body, _ := json.Marshal(map[string]any{"messageIndex": index, "content": "fork-search-marker", "updatedAt": parent.UpdatedAt})
+		c, out := workbenchContext(actor, "POST", "/", bytes.NewBuffer(body))
+		c.Params = gin.Params{{Key: "id", Value: parent.ID}}
+		h.forkSession(c)
+		if out.Code != 201 {
+			t.Fatal(out.Code, out.Body.String())
+		}
+		var child domain.AssistantSession
+		if err := json.Unmarshal(out.Body.Bytes(), &child); err != nil {
+			t.Fatal(err)
+		}
+		if child.UserID != actor.ID || child.Shared || child.ProjectShared || child.ParentSessionID != parent.ID {
+			t.Fatal("fork inherited visibility or wrong owner", child.ID)
+		}
+		return child
+	}
+	visibility := func(session domain.AssistantSession, viewer domain.User, visible bool) {
+		t.Helper()
+		want := 403
+		if visible {
+			want = 200
+		}
+		c, out := workbenchContext(viewer, "GET", "/", bytes.NewBuffer(nil))
+		c.Params = gin.Params{{Key: "id", Value: session.ID}}
+		h.session(c)
+		if out.Code != want {
+			t.Fatal("fork read visibility", session.ID, viewer.ID, out.Code, want)
+		}
+		_, err := h.callAssistantPlatform(context.Background(), viewer, session.ProjectID, assistantMCPCall{Tool: "assistant_sessions_get", Path: map[string]any{"id": session.ID}})
+		if (err == nil) != visible {
+			t.Fatal("model history visibility differs", session.ID, viewer.ID, err)
+		}
+		c, out = workbenchContext(viewer, "GET", "/?messageQuery=fork-search-marker", bytes.NewBuffer(nil))
+		h.listSessions(c)
+		var rows []domain.AssistantSession
+		if err := json.Unmarshal(out.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, row := range rows {
+			found = found || row.ID == session.ID
+		}
+		if found != visible {
+			t.Fatal("fork search visibility differs", session.ID, viewer.ID)
+		}
+		for _, message := range session.Messages {
+			for _, attachment := range message.Attachments {
+				c, out = workbenchContext(viewer, "GET", "/?sessionId="+session.ID, bytes.NewBuffer(nil))
+				c.Params = gin.Params{{Key: "id", Value: attachment.ID}}
+				h.downloadAttachment(c)
+				if out.Code != want || visible && !strings.Contains(out.Body.String(), "fork-file-body") {
+					t.Fatal("fork attachment visibility differs", session.ID, viewer.ID, out.Code, want)
 				}
-				previous = at
 			}
 		}
 	}
-}
-
-func TestProjectSharedNativeCacheKeepsEachActorsContinuation(t *testing.T) {
-	h, owner, peer, _, _ := sharedWorkbenchFixture(t)
-	_ = h
-	saved := domain.AssistantSession{ID: "private-native-cache", UserID: owner.ID, ProjectID: "workbench", ProjectShared: true,
-		Messages: []domain.AssistantMessage{{Role: "user", Content: "public initial"}}}
-	legacyRoot := assistantSharedSessionRoot(saved.ID)
-	if err := os.MkdirAll(legacyRoot, 0700); err != nil {
+	source, _ = h.repo.AssistantSession(owner.ID, source.ID)
+	branch := fork(peer, source, 2)
+	if len(branch.Messages) != 3 || branch.Messages[0].Content != "prefix-search-marker" || branch.Messages[2].Content != "fork-search-marker" {
+		t.Fatal("fork did not preserve the exact prefix")
+	}
+	visibility(branch, peer, true)
+	visibility(branch, owner, false)
+	visibility(branch, outsider, false)
+	if _, err := h.repo.SetAssistantSessionSharing(owner.ID, source.ID, source.ProjectID, false); err != nil {
 		t.Fatal(err)
 	}
-	legacy := assistantNativeSession{root: legacyRoot, checkpoint: assistantNativeCheckpoint{SessionID: "legacy-no-actor", Ready: true, MessageHashes: assistantMessageHashes(saved.Messages)}}
-	if err := legacy.writeCheckpoint(); err != nil {
+	visibility(branch, peer, true)
+	// A normal save and reload cannot inherit the source sharing setting.
+	if err := h.repo.PutAssistantSession(peer.ID, branch); err != nil {
 		t.Fatal(err)
 	}
-	identities := map[int64]string{}
-	for i, actor := range []domain.User{owner, owner, peer, peer, owner} {
-		saved.Messages = append(saved.Messages, domain.AssistantMessage{Role: "user", AuthorID: actor.ID, Content: fmt.Sprintf("public turn %d", i)})
-		native, err := openAssistantNativeSession(assistantRequest{Messages: saved.Messages}, saved, actor, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if native.root != assistantProjectSharedSessionRoot(saved.ID, actor.ID) || native.root == legacyRoot {
-			t.Fatal("cache was not isolated by actor", native.root)
-		}
-		prior := identities[actor.ID]
-		if native.resume != (prior != "") || prior != "" && native.checkpoint.SessionID != prior {
-			t.Fatal("same actor lost continuation", i)
-		}
-		if native.checkpoint.SessionID == "legacy-no-actor" {
-			t.Fatal("adopted an unowned historical cache")
-		}
-		for other, id := range identities {
-			if other != actor.ID && id == native.checkpoint.SessionID {
-				t.Fatal("actors shared a native journal")
-			}
-		}
-		identities[actor.ID] = native.checkpoint.SessionID
-		native.checkpoint.Unstarted = false
-		if err := native.begin(); err != nil {
-			t.Fatal(err)
-		}
-		if err := native.commit(saved.Messages); err != nil {
-			t.Fatal(err)
-		}
-		native.Close()
+	branch, _ = h.repo.AssistantSession(peer.ID, branch.ID)
+	if branch.ProjectShared {
+		t.Fatal("saved branch became shared")
 	}
-	// The canonical parent remains the cleanup unit for all account caches.
-	if err := os.RemoveAll(legacyRoot); err != nil {
+	if _, err := h.repo.SetAssistantSessionSharing(peer.ID, branch.ID, branch.ProjectID, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, actor := range []domain.User{owner, peer} {
-		if _, err := os.Stat(assistantProjectSharedSessionRoot(saved.ID, actor.ID)); !os.IsNotExist(err) {
-			t.Fatal("account cache escaped session cleanup")
-		}
+	visibility(branch, owner, true)
+	grandchild := fork(owner, branch, 2)
+	visibility(grandchild, owner, true)
+	visibility(grandchild, peer, false)
+	if _, err := h.repo.SetAssistantSessionSharing(peer.ID, branch.ID, branch.ProjectID, false); err != nil {
+		t.Fatal(err)
+	}
+	visibility(branch, owner, false)
+	visibility(grandchild, owner, true)
+	privateChild := fork(owner, grandchild, 2)
+	visibility(privateChild, owner, true)
+	visibility(privateChild, peer, false)
+	still, _ := h.repo.AssistantSession(owner.ID, source.ID)
+	if len(still.Messages) != 4 || still.ProjectShared {
+		t.Fatal("fork modified its original conversation")
 	}
 }
 
-func TestProjectSharedRunnerKeepsEachActorsNativeHome(t *testing.T) {
+func TestProjectSharingRunnerKeepsOfficialNativeHome(t *testing.T) {
 	h, owner, peer, _, _ := sharedWorkbenchFixture(t)
 	const runnerID = "shared-native-home"
-	if err := h.repo.PutRunner(domain.Runner{ID: runnerID, OwnerUserID: owner.ID,
-		Status: domain.RunnerStatusOnline, RunnerVersion: domain.RunnerVersionConversationCLI}); err != nil {
+	if err := h.repo.PutRunner(domain.Runner{ID: runnerID, OwnerUserID: owner.ID, Status: domain.RunnerStatusOnline, RunnerVersion: domain.RunnerVersionConversationCLI}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.repo.SetRunnerSharedProjects(runnerID, owner.ID, []string{"workbench"}); err != nil {
@@ -417,63 +488,37 @@ func TestProjectSharedRunnerKeepsEachActorsNativeHome(t *testing.T) {
 	h.runnerControls = hub
 	conn := testRunnerConn(runnerID)
 	registerTestConn(hub, conn)
-	keys := map[int64]string{}
-	for _, explicit := range []bool{true, false} {
-		for _, actor := range []domain.User{owner, owner, peer, peer, owner} {
-			root := t.TempDir()
-			session := &AgentToolSession{ChatOwnerID: owner.ID, ChatSessionID: "shared-native",
-				UserID: actor.ID, ProjectID: "workbench", ExecutionRunnerID: runnerID, projectShared: explicit}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			done := make(chan error, 1)
-			go func() {
-				_, err := h.conversationExecutor(session, root)(ctx, "", runtime.CommandSpec{
-					Argv: []string{"codebuddy"}, Provider: "codebuddy",
-				}, runtime.RunCredentials{}, nil)
-				done <- err
-			}()
-			seen := ""
-		loop:
-			for {
-				select {
-				case message := <-conn.send:
-					var req runtime.ConversationProcessRequest
-					if err := json.Unmarshal(message.WorkspaceRequest.Conversation, &req); err != nil {
-						t.Fatal(err)
-					}
-					if seen != "" && seen != req.SessionKey || len(req.SessionKey) != 64 {
-						t.Fatal("Runner native key changed during the turn")
-					}
-					seen = req.SessionKey
-					payload, _ := json.Marshal(runtime.ConversationProcessResult{
-						ID: req.ID, Root: filepath.Join("runner", ".conversations", req.SessionKey), Done: req.Operation == "poll",
-					})
-					hub.resolveWorkspace(conn, message.RequestID, domain.RunnerWorkspaceResponse{Status: 200, Payload: payload})
-				case err := <-done:
-					if err != nil {
-						t.Fatal(err)
-					}
-					break loop
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
+	expected := sha256.Sum256([]byte(fmt.Sprintf("%d/shared-native", owner.ID)))
+	for _, actor := range []domain.User{owner, owner, peer, peer, owner} {
+		session := &AgentToolSession{ChatOwnerID: owner.ID, ChatSessionID: "shared-native", UserID: actor.ID, ProjectID: "workbench", ExecutionRunnerID: runnerID}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.conversationExecutor(session, t.TempDir())(ctx, "", runtime.CommandSpec{Argv: []string{"codebuddy"}, Provider: "codebuddy"}, runtime.RunCredentials{}, nil)
+			done <- err
+		}()
+	loop:
+		for {
+			select {
+			case message := <-conn.send:
+				var req runtime.ConversationProcessRequest
+				if err := json.Unmarshal(message.WorkspaceRequest.Conversation, &req); err != nil {
+					t.Fatal(err)
 				}
-			}
-			cancel()
-			if explicit {
-				if prior := keys[actor.ID]; prior != "" && prior != seen {
-					t.Fatal("same actor lost Runner native HOME")
+				if req.SessionKey != hex.EncodeToString(expected[:]) {
+					t.Fatal("official Runner session key changed", req.SessionKey)
 				}
-				for other, key := range keys {
-					if other != actor.ID && key == seen {
-						t.Fatal("different actors share Runner native HOME")
-					}
+				payload, _ := json.Marshal(runtime.ConversationProcessResult{ID: req.ID, Root: filepath.Join("runner", ".conversations", req.SessionKey), Done: req.Operation == "poll"})
+				hub.resolveWorkspace(conn, message.RequestID, domain.RunnerWorkspaceResponse{Status: 200, Payload: payload})
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
 				}
-				keys[actor.ID] = seen
-			} else {
-				legacy := sha256.Sum256([]byte(fmt.Sprintf("%d/shared-native", owner.ID)))
-				if seen != hex.EncodeToString(legacy[:]) {
-					t.Fatal("ordinary private or official LOOP key changed")
-				}
+				break loop
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
 			}
 		}
+		cancel()
 	}
 }
