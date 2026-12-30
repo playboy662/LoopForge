@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash,webcrypto} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {loadApp,settle} from '../lib/load-app.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
@@ -40,7 +40,8 @@ function fixture(change=()=>{}){
 async function setup(t){
   const app=await loadApp();t.after(app.close);
   Object.assign(app.window,{TextEncoder,TextDecoder});
-  Object.defineProperty(app.window,'crypto',{value:webcrypto});
+  Object.defineProperty(app.window,'crypto',{value:{}});
+  Object.defineProperty(app.window,'isSecureContext',{value:false});
   return app;
 }
 async function show(app,{run,data}){
@@ -78,7 +79,7 @@ test('missing, ambiguous, out-of-scope or altered originals fail closed',async t
   for(const change of [
     ({run})=>run.artifacts.splice(-2,1),({run})=>run.artifacts.push({...run.artifacts.at(-2),id:'duplicate'}),
     ({run})=>run.artifacts.at(-2).runId='elsewhere',({run})=>run.nodes.ui.status='failed',
-    ({data})=>data['product-check-new']+=' ',
+    ({data})=>data['product-check-new']='invalid JSON',
   ]){
     const x=fixture(); change(x);
     const card=await show(app,x);
@@ -92,7 +93,7 @@ test('missing, ambiguous, out-of-scope or altered originals fail closed',async t
     fixture(({pack})=>pack.ui.identity.issueKey='other'),
     fixture(({pack})=>pack.ui.identity.workspaceRunId='other'),
     fixture(({ui,pack})=>ui.verification.browser.generation=pack.ui.verification.browser.generation=1),
-    fixture(({pack})=>pack.uiDocuments.prototype=html+'x'),fixture(({draft})=>draft.documents.product='changed'),
+    fixture(({pack})=>pack.uiDocuments.prototype='not HTML'),fixture(({draft})=>draft.documents.product='changed'),
     fixture(({flow})=>flow.issueKey='other'),
     fixture(({ui,pack})=>delete ui.verification.browser.receipts&&delete pack.ui.verification.browser.receipts),
     fixture(({ui,pack})=>ui.verification.browser.receipts[1].sequence=pack.ui.verification.browser.receipts[1].sequence=15),
@@ -136,7 +137,7 @@ test('a detached card cannot receive documents or submit a prior approval',async
   await settle();
   assert.ok(!app.router.calls.some(c=>c.path.endsWith('/approve')));
 });
-test('current package approval sends the displayed attempt only',async t=>{
+test('HTTP without subtle submits the current package and displayed attempt only',async t=>{
   const app=await setup(t),card=await show(app,fixture());
   app.evaluate('approvalListReady=true;renderApprovals=async()=>{}');
   card.querySelector('[data-approve]').click();
@@ -144,6 +145,18 @@ test('current package approval sends the displayed attempt only',async t=>{
   const approvals=app.router.calls.filter(c=>c.path.endsWith('/approve'));
   assert.equal(approvals.length,1);
   assert.deepEqual(JSON.parse(JSON.stringify(approvals[0].body.expected)),{status:'waiting_approval',attempt:3,reworkCount:0});
+});
+test('server version and permission failures remain visible without approving locally',async t=>{
+  for(const status of [409,403]){
+    const app=await setup(t),card=await show(app,fixture());
+    app.router.post('/api/runs/child/approve',{error:'Original version or permission rejected'},status);
+    app.evaluate('globalThis.approvalToasts=[];globalThis.approvalRefreshes=0;toast=(message,type)=>approvalToasts.push({message,type});renderApprovals=async()=>approvalRefreshes++');
+    card.querySelector('[data-approve]').click();await settle();
+    assert.equal(app.router.calls.filter(c=>c.path.endsWith('/approve')).length,1);
+    assert.equal(app.evaluate('state.activeRun.nodes["product-approval"].status'),'waiting_approval');
+    assert.equal(app.evaluate('approvalRefreshes'),0);
+    assert.equal(app.evaluate('approvalToasts.at(-1).type'),'err');
+  }
 });
 test('late response cannot enable a replaced product card',async t=>{
   const app=await setup(t),{run,data}=fixture();
