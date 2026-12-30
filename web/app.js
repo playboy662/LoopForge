@@ -1968,21 +1968,45 @@ async function reloadMembershipScopedData(){
 // unavailable role, and saving one of the new roles drops the project rules it
 // cannot see. The adopted SOP is kept even if the reload fails.
 let adoptionCatalogRequested=0,adoptionCatalogApplied=0;
+function adoptedWorkflowReferences(workflow){
+  return [...new Set([...(workflow?.inputs||[]).map(input=>input.workflowId),
+    ...(workflow?.nodes||[]).filter(node=>node.type==='sop').map(node=>node.sopWorkflowId)].filter(Boolean))];
+}
+function adoptedWorkflowNeedsCatalog(workflow){
+  return Boolean(workflow?.sandboxProfileId&&!workflow.autoSelectSandbox||adoptedWorkflowReferences(workflow).length);
+}
 async function reloadCatalogAfterAdoption(adopted){
   const request=++adoptionCatalogRequested;
   let loaded=false;
   try{
     const shell=await api('/api/bootstrap',{silent:true});
-    const group=adopted?.builtinOrigin?.group;
-    loaded=Array.isArray(shell?.agents)&&(!group||(Array.isArray(shell.workflows)&&Array.isArray(shell.sandboxes)));
+    const graph=adoptedWorkflowNeedsCatalog(adopted),dependencies=new Map();
+    loaded=Array.isArray(shell?.agents)&&(!graph||(Array.isArray(shell.workflows)&&Array.isArray(shell.sandboxes)));
+    if(loaded&&graph){
+      const available=new Map();
+      for(const w of [...(state.data.workflows||[]),adopted,...shell.workflows]){
+        if(!w||w.generic||w.projectId!==adopted.projectId)continue;
+        const old=available.get(w.id);
+        if(!old||(w.revision||0)>=(old.revision||0))available.set(w.id,w);
+      }
+      const pending=[adopted.id];
+      while(pending.length){
+        const id=pending.pop();if(dependencies.has(id))continue;
+        const w=available.get(id);
+        if(!w){loaded=false;break}
+        dependencies.set(id,w);pending.push(...adoptedWorkflowReferences(w));
+      }
+    }
     if(loaded&&request>adoptionCatalogApplied){
       adoptionCatalogApplied=request;
       for(const key of ['agents','rules','skills','mcpServers'])if(Array.isArray(shell[key]))state.data[key]=shell[key];
-      if(group){
-        state.data.sandboxes=shell.sandboxes;
+      if(graph){
+        const sandboxIds=new Set([...dependencies.values()].filter(w=>!w.autoSelectSandbox).map(w=>w.sandboxProfileId).filter(Boolean));
+        const sandboxes=new Map((state.data.sandboxes||[]).map(s=>[s.id,s]));
+        for(const s of shell.sandboxes)if(sandboxIds.has(s.id)&&s.projectId===adopted.projectId)sandboxes.set(s.id,s);
+        state.data.sandboxes=[...sandboxes.values()];
         const merged=new Map((state.data.workflows||[]).map(w=>[w.id,w]));
-        for(const w of shell.workflows){
-          if(w.projectId!==adopted.projectId||w.builtinOrigin?.group!==group)continue;
+        for(const w of dependencies.values()){
           const old=merged.get(w.id);
           if(!old||(w.revision||0)>=(old.revision||0))merged.set(w.id,w);
         }

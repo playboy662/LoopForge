@@ -60,6 +60,14 @@ func TestTemplatePackageCopiesDeclaredGraphWithoutSevenStageShape(t *testing.T) 
 	if err != nil || edited.BuiltinOrigin == nil || edited.BuiltinOrigin.Bundle != digest {
 		t.Fatal("editing a custom package lost its source identity", err)
 	}
+	beforeReinstall, _ := s.GenericTemplateByWorkflow("custom-entry")
+	if err = s.installDualRepoTemplates(p); err != nil {
+		t.Fatal("reinstall after administrator edit", err)
+	}
+	afterReinstall, _ := s.GenericTemplateByWorkflow("custom-entry")
+	if !bytes.Equal(mustJSON(beforeReinstall), mustJSON(afterReinstall)) {
+		t.Fatal("reinstall overwrote the administrator's definition or revision")
+	}
 	request := CatalogCopyRequest{ProjectID: "platform", RequestID: "custom-package-first", Items: []CatalogCopyItem{{Kind: "workflows", ID: "custom-entry", TargetID: "local-custom", Name: "新入口"}}}
 	copy, err := s.CopyCatalog(request, func(string, bool) bool { return true })
 	if err != nil {

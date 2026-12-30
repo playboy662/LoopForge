@@ -151,7 +151,7 @@ function missingWorkflowRoles(workflow){
 function prepareWorkflowCopy(workflow,forceRefresh=false){
   replaceCatalogItem('workflow',workflow);
   const bindings=(workflow.nodes||[]).filter(node=>node.type==='agent'&&node.agentId&&!isPreviewBuildNode(node.id));
-  if((bindings.length||workflow.builtinOrigin?.group)&&(forceRefresh||missingWorkflowRoles(workflow).length))copiedWorkflowRoleChecks.set(workflow.id,{status:'loading'});
+  if(bindings.length&&(forceRefresh||missingWorkflowRoles(workflow).length)||adoptedWorkflowNeedsCatalog(workflow))copiedWorkflowRoleChecks.set(workflow.id,{status:'loading'});
 }
 // A LOOP copied outside this page (by the AI assistant, in another tab or by
 // another member) binds roles created after the role catalog was loaded, and
@@ -332,8 +332,8 @@ function renderWorkflowInputs(wf){
     for(const node of source?.nodes||[])for(const out of [...(node.artifactOutputs||[]),...(node.workspaceExecution?.artifactOutputs||[])])if(!outputs.some(x=>x.nodeId===node.id&&x.name===out.name))outputs.push({nodeId:node.id,name:out.name,label:`${node.name||node.id} / ${out.name}`});
     return `<div class="flow-field-wrap" data-input-group="${i}">
       <label class="flow-field-label">输入组标识 <input class="input" data-input-name value="${escapeHTML(item.name||'')}" ${ro?'disabled':''}></label>
-      <label class="flow-field-label">来源流程 <select class="select" data-input-workflow ${ro?'disabled':''}><option value="">选择来源流程</option>${sources.map(x=>`<option value="${escapeHTML(x.id)}" ${x.id===item.workflowId?'selected':''}>${escapeHTML(x.name)}</option>`).join('')}</select></label>
-      <label class="flow-field-label">来源原件审批 <select class="select" data-input-approval ${ro?'disabled':''}><option value="">只要求来源成功</option>${(source?.nodes||[]).filter(n=>n.type==='approval'&&n.reviewDocuments?.length).map(n=>`<option value="${escapeHTML(n.id)}" ${n.id===item.approvalNodeId?'selected':''}>${escapeHTML(n.name||n.id)}</option>`).join('')}</select></label>
+      <label class="flow-field-label">来源流程 <select class="select" data-input-workflow ${ro?'disabled':''}><option value="">选择来源流程</option>${sources.map(x=>`<option value="${escapeHTML(x.id)}" ${x.id===item.workflowId?'selected':''} data-i18n-skip>${escapeHTML(x.name)}</option>`).join('')}</select></label>
+      <label class="flow-field-label">来源原件审批 <select class="select" data-input-approval ${ro?'disabled':''}><option value="">只要求来源成功</option>${(source?.nodes||[]).filter(n=>n.type==='approval'&&n.reviewDocuments?.length).map(n=>`<option value="${escapeHTML(n.id)}" ${n.id===item.approvalNodeId?'selected':''} data-i18n-skip>${escapeHTML(n.name||n.id)}</option>`).join('')}</select></label>
       ${outputs.map((out,k)=>{const selected=item.artifacts?.find(x=>x.nodeId===out.nodeId&&x.name===out.name);return `<label class="flow-field-label"><input type="checkbox" data-input-file="${k}" data-node="${escapeHTML(out.nodeId)}" data-name="${escapeHTML(out.name)}" ${selected?'checked':''} ${ro?'disabled':''}>${escapeHTML(out.label)}${selected?` <input class="input" data-input-alias="${k}" data-node="${escapeHTML(out.nodeId)}" data-name="${escapeHTML(out.name)}" aria-label="输入文件别名" value="${escapeHTML(selected.as||'')}" ${ro?'disabled':''}>`:''}</label>`}).join('')}
       ${items.slice(0,i).map(prior=>`<label class="flow-field-label"><input type="checkbox" data-input-match="${escapeHTML(prior.name)}" ${item.matchInputs?.includes(prior.name)?'checked':''} ${ro?'disabled':''}>来源必须使用同一 ${escapeHTML(prior.name)} 原件</label>`).join('')}
       <button type="button" class="btn ghost" data-input-remove ${ro?'disabled':''}>删除输入组</button>
