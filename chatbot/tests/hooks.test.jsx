@@ -58,6 +58,45 @@ import { useArtifactPanelLayout } from "../src/useArtifactPanelLayout.js";
 import { useConversationRuns } from "../src/runs.js";
 
 describe("conversation hooks", () => {
+  test("refreshes the current linked issue state without borrowing stale or foreign bindings", async () => {
+    history.replaceState({}, "", "/?session=s1");
+    const original = apiMock.getMockImplementation();
+    const opened = { id: "s1", title: "chat", projectId: "p1", issueId: "old-issue", issueState: "available",
+      updatedAt: "2026-01-01T00:00:00Z", messages: [{ role: "user", content: "keep this history" }] };
+    let row = { ...opened };
+    apiMock.mockImplementation((path, options) => {
+      if (path === "/api/assistant/sessions") return Promise.resolve([row]);
+      if (path.split("?")[0] === "/api/assistant/sessions/s1") return Promise.resolve(opened);
+      return original(path, options);
+    });
+    const { result, unmount } = renderHook(useChat);
+    try {
+      await waitFor(() => expect(result.current.session?.id).toBe("s1"));
+      row = { ...opened, issueState: "deleted", issueUnavailable: true };
+      await act(async () => { await result.current.refreshSessions(); });
+      expect(result.current.session).toMatchObject({ issueId: "old-issue", issueState: "deleted", issueUnavailable: true, messages: opened.messages });
+      row = { ...opened, issueId: "replacement", issueState: "available", updatedAt: "2026-01-02T00:00:00Z" };
+      await act(async () => { await result.current.refreshSessions(); });
+      expect(result.current.session).toMatchObject({ issueId: "replacement", issueState: "available", issueUnavailable: false, messages: opened.messages });
+      // Keep the transcript version until the transcript itself has been read.
+      expect(result.current.session.updatedAt).toBe(opened.updatedAt);
+      for (const invalid of [
+        { ...opened, issueState: "deleted" },
+        { ...row, projectId: "other", issueState: "deleted", updatedAt: "2026-01-03T00:00:00Z" },
+        { ...row, projectId: "", issueState: "deleted", updatedAt: "2026-01-03T00:00:00Z" },
+      ]) {
+        row = invalid;
+        await act(async () => { await result.current.refreshSessions(); });
+        expect(result.current.session.issueId).toBe("replacement");
+        expect(result.current.session.issueState).toBe("available");
+      }
+      row = { ...opened, issueId: "", issueState: "unlinked", updatedAt: "2026-01-04T00:00:00Z" };
+      await act(async () => { await result.current.refreshSessions(); });
+      expect(result.current.session).toMatchObject({ issueId: "", issueState: "unlinked", issueUnavailable: false, messages: opened.messages });
+      expect(writeMock).not.toHaveBeenCalled();
+    } finally { unmount(); apiMock.mockImplementation(original); }
+  });
+
   test("explicit sharing updates the current header and list only after the server accepts", async () => {
     history.replaceState({}, "", "/?session=s1");
     const { result, unmount } = renderHook(useChat);

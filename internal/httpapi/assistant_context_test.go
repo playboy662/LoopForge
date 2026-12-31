@@ -5,11 +5,162 @@ import (
 	"agentflow/internal/repo"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"github.com/gin-gonic/gin"
 	"strings"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 )
+
+func TestLinkedIssueStateDistinguishesDeletionFromUnavailable(t *testing.T) {
+	for _, scenario := range []struct {
+		name, project, state string
+		remove, fail         bool
+	}{
+		{"available", "workbench", "available", false, false},
+		{"deleted", "workbench", "deleted", true, false},
+		{"query failed", "workbench", "unavailable", false, true},
+		{"foreign project", "elsewhere", "unavailable", false, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			h, owner := workbenchFixture(t)
+			putContextIssue(t, h, "linked-synthetic", scenario.project, "untrusted historical name <b>")
+			if scenario.remove {
+				if err := h.repo.DeleteIssueAfterRunCleanup("linked-synthetic", repo.IssueDeleteNormal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := domain.AssistantSession{ID: "linked-state-chat", ProjectID: "workbench", IssueID: "linked-synthetic", Messages: []domain.AssistantMessage{{Role: "user", Content: "keep this history"}}}
+			if err := h.repo.PutAssistantSession(owner.ID, s); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := h.repo.AssistantSession(owner.ID, s.ID)
+			if scenario.fail {
+				if err := h.repo.DB.Callback().Query().Before("gorm:query").Register("linked-state-failure", func(tx *gorm.DB) {
+					if tx.Statement.Table == "issues" {
+						tx.AddError(errors.New("synthetic lookup failure"))
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { h.repo.DB.Callback().Query().Remove("linked-state-failure") })
+			}
+			c, response := workbenchContext(owner, "GET", "/api/assistant/sessions/linked-state-chat?view=recent", bytes.NewBuffer(nil))
+			c.Params = gin.Params{{Key: "id", Value: s.ID}}
+			h.session(c)
+			var got struct {
+				IssueID          string `json:"issueId"`
+				IssueState       string `json:"issueState"`
+				IssueUnavailable bool   `json:"issueUnavailable"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != 200 || got.IssueID != s.IssueID || got.IssueState != scenario.state || got.IssueUnavailable != (scenario.state != "available") {
+				t.Fatalf("status=%d result=%+v body=%s", response.Code, got, response.Body)
+			}
+			after, _ := h.repo.AssistantSession(owner.ID, s.ID)
+			if after.IssueID != before.IssueID || !after.UpdatedAt.Equal(before.UpdatedAt) || len(after.Messages) != 1 || after.Messages[0].Content != "keep this history" {
+				t.Fatal("read changed binding or history")
+			}
+		})
+	}
+}
+
+func TestLinkedIssueListUsesOneLookupAndKeepsPermissionBoundary(t *testing.T) {
+	for _, count := range []int{1, 12} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			h, owner := workbenchFixture(t)
+			for i := 0; i < count; i++ {
+				id := fmt.Sprintf("synthetic-deleted-%d", i)
+				if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{ID: id, Title: id, ProjectID: "workbench", IssueID: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queries := 0
+			if err := h.repo.DB.Callback().Query().Before("gorm:query").Register("linked-state-count", func(tx *gorm.DB) {
+				if tx.Statement.Table == "issues" {
+					queries++
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { h.repo.DB.Callback().Query().Remove("linked-state-count") })
+			c, response := workbenchContext(owner, "GET", "/api/assistant/sessions", bytes.NewBuffer(nil))
+			h.listSessions(c)
+			var rows []struct {
+				IssueState string `json:"issueState"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != 200 || len(rows) != count || queries != 1 {
+				t.Fatalf("rows=%d status=%d issue queries=%d", len(rows), response.Code, queries)
+			}
+			for _, row := range rows {
+				if row.IssueState != "deleted" {
+					t.Fatalf("state=%q", row.IssueState)
+				}
+			}
+			t.Logf("%d sessions: %d issue lookup", count, queries)
+			outsider := owner
+			outsider.ID += 10000
+			c, response = workbenchContext(outsider, "GET", "/api/assistant/sessions/synthetic-deleted-0", bytes.NewBuffer(nil))
+			c.Params = gin.Params{{Key: "id", Value: "synthetic-deleted-0"}}
+			h.session(c)
+			if response.Code != 403 || strings.Contains(response.Body.String(), "issueState") {
+				t.Fatalf("private session leaked: %d %s", response.Code, response.Body)
+			}
+		})
+	}
+}
+
+func TestLinkedIssueStateRespectsProjectAndSharedVisibility(t *testing.T) {
+	h, owner, peer, outsider, _ := sharedWorkbenchFixture(t)
+	putContextIssue(t, h, "removed-context", "workbench", "private original name")
+	if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{
+		ID: "deleted-shared-chat", ProjectID: "workbench", ProjectShared: true, IssueID: "removed-context",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.DeleteIssueAfterRunCleanup("removed-context", repo.IssueDeleteNormal); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []domain.User{owner, peer, outsider} {
+		c, w := workbenchContext(actor, "GET", "/?view=recent", bytes.NewBuffer(nil))
+		c.Params = gin.Params{{Key: "id", Value: "deleted-shared-chat"}}
+		h.session(c)
+		if actor.ID == outsider.ID {
+			if w.Code != 403 || strings.Contains(w.Body.String(), "issueState") {
+				t.Fatalf("outsider received link state: %d %s", w.Code, w.Body)
+			}
+		} else if w.Code != 200 || !strings.Contains(w.Body.String(), `"issueState":"deleted"`) || strings.Contains(w.Body.String(), "private original name") {
+			t.Fatalf("authorized response: %d %s", w.Code, w.Body)
+		}
+	}
+	project, _ := h.repo.Project("workbench")
+	project.Members = []domain.ProjectMember{}
+	if err := h.repo.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	c, w := workbenchContext(peer, "GET", "/?view=recent", bytes.NewBuffer(nil))
+	c.Params = gin.Params{{Key: "id", Value: "deleted-shared-chat"}}
+	h.session(c)
+	if w.Code != 403 || strings.Contains(w.Body.String(), "issueState") {
+		t.Fatalf("revoked member received link state: %d %s", w.Code, w.Body)
+	}
+	views := h.linkedIssueStates([]runSessionView{
+		{assistantConversation: assistantConversation{ID: "missing-project", IssueID: "removed-context"}},
+		{assistantConversation: assistantConversation{ID: "shared-run", ProjectID: "workbench", IssueID: "removed-context", Shared: true, RunID: "run-synthetic"}},
+		{assistantConversation: assistantConversation{ID: "unlinked", ProjectID: "workbench"}},
+	})
+	if views[0].IssueState != "unavailable" || views[1].IssueState != "" || views[2].IssueState != "unlinked" {
+		t.Fatalf("unexpected unverified/shared classification: %+v", views)
+	}
+}
 
 func putContextIssue(t *testing.T, h *assistantHandlers, id, project, title string) {
 	t.Helper()

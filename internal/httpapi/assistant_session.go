@@ -157,7 +157,7 @@ func (h *assistantHandlers) listSessions(c *gin.Context) {
 	for i := range out {
 		out[i] = h.sanitizeAssistantSessionForViewer(c, out[i], current.ID)
 	}
-	c.JSON(200, decorateRunSessions(h.repo, out))
+	c.JSON(200, h.linkedIssueStates(decorateRunSessions(h.repo, out)))
 }
 
 // visibleAssistantConversations deduplicates candidates by ID (keeping the
@@ -418,11 +418,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 		view := decorateRunSessionView(h.repo, item)
 		view.MessagesPartial = partial
 		view.MessagesOffset = offset
-		if item.IssueID != "" && item.RunID == "" && !item.Shared {
-			_, available := h.workbenchIssue(item.ProjectID, item.IssueID)
-			view.IssueUnavailable = !available
-		}
-		c.JSON(200, view)
+		c.JSON(200, h.linkedIssueStates([]runSessionView{view})[0])
 	case "PUT":
 		if job, ok := h.readGeneration(ownerID, id); ok && job.Status == "running" {
 			c.JSON(409, gin.H{"error": "生成期间不能改写会话"})

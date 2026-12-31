@@ -29,8 +29,9 @@ type runSessionView struct {
 	MessagesPartial bool `json:"messagesPartial,omitempty"`
 	// MessagesOffset is the stored index of the first message in that tail.
 	MessagesOffset int `json:"messagesOffset,omitempty"`
-	// IssueUnavailable is computed for an opened conversation only.
-	IssueUnavailable bool `json:"issueUnavailable,omitempty"`
+	// Link state is a read-only, viewer-authorized projection for ordinary chats.
+	IssueState       string `json:"issueState,omitempty"`
+	IssueUnavailable bool   `json:"issueUnavailable,omitempty"`
 }
 
 // rootRunConversation reports whether the session is the shared conversation of

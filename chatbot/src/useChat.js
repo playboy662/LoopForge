@@ -120,6 +120,21 @@ function withSessionTitle(session, source) {
   return { ...session, title, displayTitle, titleEdited, titleGenerated };
 }
 
+// List responses contain complete link metadata, but not a complete transcript.
+// Track its version separately so it cannot advance the transcript write token.
+function withSessionIssueState(session, source) {
+  if (!source.projectId || source.id !== session.id || source.projectId !== session.projectId ||
+      !["available", "deleted", "unavailable", "unlinked"].includes(source.issueState)) return session;
+  const incoming = Date.parse(source.updatedAt);
+  const current = Math.max(Date.parse(session.updatedAt) || 0, Date.parse(session.issueStateUpdatedAt) || 0);
+  if (!Number.isFinite(incoming) || incoming < current) return session;
+  const issueId = source.issueId || "";
+  if ((source.issueState === "unlinked") !== !issueId) return session;
+  return { ...session, issueId, issueState: source.issueState,
+    issueUnavailable: source.issueState === "deleted" || source.issueState === "unavailable",
+    issueStateUpdatedAt: source.updatedAt };
+}
+
 export function useChat() {
   const stopRequestRef = useRef(null);
   const accountDefaultsRef = useRef(null);
@@ -240,10 +255,10 @@ export function useChat() {
         .map((row) => mergeRenamedTitle(row, titlesAtRequest));
       setSessions(rows);
       const row = rows.find((item) => item.id === currentId.current);
-      if (row?.title) {
+      if (row) {
         setSession((prev) =>
-          prev?.id === row.id && (!prev.titleEdited || row.titleEdited)
-            ? withSessionTitle(prev, row)
+          prev?.id === row.id
+            ? withSessionIssueState((row.title && (!prev.titleEdited || row.titleEdited)) ? withSessionTitle(prev, row) : prev, row)
             : prev,
         );
       }
@@ -1468,7 +1483,7 @@ export function useChat() {
       if (currentId.current === s.id) {
         setSession((old) => old?.id === s.id ? { ...old, executionTargetLocked: true,
           executionTarget: g.executionTarget || executionTarget,
-          issueUnavailable: g.issueUnavailable ?? old.issueUnavailable } : old);
+          issueUnavailable: old.issueState ? old.issueUnavailable : g.issueUnavailable ?? old.issueUnavailable } : old);
         setGeneration(g);
         setGenerationKnown(s.id);
       }
@@ -1601,7 +1616,7 @@ export function useChat() {
       });
       if (currentId.current === stored.id) {
         setSession((old) => old?.id === stored.id ? {
-          ...old, issueUnavailable: g.issueUnavailable ?? old.issueUnavailable,
+          ...old, issueUnavailable: old.issueState ? old.issueUnavailable : g.issueUnavailable ?? old.issueUnavailable,
         } : old);
         setGeneration(g);
         setGenerationKnown(stored.id);

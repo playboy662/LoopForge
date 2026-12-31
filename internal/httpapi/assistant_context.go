@@ -18,6 +18,47 @@ func (h *assistantHandlers) workbenchIssue(projectID, issueID string) (domain.Is
 	return issue, ok && issue.ProjectID == projectID
 }
 
+// linkedIssueStates only receives conversations already authorized for this
+// viewer. A successful primary-store lookup can distinguish a removed target
+// from a failed read or a target in another project. Never recover identities
+// from historical messages: their labels are not a deletion snapshot.
+func (h *assistantHandlers) linkedIssueStates(views []runSessionView) []runSessionView {
+	ids := make([]string, 0, len(views))
+	seen := map[string]bool{}
+	for i := range views {
+		v := &views[i]
+		if v.Shared || v.RunID != "" {
+			continue
+		}
+		v.IssueState = "unlinked"
+		if v.IssueID == "" {
+			continue
+		}
+		v.IssueState, v.IssueUnavailable = "unavailable", true
+		if v.ProjectID != "" && !seen[v.IssueID] {
+			seen[v.IssueID] = true
+			ids = append(ids, v.IssueID)
+		}
+	}
+	issues, err := h.repo.IssueTargets(ids)
+	if err != nil {
+		return views
+	}
+	for i := range views {
+		v := &views[i]
+		if v.IssueState != "unavailable" || v.ProjectID == "" {
+			continue
+		}
+		issue, found := issues[v.IssueID]
+		if !found {
+			v.IssueState = "deleted"
+		} else if issue.ProjectID == v.ProjectID {
+			v.IssueState, v.IssueUnavailable = "available", false
+		}
+	}
+	return views
+}
+
 func (h *assistantHandlers) validateSessionIssue(c *gin.Context, projectID, issueID string, userID int64) error {
 	if issueID == "" {
 		return nil

@@ -199,6 +199,46 @@ describe("App", () => {
     }
   });
 
+  test.each(["zh", "en"])("a confirmed deleted link has only manual unlink and keeps chat in %s", async (lang) => {
+    const original = { ...chat };
+    const previousLanguage = document.documentElement.dataset.lang;
+    document.documentElement.dataset.lang = lang;
+    try {
+      Object.assign(chat, {
+        activeId: "deleted-chat", projectId: "p1", issueId: "deleted-synthetic", busy: false,
+        session: { id: "deleted-chat", projectId: "p1", issueId: "deleted-synthetic", issueState: "deleted", issueUnavailable: true,
+          title: "Untrusted <img src=x onerror=alert(1)> title", messages: [{ role: "user", content: "preserved" }] },
+      });
+      chat.linkIssue.mockClear();
+      chat.send.mockClear();
+      chat.linkIssue.mockResolvedValue(true);
+      const user = userEvent.setup();
+      const { rerender } = render(<App />);
+      const text = lang === "en" ? "The requirement has been deleted." : "需求已被删除";
+      const notice = screen.getByText(text).closest(".linked-issue-notice");
+      expect(within(notice).getAllByRole("button")).toHaveLength(1);
+      expect(notice).not.toHaveTextContent("Untrusted");
+      expect(notice.querySelector("img")).toBeNull();
+      await user.type(screen.getByRole("textbox", { name: "消息" }), "continue");
+      await user.click(within(notice).getByRole("button"));
+      expect(chat.linkIssue).toHaveBeenCalledWith("");
+      expect(screen.getByRole("textbox", { name: "消息" })).toHaveValue("continue");
+      await user.click(screen.getByRole("button", { name: "发送消息" }));
+      expect(chat.send).toHaveBeenCalledWith(expect.objectContaining({ text: "continue" }));
+      chat.busy = true;
+      rerender(<App />);
+      expect(within(notice).getByRole("button")).toBeDisabled();
+      chat.issueId = "";
+      chat.session = { ...chat.session, issueId: "" };
+      rerender(<App />);
+      expect(screen.queryByText(text)).not.toBeInTheDocument();
+    } finally {
+      Object.assign(chat, original);
+      if (previousLanguage === undefined) delete document.documentElement.dataset.lang;
+      else document.documentElement.dataset.lang = previousLanguage;
+    }
+  });
+
   test("an empty Pi model directory explains the block and links to its own credential", async () => {
     const original = { executor: chat.executor, executors: chat.executors, models: chat.models, model: chat.model, canEnterCustomModel: chat.canEnterCustomModel };
     const parent = { postMessage: vi.fn() };
