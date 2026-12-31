@@ -126,6 +126,17 @@ func cors() gin.HandlerFunc {
 	}
 }
 
+// HTML originals and the message-fed renderer share the same opaque sandbox.
+// Forms may dispatch local submit/validation events, but cannot send requests.
+// Image sources are appended by each entry point to preserve its existing rule.
+const sandboxedHTMLPreviewCSP = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+
+func setSandboxedHTMLPreviewHeaders(c *gin.Context, imageSources string) {
+	c.Header("Content-Security-Policy", sandboxedHTMLPreviewCSP+"; img-src "+imageSources)
+	c.Header("X-Frame-Options", "SAMEORIGIN")
+	c.Header("Referrer-Policy", "no-referrer")
+}
+
 func securityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
@@ -138,11 +149,6 @@ func securityHeaders() gin.HandlerFunc {
 			frameOptions = "SAMEORIGIN"
 			csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; frame-src 'self' blob:; form-action 'self'"
 		}
-		if path == "/chatbot/preview.html" {
-			// srcdoc inherits the app's strict CSP and blocks generated scripts.
-			// Give only the isolated preview document an inline-script policy.
-			csp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: http:; font-src data: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
-		}
 		if path == "/vscode.html" || strings.HasPrefix(path, "/vscode-web/") || strings.HasPrefix(path, "/extensions/") {
 			// Real vscode-web workbench + extension-host iframe, same-origin only.
 			frameOptions = "SAMEORIGIN"
@@ -154,6 +160,10 @@ func securityHeaders() gin.HandlerFunc {
 		}
 		c.Header("X-Frame-Options", frameOptions)
 		c.Header("Content-Security-Policy", csp)
+		if path == "/chatbot/preview.html" {
+			// Ordinary snippets still impose a stricter outer script-only sandbox.
+			setSandboxedHTMLPreviewHeaders(c, "data: https: http:")
+		}
 		if path == "/" || strings.HasSuffix(path, ".html") {
 			c.Header("Cache-Control", "no-store")
 		} else if strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".css") {

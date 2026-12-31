@@ -790,7 +790,7 @@ func TestSecurityHeadersAndSameOriginCORS(t *testing.T) {
 		h.ServeHTTP(preview, httptest.NewRequest(http.MethodGet, "http://agentflow.example"+path, nil))
 		policy := preview.Header().Get("Content-Security-Policy")
 		if path == "/chatbot/preview.html" {
-			if !strings.Contains(policy, "sandbox allow-scripts;") || strings.Contains(policy, "allow-same-origin") || !strings.Contains(policy, "connect-src 'none'") || !strings.Contains(policy, "script-src 'unsafe-inline'") {
+			if !strings.Contains(policy, "sandbox allow-scripts allow-forms;") || strings.Contains(policy, "allow-same-origin") || !strings.Contains(policy, "connect-src 'none'") || !strings.Contains(policy, "script-src 'unsafe-inline'") {
 				t.Fatalf("HTML preview must execute scripts in an isolated origin: %s", policy)
 			}
 		} else if !strings.Contains(policy, "script-src 'self';") {

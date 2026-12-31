@@ -571,9 +571,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 			// HTML prototype deliverables execute in an opaque sandbox origin so scripts
 			// can drive the interactive prototype without reaching platform cookies,
 			// storage, or APIs.
-			c.Header("Content-Security-Policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; font-src data: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'")
-			c.Header("X-Frame-Options", "SAMEORIGIN")
-			c.Header("Referrer-Policy", "no-referrer")
+			setSandboxedHTMLPreviewHeaders(c, "data: https:")
 			c.Header("Cache-Control", "private, no-store")
 			mediaType = "text/html; charset=utf-8"
 		} else if strings.HasPrefix(mediaType, "text/") && !strings.Contains(mediaType, ";") {

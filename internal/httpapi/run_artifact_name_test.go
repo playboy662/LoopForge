@@ -66,6 +66,24 @@ func TestRunHTMLArtifactServedInOpaqueSandboxAndDownloadable(t *testing.T) {
 		t.Fatalf("expected 200 for html artifact preview, got %d: %s", rec.Code, rec.Body.String())
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
+	preview := httptest.NewRecorder()
+	f.h.ServeHTTP(preview, authedRequest(t, httptest.NewRequest(http.MethodGet, "/chatbot/preview.html", nil), f.user))
+	// The image policy is intentionally narrower for archived originals.
+	// All execution, access and outgoing-request restrictions must be shared.
+	if csp != sandboxedHTMLPreviewCSP+"; img-src data: https:" ||
+		preview.Header().Get("Content-Security-Policy") != csp+" http:" {
+		t.Fatalf("preview policies drifted: original=%q renderer=%q", csp, preview.Header().Get("Content-Security-Policy"))
+	}
+	for _, directive := range []string{"connect-src 'none'", "form-action 'none'", "object-src 'none'", "base-uri 'none'", "default-src 'none'", "frame-ancestors 'self'"} {
+		if !strings.Contains(csp, directive) {
+			t.Fatalf("missing preview restriction: %s", directive)
+		}
+	}
+	for _, capability := range []string{"allow-same-origin", "allow-popups", "allow-top-navigation"} {
+		if strings.Contains(csp, capability) {
+			t.Fatalf("unexpected sandbox capability: %s", capability)
+		}
+	}
 	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") ||
 		!strings.Contains(csp, "sandbox allow-scripts allow-forms") ||
 		strings.Contains(csp, "allow-same-origin") ||

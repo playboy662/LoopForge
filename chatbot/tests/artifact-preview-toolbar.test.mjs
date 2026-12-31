@@ -9,6 +9,17 @@ const styles = readFileSync(
 );
 const [desktop, mobile] = styles.split("@media (max-width: 767px)");
 
+test("the standalone preview declares the same favicon resource as the home page", () => {
+  const preview = readFileSync(
+    new URL("../artifact.html", import.meta.url),
+    "utf8",
+  );
+  const home = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const icon = /<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="([^"]+)"/;
+  assert.equal(preview.match(icon)?.[1], home.match(icon)?.[1]);
+  assert.equal(preview.match(icon)?.[1], "/favicon.svg?v=employee1");
+});
+
 function rule(selector, source) {
   const escaped = selector
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

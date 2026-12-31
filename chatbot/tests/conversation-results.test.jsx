@@ -213,7 +213,7 @@ test("viewer executes only in an opaque frame and removes loaded bytes after per
   await waitFor(() => expect(host.querySelector("iframe")).toBeTruthy());
   expect(host.querySelector("iframe")).toHaveAttribute(
     "sandbox",
-    "allow-scripts",
+    "allow-scripts allow-forms",
   );
   expect(host.querySelector("iframe")).toHaveAttribute(
     "src",
@@ -230,6 +230,40 @@ test("viewer executes only in an opaque frame and removes loaded bytes after per
   window.dispatchEvent(new Event("focus"));
   await waitFor(() => expect(host.querySelector("iframe")).toBeNull());
   expect(status.textContent).toContain("访问被撤回");
+  stop();
+  host.remove();
+  status.remove();
+});
+
+test("viewer keeps verified bytes until reload and rejects a changed archive", async () => {
+  const host = document.createElement("main"),
+    status = document.createElement("p");
+  document.body.append(host, status);
+  const original = "<form><button>local submit</button></form>";
+  const request = vi.fn(async () => new Response(original));
+  const stop = mountArtifactViewer(
+    host,
+    status,
+    "/api/runs/r/artifacts/a?current=1&resultNode=review",
+    request,
+  );
+  await waitFor(() => expect(host.querySelector("iframe")).toBeTruthy());
+  const frame = host.querySelector("iframe");
+  const send = vi.spyOn(frame.contentWindow, "postMessage");
+  frame.onload();
+  expect(send).toHaveBeenCalledWith(
+    { type: "agentflow-html-preview", source: original },
+    "*",
+  );
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(host.querySelector("iframe")).toBe(frame);
+  request.mockImplementation(
+    async () => new Response("<p>different version</p>"),
+  );
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(host.querySelector("iframe")).toBeNull());
+  expect(status.textContent).toContain("原件已失效");
   stop();
   host.remove();
   status.remove();

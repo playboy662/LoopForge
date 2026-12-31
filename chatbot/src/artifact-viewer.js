@@ -62,7 +62,9 @@ export function mountArtifactViewer(host, status, source, request = fetch) {
       if (!frame) {
         frame = document.createElement("iframe");
         frame.title = "归档 HTML 交互预览";
-        frame.setAttribute("sandbox", "allow-scripts");
+        // Match the archived HTML preview: submit handlers may run locally,
+        // while the shared response CSP still forbids form/network delivery.
+        frame.setAttribute("sandbox", "allow-scripts allow-forms");
         frame.referrerPolicy = "no-referrer";
         frame.src = "/chatbot/preview.html";
         frame.onload = () =>
