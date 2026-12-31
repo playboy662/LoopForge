@@ -14,7 +14,11 @@ import (
 
 func TestWorkspacePreparationRemoteBranches(t *testing.T) {
 	e, st := cvEEngine(t)
-	cvERunner(t, e, "prep-runner", domain.RunnerStatusOnline, "terminal")
+	runner := cvERunner(t, e, "prep-runner", domain.RunnerStatusOnline, "terminal")
+	runner.RunnerVersion = domain.RunnerVersionPreparationInputs
+	if err := st.PutRunner(runner); err != nil {
+		t.Fatal(err)
+	}
 	run := cvERunnerRun("prep-run", "prep-runner")
 	run.Status = "waiting"
 	run.WorkflowSnapshot.Nodes = []domain.WorkflowNode{{ID: "setup", Type: "script", Script: "echo setup", RunOnWorkspaceRebuild: true}}
@@ -47,6 +51,20 @@ func TestWorkspacePreparationRemoteBranches(t *testing.T) {
 	}
 	if err := e.recordNodeWorkspacePreparation(context.Background(), run, nil, run.WorkflowSnapshot.Nodes[0], "output"); err != nil {
 		t.Fatal(err)
+	}
+	runner.RunnerVersion = domain.RunnerVersionPrototype
+	if err := st.PutRunner(runner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.preparedWorkspaceRequest(run, domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationPrepare}); err != nil {
+		t.Fatal("input-free legacy preparation changed", err)
+	}
+	run.WorkflowSnapshot.Nodes = append(run.WorkflowSnapshot.Nodes, domain.WorkflowNode{ID: "upstream", Type: "script"})
+	run.WorkflowSnapshot.Edges = []domain.WorkflowEdge{{Source: "upstream", Target: "setup"}}
+	run.Nodes["upstream"] = &domain.NodeRun{NodeID: "upstream", Status: "succeeded", Attempt: 1}
+	run.Artifacts = []domain.Artifact{newArtifact(run.ID, "upstream", 1, "report", "report.md", "text/markdown", []byte("input"))}
+	if _, err := e.preparedWorkspaceRequest(run, domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationPrepare}); err == nil || !strings.Contains(err.Error(), domain.RunnerVersionPreparationInputs) {
+		t.Fatal("old runner silently lost input context", err)
 	}
 	if err := e.recordNodeWorkspacePreparation(context.Background(), run, nil, domain.WorkflowNode{ID: "other"}, "output"); err != nil {
 		t.Fatal(err)

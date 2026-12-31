@@ -274,7 +274,7 @@ func preparationCommand(node domain.WorkflowNode, repo *domain.RepositoryContext
 // completed scripts only when their execution environment was reconstructed.
 // Callers must serialize preparation. Changes to source files do not invalidate
 // these receipts; ordinary LOOP script nodes always execute normally in order.
-func EnsureWorkspacePreparation(ctx context.Context, sb Sandbox, wf domain.WorkflowDefinition, repositories []domain.RepositoryContext, sink EventSink) (state WorkspacePreparationStatus, resultErr error) {
+func EnsureWorkspacePreparation(ctx context.Context, sb Sandbox, wf domain.WorkflowDefinition, repositories []domain.RepositoryContext, sink EventSink, bind ...func(context.Context, domain.WorkflowNode, string) (string, error)) (state WorkspacePreparationStatus, resultErr error) {
 	wf = WorkspacePreparationWorkflow(wf)
 	nodes, err := preparationNodes(wf)
 	if err == nil {
@@ -350,7 +350,15 @@ func EnsureWorkspacePreparation(ctx context.Context, sb Sandbox, wf domain.Workf
 		emit(node, "started", "正在恢复工作区环境："+node.Name)
 		var output string
 		execute := func(repo *domain.RepositoryContext) error {
-			spec := CommandSpec{Argv: []string{"sh", "-lc", preparationCommand(node, repo)}, Provider: "script", CredentialBindings: []CredentialBinding{BindGit, BindMCP}}
+			command := preparationCommand(node, repo)
+			if len(bind) > 0 {
+				var err error
+				command, err = bind[0](ctx, node, command)
+				if err != nil {
+					return err
+				}
+			}
+			spec := CommandSpec{Argv: []string{"sh", "-lc", command}, Provider: "script", CredentialBindings: []CredentialBinding{BindGit, BindMCP}}
 			// A rebuilt environment binds exactly what a normal execution
 			// bound: the node's declared credentials are validated up front
 			// (where the sandbox exposes its snapshot) and injected through

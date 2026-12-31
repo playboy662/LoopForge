@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,51 @@ import (
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
 )
+
+func TestRunnerPreparationInputRequiresAssignedRunnerAndDeclaredNode(t *testing.T) {
+	t.Setenv("AGENTFLOW_AUTH_REQUIRED", "true")
+	s, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	e := engine.New(s, runtime.NewManager(t.TempDir()))
+	h := New(s, e, tracker.NewService(), "", "")
+	owner, session := registerTestRunner(t, h)
+	_, other := registerTestRunner(t, h)
+	run := domain.Run{ID: "preparation-read", Status: "waiting", WorkflowID: "rebuild", ExecutionContext: domain.TelemetryContext{ExecutionMode: domain.ExecutionModeRunner, ExecutionRunnerID: owner},
+		WorkflowSnapshot: domain.WorkflowDefinition{ID: "rebuild", Nodes: []domain.WorkflowNode{{ID: "upstream", Type: "script"}, {ID: "restore", Type: "script", Script: "true", RunOnWorkspaceRebuild: true}, {ID: "private", Type: "script"}}, Edges: []domain.WorkflowEdge{{Source: "upstream", Target: "restore"}}},
+		Nodes:            map[string]*domain.NodeRun{"upstream": {NodeID: "upstream", Status: "succeeded", Attempt: 1}, "restore": {NodeID: "restore", Status: "succeeded", Attempt: 1}, "private": {NodeID: "private", Status: "succeeded", Attempt: 1}},
+		Artifacts:        []domain.Artifact{{ID: "original", RunID: "preparation-read", NodeID: "upstream", Attempt: 1, Name: "original", Path: "original.md", MediaType: "text/markdown", Content: "frozen-original"}, {ID: "private", RunID: "preparation-read", NodeID: "private", Attempt: 1, Name: "secret", Path: "secret.md", MediaType: "text/markdown", Content: "private"}}}
+	if err = s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, token, node, path string
+		status                  int
+	}{
+		{"owner", session, "restore", ".agentflow/inputs/upstream/original.md", 200},
+		{"other", other, "restore", ".agentflow/inputs/upstream/original.md", 403},
+		{"anonymous", "", "restore", ".agentflow/inputs/upstream/original.md", 401},
+		{"undeclared", session, "restore", ".agentflow/inputs/private/secret.md", 409},
+		{"wrong node", session, "private", ".agentflow/inputs/private/secret.md", 409},
+		{"escape", session, "restore", "../../secret", 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := map[string]string{}
+			if tc.token != "" {
+				headers["Authorization"] = "Bearer " + tc.token
+			}
+			response := requestWithHeaders(t, h, http.MethodGet, "/runners/runs/"+run.ID+"/preparation-input?node="+url.QueryEscape(tc.node)+"&path="+url.QueryEscape(tc.path), nil, headers)
+			if response.Code != tc.status {
+				t.Fatalf("status %d: %s", response.Code, response.Body.String())
+			}
+			if tc.status == 200 && response.Body.String() != "frozen-original" {
+				t.Fatal("wrong original bytes")
+			}
+		})
+	}
+}
 
 // requestWithHeaders issues a JSON request with extra headers (runner session
 // or bootstrap tokens) and returns the raw recorder.

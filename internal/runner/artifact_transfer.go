@@ -35,6 +35,19 @@ func (c *Client) openTaskInput(ctx context.Context, taskID, path string) (io.Rea
 
 func (c *Client) taskArtifactRequest(ctx context.Context, method, taskID, action, path string, body io.Reader, size int64) (*http.Response, error) {
 	requestPath := "/runners/tasks/" + url.PathEscape(taskID) + "/" + action + "?path=" + url.QueryEscape(path)
+	return c.artifactRequest(ctx, method, requestPath, body, size)
+}
+
+func (c *Client) openPreparationInput(ctx context.Context, runID, nodeID, path string) (io.ReadCloser, error) {
+	requestPath := "/runners/runs/" + url.PathEscape(runID) + "/preparation-input?node=" + url.QueryEscape(nodeID) + "&path=" + url.QueryEscape(path)
+	response, err := c.artifactRequest(ctx, http.MethodGet, requestPath, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	return response.Body, nil
+}
+
+func (c *Client) artifactRequest(ctx context.Context, method, requestPath string, body io.Reader, size int64) (*http.Response, error) {
 	if method == http.MethodPut && size == 0 {
 		body = http.NoBody
 	}

@@ -101,6 +101,39 @@ func (h *runnersHandlers) runnerTaskInputFile(c *gin.Context) {
 	c.JSON(http.StatusNotFound, gin.H{"error": "file is not an input of this task"})
 }
 
+func (h *runnersHandlers) runnerPreparationInputFile(c *gin.Context) {
+	runner, ok := h.runnerSessionAuth(c)
+	if !ok {
+		return
+	}
+	run, ok := h.repo.RunProgress(c.Param("id"))
+	if !ok || h.engine.RunExecutionRunner(run) != runner.ID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "run is not assigned to this runner"})
+		return
+	}
+	// Legacy handoff manifests validate their archived transcript bodies.
+	// Ordinary input selection remains metadata-only.
+	if run.WorkflowSnapshot.GroupSOPHandoff != nil {
+		run, ok = h.repo.RunState(run.ID)
+		if !ok {
+			c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+			return
+		}
+	}
+	input, err := engine.WorkspacePreparationInput(run, c.Query("node"), c.Query("path"))
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	art, body, err := h.repo.OpenArtifactContent(c.Request.Context(), run.ID, input.ArtifactID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "read preparation input artifact: " + err.Error()})
+		return
+	}
+	defer body.Close()
+	c.DataFromReader(http.StatusOK, art.Size, "application/octet-stream", body, nil)
+}
+
 func (h *runnersHandlers) validateRunnerOutputTransfer(c *gin.Context, runnerID string, outputs *domain.RunnerTaskOutputs) bool {
 	task, ok := h.artifactTransferTask(c, runnerID)
 	if !ok {

@@ -780,6 +780,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/runners/tasks/:id/complete", api.runners.runnerTaskComplete)
 	g.PUT("/runners/tasks/:id/output-file", api.runners.runnerTaskOutputFile)
 	g.GET("/runners/tasks/:id/input-file", api.runners.runnerTaskInputFile)
+	g.GET("/runners/runs/:id/preparation-input", api.runners.runnerPreparationInputFile)
 	g.GET("/runners/tasks/:id/control", api.runners.runnerTaskControl)
 	g.Any(knowledge.ProxyPath, api.know.proxyMCP)
 	g.PUT("/runners/previews/:previewId/content", api.runners.runnerPreviewContent)

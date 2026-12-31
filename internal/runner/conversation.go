@@ -115,7 +115,7 @@ func (d *Daemon) conversationProcess(ctx context.Context, request domain.RunnerW
 				var execution runtime.Sandbox
 				execution, err = d.workspaceExecutionSandbox(envCtx, sb, request)
 				if err == nil {
-					_, err = runtime.EnsureWorkspacePreparation(envCtx, execution, *request.Workflow, request.Repositories, nil)
+					_, err = runtime.EnsureWorkspacePreparation(envCtx, execution, *request.Workflow, request.Repositories, nil, d.bindWorkspacePreparation(workspace, request))
 				}
 			}
 			if err != nil {

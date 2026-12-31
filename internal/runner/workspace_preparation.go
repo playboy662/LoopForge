@@ -121,7 +121,7 @@ func (d *Daemon) prepareRunnerWorkspace(ctx context.Context, root string, reques
 	if err != nil {
 		return runnerWorkspaceError(err)
 	}
-	status, err := runtime.EnsureWorkspacePreparation(checkoutCtx, execution, *request.Workflow, request.Repositories, nil)
+	status, err := runtime.EnsureWorkspacePreparation(checkoutCtx, execution, *request.Workflow, request.Repositories, nil, d.bindWorkspacePreparation(root, request))
 	if err != nil {
 		return domain.RunnerWorkspaceResponse{Status: 409, Error: err.Error()}
 	}
@@ -168,7 +168,7 @@ func (d *Daemon) handleRunnerWorkspaceTerminal(ctx context.Context, root, scope 
 		release()
 		return runtime.TerminalResult{}, err
 	}
-	if _, err = runtime.EnsureWorkspacePreparation(checkoutCtx, execution, *request.Workflow, request.Repositories, nil); err != nil {
+	if _, err = runtime.EnsureWorkspacePreparation(checkoutCtx, execution, *request.Workflow, request.Repositories, nil, d.bindWorkspacePreparation(root, request)); err != nil {
 		release()
 		return runtime.TerminalResult{}, err
 	}
@@ -186,6 +186,35 @@ func (d *Daemon) handleRunnerWorkspaceTerminal(ctx context.Context, root, scope 
 		release()
 	}
 	return result, err
+}
+
+func (d *Daemon) bindWorkspacePreparation(root string, request domain.RunnerWorkspaceRequest) func(context.Context, domain.WorkflowNode, string) (string, error) {
+	return func(ctx context.Context, node domain.WorkflowNode, command string) (string, error) {
+		binding, ok := request.PreparationBindings[node.ID]
+		if !ok {
+			// Old control planes did not send contexts. Retain their input-free
+			// recipes, but never replay declared inputs without their binding.
+			if len(request.Workflow.Inputs) > 0 {
+				return "", fmt.Errorf("重建脚本缺少冻结输入上下文")
+			}
+			return command, nil
+		}
+		inv := &domain.RunnerInvocation{Inputs: binding.Inputs, StaleInputs: binding.StaleInputs}
+		err := prepareInvocationWorkspace(root, inv, func(input domain.RunnerInputFile) error {
+			return retryTaskTransfer(ctx, func() error {
+				body, err := d.client.openPreparationInput(ctx, request.RunID, node.ID, input.Path)
+				if err != nil {
+					return err
+				}
+				defer body.Close()
+				return runtime.WriteArtifactInput(root, input.Path, input.SHA256, body)
+			})
+		})
+		if err != nil {
+			return "", err
+		}
+		return binding.ScriptContext + command, nil
+	}
 }
 
 // Preparation uses the same closed Git/MCP credential bindings as a workflow

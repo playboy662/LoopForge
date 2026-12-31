@@ -5,6 +5,7 @@ import (
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"context"
+	"encoding/json"
 	"errors"
 
 	"maps"
@@ -15,6 +16,283 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestWorkspaceRebuildRestoresFrozenScriptInputs(t *testing.T) {
+	e, run := workspaceRebuildInputFixture(t)
+	before, _ := e.repo.RunProgress(run.ID)
+	beforeJSON, _ := json.Marshal(before.Nodes)
+	state, err := e.EnsureWorkspaceReady(t.Context(), run.ID)
+	if err != nil || state.Status != "ready" {
+		t.Fatalf("rebuild lost frozen input: %+v %v", state, err)
+	}
+	data, err := os.ReadFile(filepath.Join(e.RunWorkspace(run.ID), "restored.txt"))
+	if err != nil || string(data) != "frozen" {
+		t.Fatal(string(data), err)
+	}
+	after, _ := e.repo.RunProgress(run.ID)
+	afterJSON, _ := json.Marshal(after.Nodes)
+	if string(beforeJSON) != string(afterJSON) {
+		t.Fatal("rebuild changed approval or node history")
+	}
+}
+
+func workspaceRebuildInputFixture(t *testing.T) (*Engine, domain.Run) {
+	t.Helper()
+	e, source, workflow, ec := configuredInputFixture(t)
+	e.sandboxes = runtime.NewManager(t.TempDir())
+	bindings, err := e.resolveWorkflowInputs(t.Context(), workflow, ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow.SandboxProfileID = "test-native"
+	workflow.Nodes = []domain.WorkflowNode{{ID: "restore", Name: "恢复原件", Type: "script", ScriptLanguage: "python", RunOnWorkspaceRebuild: true, Script: `import os,json,hashlib,pathlib
+item=json.loads(os.environ['AGENTFLOW_INPUTS_JSON'])['build'][0]
+assert item['sourceRunId']=='source-input-run'
+body=pathlib.Path(item['path']).read_bytes()
+assert hashlib.sha256(body).hexdigest()==item['sha256']
+assert body==bytes([0,255,42])*50000
+assert len(json.loads(os.environ['AGENTFLOW_ARTIFACTS_JSON']))==1
+assert os.environ['AGENTFLOW_NODE_ID']=='restore'
+pathlib.Path('restored.txt').write_text('frozen')`}}
+	run := domain.Run{ID: "rebuild-input-run", WorkflowID: workflow.ID, WorkflowSnapshot: workflow, Status: "succeeded", ExecutionContext: ec, Nodes: map[string]*domain.NodeRun{"restore": {NodeID: "restore", Status: "succeeded", Attempt: 1}, "approval": {NodeID: "approval", Status: "succeeded", Attempt: 1, Output: "approved"}}}
+	run.ExecutionContext.WorkflowInputs = bindings
+	seedWorkflowInputs(&run)
+	if err = e.repo.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.repo.DeleteRun(source.ID); err != nil {
+		t.Fatal(err)
+	}
+	run, _ = e.repo.RunProgress(run.ID)
+	return e, run
+}
+
+func TestWorkspaceRebuildRejectsInvalidFrozenInputs(t *testing.T) {
+	for _, scenario := range []string{"missing", "duplicate", "digest", "binding", "undeclared-node", "input-revision", "review-missing", "review-changed", "source-node", "source-name", "source-id", "source-attempt", "empty-digest", "invalid-digest"} {
+		t.Run(scenario, func(t *testing.T) {
+			e, run := workspaceRebuildInputFixture(t)
+			path := artifactInputRelPath(run, run.Artifacts[0])
+			if _, err := WorkspacePreparationInput(run, "restore", path); err != nil {
+				t.Fatalf("valid baseline input rejected: %v", err)
+			}
+			if strings.HasPrefix(scenario, "review-") {
+				run.WorkflowSnapshot.Inputs[0].ApprovalNodeID = "source-review"
+				run.ExecutionContext.WorkflowInputs[0].ReviewDigest = strings.Repeat("a", 64)
+			}
+			if scenario == "input-revision" || strings.HasPrefix(scenario, "review-") {
+				run.ExecutionContext.InputRevision = inputRevision(run.WorkflowSnapshot, run.ExecutionContext, run.ExecutionContext.WorkflowInputs)
+			}
+			before, _ := json.Marshal(run.Nodes)
+			switch scenario {
+			case "missing":
+				run.Artifacts = nil
+			case "duplicate":
+				a := run.Artifacts[0]
+				a.ID += "-duplicate"
+				run.Artifacts = append(run.Artifacts, a)
+			case "digest":
+				run.Artifacts[0].SHA256 = strings.Repeat("0", 64)
+			case "binding":
+				run.ExecutionContext.WorkflowInputs = append(run.ExecutionContext.WorkflowInputs, run.ExecutionContext.WorkflowInputs[0])
+			case "undeclared-node":
+				run.Nodes["restore"].Status = "pending"
+			case "input-revision":
+				run.ExecutionContext.InputRevision = strings.Repeat("0", 64)
+			case "review-missing":
+				run.ExecutionContext.WorkflowInputs[0].ReviewDigest = ""
+			case "review-changed":
+				run.ExecutionContext.WorkflowInputs[0].ReviewDigest = strings.Repeat("b", 64)
+			case "source-node":
+				run.ExecutionContext.WorkflowInputs[0].Files[0].NodeID = "other-node"
+			case "source-name":
+				run.ExecutionContext.WorkflowInputs[0].Files[0].Name = "other-original"
+			case "source-id":
+				run.ExecutionContext.WorkflowInputs[0].Files[0].SourceID = ""
+			case "source-attempt":
+				run.ExecutionContext.WorkflowInputs[0].Files[0].Attempt = 0
+			case "empty-digest":
+				run.ExecutionContext.WorkflowInputs[0].Files[0].SHA256 = ""
+				run.Artifacts[0].SHA256 = ""
+			case "invalid-digest":
+				run.ExecutionContext.WorkflowInputs[0].Files[0].SHA256 = strings.Repeat("z", 64)
+				run.Artifacts[0].SHA256 = strings.Repeat("z", 64)
+			}
+			if _, err := WorkspacePreparationInput(run, "restore", path); err == nil {
+				t.Fatal("invalid frozen input allowed")
+			}
+			after, _ := e.repo.RunProgress(run.ID)
+			current, _ := json.Marshal(after.Nodes)
+			if string(before) != string(current) {
+				t.Fatal("input rejection changed approval")
+			}
+		})
+	}
+}
+
+func TestWorkspaceRebuildConversationRequestBindsOnlyItsFrozenInputs(t *testing.T) {
+	e, run := workspaceRebuildInputFixture(t)
+	machine := cvERunner(t, e, "rebuild-conversation", domain.RunnerStatusOnline)
+	run.ExecutionContext.ExecutionMode = domain.ExecutionModeRunner
+	run.ExecutionContext.ExecutionRunnerID = machine.ID
+	run.ExecutionContext.RunnerWorkspaceLayout = domain.RunnerWorkspaceLayoutShared
+	for _, operation := range []string{domain.RunnerWorkspaceOperationPrepare, domain.RunnerWorkspaceOperationConversationCLI} {
+		machine.RunnerVersion = domain.RunnerVersionPreparationInputs
+		if err := e.repo.PutRunner(machine); err != nil {
+			t.Fatal(err)
+		}
+		request, err := e.preparedWorkspaceRequest(run, domain.RunnerWorkspaceRequest{Operation: operation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, ok := request.PreparationBindings["restore"]
+		if !ok || len(binding.Inputs) != 1 || !strings.Contains(binding.ScriptContext, "source-input-run") {
+			t.Fatalf("%s lost the frozen replay binding: %+v", operation, request.PreparationBindings)
+		}
+		machine.RunnerVersion = domain.RunnerVersionCodexPrepare
+		if err := e.repo.PutRunner(machine); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = e.preparedWorkspaceRequest(run, domain.RunnerWorkspaceRequest{Operation: operation}); err == nil {
+			t.Fatalf("%s allowed input replay on an old runner", operation)
+		}
+	}
+	request, err := e.preparedWorkspaceRequest(run, domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationPreparationStatus})
+	if err != nil || len(request.PreparationBindings) != 0 {
+		t.Fatal("status exposed input bindings", err)
+	}
+}
+
+func TestWorkspaceRebuildKeepsLegacyBindingsAndStorageOnlyRevision(t *testing.T) {
+	_, run := workspaceRebuildInputFixture(t)
+	for _, frozenRevision := range []bool{false, true} {
+		if frozenRevision {
+			run.ExecutionContext.InputRevision = inputRevision(run.WorkflowSnapshot, run.ExecutionContext, run.ExecutionContext.WorkflowInputs)
+		}
+		run.ExecutionContext.WorkflowInputs[0].Revision++
+		if _, _, err := workspacePreparationInputs(run, run.WorkflowSnapshot.Nodes[0]); err != nil {
+			t.Fatalf("valid legacy or storage-only revision rejected: %v", err)
+		}
+	}
+}
+
+func TestWorkspaceRebuildBindsOnlyDeclaredUpstream(t *testing.T) {
+	_, run := workspaceRebuildInputFixture(t)
+	old := newArtifact(run.ID, "upstream", 1, "old-round", "old.md", "text/markdown", []byte("old"))
+	run.Artifacts = append(run.Artifacts, old)
+	run.WorkflowSnapshot.Nodes = append(run.WorkflowSnapshot.Nodes, domain.WorkflowNode{ID: "upstream", Type: "script"}, domain.WorkflowNode{ID: "private", Type: "script"})
+	run.WorkflowSnapshot.Edges = append(run.WorkflowSnapshot.Edges, domain.WorkflowEdge{Source: "upstream", Target: "restore"})
+	run.Nodes["upstream"] = &domain.NodeRun{NodeID: "upstream", Status: "succeeded", Attempt: 2}
+	run.Nodes["private"] = &domain.NodeRun{NodeID: "private", Status: "succeeded", Attempt: 1}
+	run.Artifacts = append(run.Artifacts, newArtifact(run.ID, "private", 1, "secret", "secret.txt", "text/plain", []byte("private")))
+	files, _, err := workspacePreparationInputs(run, run.WorkflowSnapshot.Nodes[0])
+	if err != nil || len(files) != 1 || files[0].ArtifactID != run.Artifacts[0].ID {
+		t.Fatal("unrelated material was selected", files, err)
+	}
+	if _, err := WorkspacePreparationInput(run, "restore", artifactInputRelPath(run, run.Artifacts[2])); err == nil {
+		t.Fatal("unrelated material exposed")
+	}
+}
+
+func TestWorkspaceRebuildAfterLocalFormalApproval(t *testing.T) {
+	fixture, source, w, ec := configuredInputFixture(t)
+	e := New(fixture.repo, runtime.NewManager(t.TempDir()))
+	if err := e.repo.PutWorkflow(source.WorkflowSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.repo.PublishWorkflow(source.WorkflowID); err != nil {
+		t.Fatal(err)
+	}
+	w.SandboxProfileID, w.RepositoryPolicy = "rebuild-private-native", "optional"
+	if err := e.repo.PutSandbox(domain.SandboxProfile{ID: w.SandboxProfileID, Name: "Private rebuild fixture", ProjectID: "platform", Driver: domain.SandboxDriverNative}); err != nil {
+		t.Fatal(err)
+	}
+	w.Nodes = []domain.WorkflowNode{{ID: "restore", Name: "恢复输入", Type: "script", ScriptLanguage: "python", RunOnWorkspaceRebuild: true,
+		Script: `import os,json,hashlib,pathlib
+f=json.loads(os.environ['AGENTFLOW_INPUTS_JSON'])['build'][0]
+b=pathlib.Path(f['path']).read_bytes()
+assert hashlib.sha256(b).hexdigest()==f['sha256']
+pathlib.Path('review.md').write_text(f['sourceRunId'])`,
+		ArtifactOutputs: []domain.ArtifactContract{{Name: "review", Path: "review.md", MediaType: "text/markdown", Required: true}}},
+		{ID: "approval", Name: "原件审核", Type: "approval", ReviewSource: "restore", ReviewDocuments: []domain.WorkflowArtifactRef{{NodeID: "restore", Name: "review"}}, Approvers: &domain.NodeApprovers{Roles: []string{domain.ApproverRoleResponsible}}}}
+	w.Nodes = append(w.Nodes, domain.WorkflowNode{ID: "hold", Name: "保留隔离工作区", Type: "approval"})
+	w.Edges = []domain.WorkflowEdge{{Source: "restore", Target: "approval", When: "success"}, {Source: "approval", Target: "hold", When: "success"}}
+	if err := e.repo.PutWorkflow(w); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.repo.PublishWorkflow(w.ID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.StartWithExecutionContext(w.ID, "isolated approval recovery", domain.RepositoryContext{}, ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Cancel(run.ID) })
+	waitFor(t, e.repo, run.ID, "waiting")
+	run, _ = e.repo.RunProgress(run.ID)
+	batch := run.Nodes["restore"].ReviewBatch
+	if batch == nil {
+		t.Fatal(run.Nodes)
+	}
+	if err = e.ApproveBy(1, run.ID, "approval", "approved fixture", NodeExpectation{NodeID: "approval", Status: "waiting_approval", Attempt: 1, Review: &domain.ReviewChoice{Digest: batch.Digest, Files: batch.Files}}); err != nil {
+		t.Fatal(err)
+	}
+	run = waitConfiguredBundle(t, e, run, "hold")
+	before, _ := json.Marshal(run.Nodes)
+	root := e.RunWorkspace(run.ID)
+	archive, err := runtime.CreateWorkspaceCheckpoint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.releaseRunEnvironment(run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.RestoreWorkspaceCheckpoint(root, archive); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(root, "review.md")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if state, err := e.EnsureWorkspaceReady(t.Context(), run.ID); err != nil || state.Status != "ready" {
+		t.Fatal(state, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "review.md")); err != nil || string(data) != "source-input-run" {
+		t.Fatal(string(data), err)
+	}
+	after, _ := e.repo.RunProgress(run.ID)
+	encoded, _ := json.Marshal(after.Nodes)
+	if string(before) != string(encoded) || !after.Nodes["restore"].ReviewBatch.Accepted {
+		t.Fatal("rebuild changed accepted review")
+	}
+	// Opening a conversation is also a cold workspace reconstruction entry.
+	if err = e.releaseRunEnvironment(run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.RestoreWorkspaceCheckpoint(root, archive); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(root, "review.md")); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := e.AcquireConversationCLI(t.Context(), run.ID, t.TempDir())
+	if err != nil {
+		t.Fatal("conversation cold replay:", err)
+	}
+	release()
+	if data, err := os.ReadFile(filepath.Join(root, "review.md")); err != nil || string(data) != "source-input-run" {
+		t.Fatal(string(data), err)
+	}
+	after, _ = e.repo.RunProgress(run.ID)
+	encoded, _ = json.Marshal(after.Nodes)
+	if string(before) != string(encoded) {
+		t.Fatal("conversation rebuild changed accepted review")
+	}
+}
 
 func preparationWorkflow() domain.WorkflowDefinition {
 	return domain.WorkflowDefinition{ID: "workspace-preparation", Name: "Workspace preparation", ProjectID: "platform", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{

@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -145,7 +147,144 @@ func (e *Engine) prepareLocalEnvironment(ctx context.Context, run domain.Run, en
 			return runtime.WorkspacePreparationStatus{Status: "failed", Error: err.Error(), Steps: []runtime.WorkspacePreparationStep{}}, err
 		}
 	}
-	return runtime.EnsureWorkspacePreparation(e.withSSHKnownHosts(ctx), env.sandbox, workspacePreparationPlan(run), run.RepositoryContexts(), e.preparationSink(run.ID))
+	return runtime.EnsureWorkspacePreparation(e.withSSHKnownHosts(ctx), env.sandbox, workspacePreparationPlan(run), run.RepositoryContexts(), e.preparationSink(run.ID), func(ctx context.Context, node domain.WorkflowNode, command string) (string, error) {
+		files, stale, err := workspacePreparationInputs(run, node)
+		if err != nil {
+			return "", err
+		}
+		if err := runtime.RemoveArtifactInputs(env.Workspace(), stale); err != nil {
+			return "", err
+		}
+		for _, file := range files {
+			if file.ArtifactID == "" {
+				err = runtime.WriteArtifactInput(env.Workspace(), file.Path, file.SHA256, strings.NewReader(file.Content))
+			} else {
+				var body io.ReadCloser
+				_, body, err = e.repo.OpenArtifactContent(ctx, run.ID, file.ArtifactID)
+				if err == nil {
+					err = runtime.WriteArtifactInput(env.Workspace(), file.Path, file.SHA256, body)
+					body.Close()
+				}
+			}
+			if err != nil {
+				return "", fmt.Errorf("恢复脚本输入 %s：%w", file.Path, err)
+			}
+		}
+		return e.bindScriptContext(run, node.ID, command), nil
+	})
+}
+
+// Rebuild reads the consumer's immutable copies, never resolving a newer source
+// run or applying repository patches as a side effect of input materialization.
+func workspacePreparationInputs(run domain.Run, node domain.WorkflowNode) ([]domain.RunnerInputFile, []string, error) {
+	if err := domain.ValidateWorkflowInputs(run.WorkflowSnapshot); err != nil {
+		return nil, nil, errWorkflowInput
+	}
+	// Older runs have no fingerprint. Keep their frozen copies usable, but
+	// never resolve a new source or ignore a fingerprint that was recorded.
+	if revision := run.ExecutionContext.InputRevision; revision != "" && revision != inputRevision(run.WorkflowSnapshot, run.ExecutionContext, run.ExecutionContext.WorkflowInputs) {
+		return nil, nil, errWorkflowInput
+	}
+	if err := validateSOPHandoffArtifacts(run); err != nil {
+		return nil, nil, err
+	}
+	_, selected, _ := selectArtifactInputs(run.WorkflowSnapshot, node, run)
+	if len(run.ExecutionContext.WorkflowInputs) != len(run.WorkflowSnapshot.Inputs) {
+		return nil, nil, errWorkflowInput
+	}
+	boundIDs := map[string]bool{}
+	for _, declaration := range run.WorkflowSnapshot.Inputs {
+		var binding *domain.WorkflowInputBinding
+		for i := range run.ExecutionContext.WorkflowInputs {
+			candidate := &run.ExecutionContext.WorkflowInputs[i]
+			if candidate.Name != declaration.Name {
+				continue
+			}
+			if binding != nil {
+				return nil, nil, errWorkflowInput
+			}
+			binding = candidate
+		}
+		if binding == nil || len(binding.Files) == 0 || binding.RunID == "" || binding.WorkflowID != declaration.WorkflowID {
+			return nil, nil, errWorkflowInput
+		}
+		if declaration.ApprovalNodeID != "" {
+			digest, err := hex.DecodeString(binding.ReviewDigest)
+			if err != nil || len(digest) != 32 {
+				return nil, nil, errWorkflowInput
+			}
+		}
+		seen := map[string]bool{}
+		for _, file := range binding.Files {
+			digest, err := hex.DecodeString(file.SHA256)
+			if file.SourceID == "" || file.TargetID == "" || seen[file.As] || boundIDs[file.TargetID] || file.Attempt < 1 || file.Size < 0 || file.Size > domain.MaxSOPArtifactBytes || err != nil || len(digest) != 32 {
+				return nil, nil, errWorkflowInput
+			}
+			seen[file.As] = true
+			declared := false
+			for _, wanted := range declaration.Artifacts {
+				if wanted.As == file.As && wanted.NodeID == file.NodeID && wanted.Name == file.Name {
+					declared = true
+				}
+			}
+			if !declared {
+				return nil, nil, errWorkflowInput
+			}
+			boundIDs[file.TargetID] = true
+			count := 0
+			for _, artifact := range run.Artifacts {
+				if artifact.NodeID != domain.WorkflowInputNode(binding.Name) || artifact.Name != file.As || run.ArtifactIsStale(artifact) {
+					continue
+				}
+				count++
+				if artifact.ID != file.TargetID || artifact.RunID != run.ID || artifact.RepositoryDir != "" || artifact.Path != file.Path || artifact.MediaType != file.MediaType || artifact.SHA256 != file.SHA256 || artifact.Size != file.Size {
+					return nil, nil, errWorkflowInput
+				}
+			}
+			if count != 1 {
+				return nil, nil, errWorkflowInput
+			}
+			found := false
+			for _, artifact := range selected {
+				if artifact.ID == file.TargetID {
+					found = true
+				}
+			}
+			if !found {
+				return nil, nil, errWorkflowInput
+			}
+		}
+	}
+	for _, artifact := range selected {
+		for _, declaration := range run.WorkflowSnapshot.Inputs {
+			if artifact.NodeID == domain.WorkflowInputNode(declaration.Name) && !boundIDs[artifact.ID] {
+				return nil, nil, errWorkflowInput
+			}
+		}
+	}
+	_, files, stale := runnerArtifactInputs(run.WorkflowSnapshot, node, run, true)
+	return files, stale, nil
+}
+
+// WorkspacePreparationInput authorizes a single streamed file using the same
+// frozen declaration as the replay. The HTTP caller additionally checks the
+// authenticated runner assignment; no task lease is weakened or fabricated.
+func WorkspacePreparationInput(run domain.Run, nodeID, path string) (domain.RunnerInputFile, error) {
+	for _, node := range runtime.PreparationNodes(workspacePreparationPlan(run)) {
+		if node.ID != nodeID {
+			continue
+		}
+		files, _, err := workspacePreparationInputs(run, node)
+		if err != nil {
+			return domain.RunnerInputFile{}, err
+		}
+		for _, file := range files {
+			if file.Path == path && file.ArtifactID != "" {
+				return file, nil
+			}
+		}
+	}
+	return domain.RunnerInputFile{}, fmt.Errorf("file is not an input of this preparation node")
 }
 
 func (e *Engine) preparedWorkspaceRequest(run domain.Run, request domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceRequest, error) {
@@ -192,6 +331,22 @@ func (e *Engine) preparedWorkspaceRequest(run domain.Run, request domain.RunnerW
 		}
 	}
 	request.Workflow = &wf
+	request.PreparationBindings = nil
+	terminalOpen := request.Operation == domain.RunnerWorkspaceOperationTerminal && request.Terminal != nil && request.Terminal.Operation == "open"
+	if request.Operation == domain.RunnerWorkspaceOperationPrepare || request.Operation == domain.RunnerWorkspaceOperationConversationCLI || terminalOpen {
+		nodes := runtime.PreparationNodes(wf)
+		request.PreparationBindings = make(map[string]domain.WorkspacePreparationBinding, len(nodes))
+		for _, node := range nodes {
+			files, stale, err := workspacePreparationInputs(run, node)
+			if err != nil {
+				return request, err
+			}
+			if runnerID != "" && len(files) > 0 && !runner.SupportsPreparationInputs() {
+				return request, fmt.Errorf("执行机器需升级至 %s 才能恢复脚本输入", domain.RunnerVersionPreparationInputs)
+			}
+			request.PreparationBindings[node.ID] = domain.WorkspacePreparationBinding{ScriptContext: e.bindScriptContext(run, node.ID, ""), Inputs: files, StaleInputs: stale}
+		}
+	}
 	request.Repositories = run.RepositoryContexts()
 	credentials := e.resolveRunCredentials(run)
 	invocation := &domain.RunnerInvocation{}
@@ -206,7 +361,6 @@ func (e *Engine) preparedWorkspaceRequest(run domain.Run, request domain.RunnerW
 	// can also resolve its own credentials from the shared store.
 	request.TerminalGitSSHKeys = nil
 	request.TerminalGitHTTPCredentials = nil
-	terminalOpen := request.Operation == domain.RunnerWorkspaceOperationTerminal && request.Terminal != nil && request.Terminal.Operation == "open"
 	if runnerID != "" && (request.Operation == domain.RunnerWorkspaceOperationPrepare || terminalOpen) {
 		invocation.GitHTTPCredentials = runner.FilterGitHTTPCredentials(credentials.GitHTTPCredentials)
 		if len(invocation.GitSSHRemotes()) > 0 {

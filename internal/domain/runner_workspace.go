@@ -82,6 +82,15 @@ type CodexSandboxResult struct {
 const RunnerVersionCodexProbe = "0.13.13"
 const RunnerVersionCodexPrepare = "0.13.15"
 
+// RunnerVersionPreparationInputs restores the frozen inputs of replayed scripts.
+const RunnerVersionPreparationInputs = "0.13.17"
+
+type WorkspacePreparationBinding struct {
+	ScriptContext string            `json:"scriptContext"`
+	Inputs        []RunnerInputFile `json:"inputs,omitempty"`
+	StaleInputs   []string          `json:"staleInputs,omitempty"`
+}
+
 func (r Runner) SupportsCodexPrepare() bool {
 	return versionAtLeast(r.RunnerVersion, RunnerVersionCodexPrepare)
 }
@@ -115,18 +124,19 @@ type RunnerWorkspaceRequest struct {
 	RefreshCleanRepositories bool `json:"refreshCleanRepositories,omitempty"`
 	// Sandbox and Workflow are resolved exclusively from the frozen run by the
 	// control plane. A terminal must never silently substitute a host shell.
-	PreparationNodeID     string                    `json:"preparationNodeId,omitempty"`
-	PreparationOutput     string                    `json:"preparationOutput,omitempty"`
-	PreparationInvocation *RunnerInvocation         `json:"preparationInvocation,omitempty"`
-	Sandbox               *RunnerSandboxSpec        `json:"sandbox,omitempty"`
-	Workflow              *WorkflowDefinition       `json:"workflow,omitempty"`
-	ArtifactFiles         []WorkspaceArtifactFile   `json:"artifactFiles,omitempty"`
-	CheckpointLease       string                    `json:"checkpointLease,omitempty"`
-	Checkpoint            []byte                    `json:"checkpoint,omitempty"`
-	Terminal              *WorkspaceTerminalRequest `json:"terminal,omitempty"`
-	TerminalOwner         int64                     `json:"terminalOwner,omitempty"`
-	TerminalGitSSHKeys    map[string]string         `json:"terminalGitSshKeys,omitempty"`
-	GitSSHKnownHosts      *GitSSHKnownHosts         `json:"gitSshKnownHosts,omitempty"`
+	PreparationNodeID     string                                 `json:"preparationNodeId,omitempty"`
+	PreparationOutput     string                                 `json:"preparationOutput,omitempty"`
+	PreparationInvocation *RunnerInvocation                      `json:"preparationInvocation,omitempty"`
+	PreparationBindings   map[string]WorkspacePreparationBinding `json:"preparationBindings,omitempty"`
+	Sandbox               *RunnerSandboxSpec                     `json:"sandbox,omitempty"`
+	Workflow              *WorkflowDefinition                    `json:"workflow,omitempty"`
+	ArtifactFiles         []WorkspaceArtifactFile                `json:"artifactFiles,omitempty"`
+	CheckpointLease       string                                 `json:"checkpointLease,omitempty"`
+	Checkpoint            []byte                                 `json:"checkpoint,omitempty"`
+	Terminal              *WorkspaceTerminalRequest              `json:"terminal,omitempty"`
+	TerminalOwner         int64                                  `json:"terminalOwner,omitempty"`
+	TerminalGitSSHKeys    map[string]string                      `json:"terminalGitSshKeys,omitempty"`
+	GitSSHKnownHosts      *GitSSHKnownHosts                      `json:"gitSshKnownHosts,omitempty"`
 	// TerminalGitHTTPCredentials belongs to TerminalOwner and is sent only on open.
 	TerminalGitHTTPCredentials map[string]GitHTTPExecutionCredential `json:"terminalGitHttpCredentials,omitempty"`
 	PreviewService             *WorkspacePreviewServiceRequest       `json:"previewService,omitempty"`

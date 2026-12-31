@@ -311,6 +311,45 @@ func TestDualRepoMergeChecksAllReviewedTargetsBeforeAnyPush(t *testing.T) {
 				}
 				t.Logf("independent remote %d: changed=%v expected=%v source-preserved=%v", i, changed, wantChanged, strings.TrimSpace(string(source)) == remote.Source)
 			}
+			if name == "remote-reject-second" {
+				// Retry only the isolated fixture. The existing write preflight
+				// blocks this partial state before the merge script; neither
+				// repository may receive a duplicate push on repeated retries.
+				if err := os.Remove(filepath.Join(fixture.Remotes[1].Path, "hooks", "pre-receive")); err != nil {
+					t.Fatal(err)
+				}
+				for _, remote := range fixture.Remotes {
+					hook := filepath.Join(remote.Path, "hooks", "post-receive")
+					if err := os.WriteFile(hook, []byte("#!/bin/sh\necho push >> "+shellSingleQuote(filepath.Join(remote.Path, "resume-pushes"))+"\n"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				first, err := exec.Command("git", "-C", fixture.Remotes[0].Path, "rev-parse", fixture.Remotes[0].Branch).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for attempt := 0; attempt < 2; attempt++ {
+					output, err := executeForTargets(run, node.ExecutionScope, func(target executionTarget) (string, error) {
+						cmd := exec.Command("sh", "-c", e.bindScriptContext(run, node.ID, bindExecutionTarget(command, target)))
+						cmd.Dir, cmd.Env = workspace, env
+						out, err := cmd.CombinedOutput()
+						return string(out), err
+					})
+					if err == nil || !strings.Contains(output, "Git写入授权预检失败") {
+						t.Fatal("unexpected partial retry outcome", err, output)
+					}
+				}
+				after, err := exec.Command("git", "-C", fixture.Remotes[0].Path, "rev-parse", fixture.Remotes[0].Branch).Output()
+				if err != nil || string(first) != string(after) {
+					t.Fatal("first repository committed twice", err)
+				}
+				for i, remote := range fixture.Remotes {
+					pushes, _ := os.ReadFile(filepath.Join(remote.Path, "resume-pushes"))
+					if got, want := strings.Count(string(pushes), "push\n"), 0; got != want {
+						t.Fatalf("repository %d pushed %d times during resume, want %d", i, got, want)
+					}
+				}
+			}
 		})
 	}
 }

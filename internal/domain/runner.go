@@ -431,6 +431,10 @@ func (r Runner) SupportsWorkspacePreparation() bool {
 	return versionAtLeast(r.RunnerVersion, RunnerVersionWorkspacePreparation)
 }
 
+func (r Runner) SupportsPreparationInputs() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionPreparationInputs)
+}
+
 // SupportsWorkspaceOwnerPreparation prevents older runners from ignoring the
 // checkout owner and preparing a child run in the wrong directory.
 func (r Runner) SupportsWorkspaceOwnerPreparation() bool {
