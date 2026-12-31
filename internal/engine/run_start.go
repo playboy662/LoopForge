@@ -378,6 +378,20 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	}
 	if autoAssign {
 		err = e.submitAutoAssignRun(r, candidates)
+	} else if !workspace && parent.ID != "" {
+		// Retry only this new child's admission after MySQL has rolled back
+		// error 1213. Keep its identity and frozen inputs; publish and execute
+		// only after one complete PutRun transaction succeeds.
+		err = repo.RetryDeadlock(func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			err := e.repo.PutRun(r)
+			if err != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		})
 	} else {
 		err = e.repo.PutRun(r)
 	}
