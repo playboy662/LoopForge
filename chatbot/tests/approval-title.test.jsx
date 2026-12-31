@@ -44,6 +44,49 @@ test('missing names fall back without IDs or empty separators',()=>{
   render(<RunAlerts runs={[item]} user={{id:1}} readOnly />);
   expect(screen.getAllByTitle('待确认')).toHaveLength(2);
 });
+
+test.each([
+  ['字典管理','run-alpha','issue-alpha','chat-alpha'],
+  ['仓库管理','run-beta','issue-beta','chat-beta'],
+])('conversation-origin approval uses the visible linked requirement without a list: %s', (title,id,issueId,chatId)=>{
+  const item=run({status:'available',kind:'conversation',id:chatId,projectId:'title-project',title:title+' · 新需求'});
+  item.id=id;
+  item.executionContext={issueId,projectId:'title-project'};
+  item.issueTarget={status:'available',kind:'issue',id:issueId,projectId:'title-project',title};
+  const before=JSON.stringify(item);
+  render(<RunAlerts runs={[item]} user={{id:1}} readOnly />);
+  expect(screen.getByTitle(title+'.测试用例审核')).toBeTruthy();
+  expect(screen.getByTitle(title+'.独立编写测试用例')).toBeTruthy();
+  expect(screen.queryByTitle(title+' · 新需求.测试用例审核')).toBeNull();
+  expect(JSON.stringify(item)).toBe(before);
+  expect(api).not.toHaveBeenCalled();
+});
+
+test.each([
+  {approvalOnly:true},
+  {executionContext:{issueId:'i'}},
+  {executionContext:{issueId:'i',projectId:'foreign'}},
+])('legacy source cannot bypass approval-only or project boundaries: %j', patch=>{
+  render(<RunAlerts runs={[{...run(),...patch}]} user={{id:1}} readOnly />);
+  expect(screen.getByTitle('测试用例审核')).toBeTruthy();
+  expect(screen.queryByTitle('字典管理.测试用例审核')).toBeNull();
+  expect(api).not.toHaveBeenCalled();
+});
+
+test.each([
+  {issueTarget:{...source,status:'unavailable'}},
+  {issueTarget:{...source,id:'other'}},
+  {issueTarget:{...source,projectId:'other'}},
+  {issueTarget:{...source,title:''}},
+  {issueTarget:source,sourceTarget:{...source,status:'unavailable'}},
+  {issueTarget:source,approvalOnly:true},
+])('linked requirement cannot bypass visibility or identity: %j', patch=>{
+  const item={...run({...source,kind:'conversation',id:'chat',title:'会话标题'}),...patch};
+  render(<RunAlerts runs={[item]} user={{id:1}} readOnly />);
+  expect(screen.getByTitle('测试用例审核')).toBeTruthy();
+  expect(screen.queryByTitle('字典管理.测试用例审核')).toBeNull();
+  expect(api).not.toHaveBeenCalled();
+});
 test('long untrusted titles are text, retain full content and do not duplicate prefixes',()=>{
   const title='<img onerror="bad()">'+'很长的需求'.repeat(80);
   const item=run({...source,title});
@@ -132,5 +175,31 @@ test.each(['zh','en'])('classic card and both detail titles preserve names while
       expect(host.querySelector('img')).toBeNull();
     }
     expect(w.api).not.toHaveBeenCalled();
+  } finally {dom.window.close();}
+});
+
+test.each(['zh','en'])('linked requirement stays current across classic titles, empty lists and lost access (%s)',lang=>{
+  const dom=new JSDOM(`<html data-lang="${lang}"><body><main></main></body></html>`,{url:'https://example.test/',runScripts:'outside-only'});
+  try {
+    const w=dom.window;
+    const read=name=>readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),'../../web',name),'utf8');
+    for (const file of ['i18n-en.js','i18n.js','app/approval-title.js']) w.eval(read(file));
+    w.state={data:{issues:[{id:'i',projectId:'p',title:'旧缓存'}]}};
+    w.issueIdForRun=(_id,r)=>r.executionContext.issueId;
+    const code=read('app/approvals.js'),tail=code.slice(code.indexOf('function approvalDisplayTitle('));
+    w.eval(tail.slice(0,/\nfunction /.exec(tail).index));
+    const item={executionContext:{issueId:'i',projectId:'p'},sourceTarget:{status:'available',kind:'conversation',id:'chat',projectId:'p',title:'会话 · 新需求'},issueTarget:{...source,title:'需求管理'}};
+    const node={id:'technical-approval',name:'技术负责人 · 确认表结构与技术设计'};
+    for(const issues of [w.state.data.issues,[]]) {
+      w.state.data.issues=issues;
+      const host=w.document.querySelector('main');
+      host.innerHTML='<b data-i18n-skip>'+w.approvalDisplayTitle(item,node)+'</b>';
+      w.lfTranslateRoot?.(host);
+      expect(host.textContent).toBe('需求管理.'+node.name);
+    }
+    item.issueTarget.title='<img src=x onerror="bad()">'+'名称'.repeat(100);
+    expect(w.approvalDisplayTitle(item,node)).toBe(item.issueTarget.title+'.'+node.name);
+    item.issueTarget={status:'unavailable'};
+    expect(w.approvalDisplayTitle(item,node)).toBe(node.name);
   } finally {dom.window.close();}
 });

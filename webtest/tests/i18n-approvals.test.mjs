@@ -156,7 +156,10 @@ test('gate reason without neighbours or LOOP name and waiting time read naturall
   assert.equal(out.lone, 'This LOOP has a human approval gate at this step, and a member with access needs to approve. Approving ends the run.');
   assert.equal(out.two, 'The LOOP “发布” has a human approval gate at this step: “构建”, “评审” are done, and a member with access needs to check the results and approve. Approving ends the run.');
   // Run detail: the step and rework target are the user's names, kept out of fragment translation.
-  assert.match(out.callout, /Step: <b data-i18n-data>门禁<\/b>/);
+  const title = new JSDOM(out.callout).window.document.querySelector('.callout-title');
+  assert.equal(title.textContent, '门禁');
+  assert.equal(title.title, '门禁');
+  assert.ok(title.hasAttribute('data-i18n-skip'));
   assert.match(out.callout, /data-i18n-data>Send back to “构建” and rerun downstream</);
   assert.deepEqual(JSON.parse(JSON.stringify(out.wait)), ['Just started waiting', 'Waiting 5 min', 'Waiting 1 hour', 'Waiting 3 hours', 'Waiting 1 day', 'Waiting 2 days']);
 });

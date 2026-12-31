@@ -47,8 +47,8 @@ function approvalDisplayTitle(run,node){
   const projectId=run?.executionContext?.projectId;
   // Source visibility is authoritative. Legacy runs can use the current issue
   // list, but neither approval-only runs nor a closed drawer supplies identity.
-  const issue=!run?.sourceTarget&&!run?.approvalOnly?(state.data.issues||[]).find(item=>
-    item?.id===issueId&&(!projectId||item.projectId===projectId)):null;
+  const issue=issueId&&projectId&&!run?.issueTarget&&!run?.sourceTarget&&!run?.approvalOnly?(state.data.issues||[]).find(item=>
+    item?.id===issueId&&item.projectId===projectId):null;
   const issueTitle=issue?.title!==issue?.id?issue?.title:'';
   const name=node?.name!==node?.id?node?.name:'';
   const workflow=run?.workflowSnapshot;

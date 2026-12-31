@@ -25,6 +25,7 @@ type Run struct {
 	ConversationResults []ConversationResult `json:"conversationResults,omitempty"`
 
 	SourceTarget       *RunSourceTarget   `json:"sourceTarget,omitempty"`
+	IssueTarget        *RunSourceTarget   `json:"issueTarget,omitempty"`
 	DiscardReviewIDs   []string           `json:"-"`
 	DiscardTransfer    string             `json:"-"`
 	Kind               string             `json:"kind,omitempty"`

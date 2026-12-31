@@ -57,12 +57,18 @@ func (d deps) sourceTargets(c *gin.Context, runs []domain.Run) []domain.Run {
 	for _, p := range d.repo.Projects() {
 		projects[p.ID] = p
 	}
-	user, _ := d.requestUser(c.Request, true)
+	user, hasUser := d.requestUser(c.Request, true)
 	var userID int64
 	if user != nil {
 		userID = user.ID
 	}
 	admin := d.isPlatformAdmin(c.Request)
+	// Same rules as projectReadAllowed, using this request's resolved identity
+	// and the project memberships already loaded above instead of SQL per row.
+	unrestrictedProjectRead := !authRequired() || admin || !hasUser
+	projectReadable := func(project domain.Project) bool {
+		return unrestrictedProjectRead || project.HasMember(userID)
+	}
 	readable := func(run domain.Run) bool {
 		pid := run.ExecutionContext.ProjectID
 		return runRecordReadable(run, projects[pid], pid, userID, admin)
@@ -70,6 +76,9 @@ func (d deps) sourceTargets(c *gin.Context, runs []domain.Run) []domain.Run {
 	roots := map[string]domain.Run{}
 	chats, issues := map[string]bool{}, map[string]bool{}
 	for _, run := range runs {
+		if id := run.ExecutionContext.IssueID; id != "" {
+			issues[id] = true
+		}
 		seen := map[string]bool{}
 		current, valid := run, true
 		for current.ExecutionContext.ParentRunID != "" {
@@ -108,6 +117,9 @@ func (d deps) sourceTargets(c *gin.Context, runs []domain.Run) []domain.Run {
 	issueTargets, _ := d.repo.IssueTargets(keys(issues))
 	for index := range runs {
 		runs[index].ConversationResults = nil
+		// This is a viewer-specific projection, not stored identity or a title
+		// inferred from the initiating conversation. Never reuse an older view.
+		runs[index].IssueTarget = &domain.RunSourceTarget{Status: "unavailable"}
 		target := &domain.RunSourceTarget{Status: "unrecorded"}
 		root, ok := roots[runs[index].ID]
 		if !ok {
@@ -129,7 +141,7 @@ func (d deps) sourceTargets(c *gin.Context, runs []domain.Run) []domain.Run {
 		case "issue":
 			issue, found := issueTargets[origin.ID]
 			project, exists := projects[pid]
-			if found && exists && project.ArchivedAt == nil && issue.ProjectID == pid && d.projectReadAllowed(c.Request, project) {
+			if found && exists && project.ArchivedAt == nil && issue.ProjectID == pid && projectReadable(project) {
 				key := fmt.Sprintf("%s-%d", project.Key, issue.Number)
 				if issue.Source == "gongfeng" || issue.Source == "github" {
 					key = fmt.Sprintf("#%d", issue.Number)
@@ -142,6 +154,14 @@ func (d deps) sourceTargets(c *gin.Context, runs []domain.Run) []domain.Run {
 			target = &domain.RunSourceTarget{Status: "available", Kind: "direct"}
 		}
 		runs[index].SourceTarget = target
+		ctx := runs[index].ExecutionContext
+		issue, found := issueTargets[ctx.IssueID]
+		project, exists := projects[ctx.ProjectID]
+		if target.Status == "available" && found && exists && project.ArchivedAt == nil &&
+			issue.ProjectID == ctx.ProjectID && projectReadable(project) &&
+			(target.Kind != "issue" || target.ID == issue.ID) {
+			runs[index].IssueTarget = &domain.RunSourceTarget{Status: "available", Kind: "issue", ID: issue.ID, Title: issue.Title, ProjectID: issue.ProjectID}
+		}
 		runs[index].ConversationResults = conversationResults(runs[index])
 	}
 	return runs

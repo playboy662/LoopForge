@@ -195,8 +195,8 @@ test('approval list sends context and removes the approved run after refreshing'
   `);
   await app.evaluate(`renderApprovals(true)`);
   const card = app.document.querySelector('#approvalList .ap-card');
-  assert.match(card.textContent, /交付 LOOP/);
-    assert.match(card.textContent, /待确认事项/);
+  assert.equal(card.querySelector('.ap-head b').textContent, '验收');
+  assert.match(card.textContent, /待确认事项/);
   assert.equal(card.querySelector('.approval-question li').textContent, '确认结果');
   assert.equal(card.querySelector('[data-review-artifact="prd"] span').textContent, 'product');
   assert.equal(card.querySelector('[data-review-artifact="ui"] span').textContent, 'prototype');
@@ -239,6 +239,42 @@ test('approval list sends context and removes the approved run after refreshing'
   app.document.querySelector('#confirmOkBtn').click();
   await app.evaluate(`window.__pauseRun`);
   assert.ok(app.router.calls.some(c => c.method === 'POST' && c.path === '/api/runs/approval-run/pause'));
+});
+
+test('approval titles require visible matching projects even with legacy cached names', async (t) => {
+  for (const lang of ['zh', 'en']) {
+    const app = await loadApp({lang});
+    t.after(app.close);
+    const node = {id:'title-node',name:'打开需求',type:'approval'};
+    const context = {projectId:'title-project',issueId:'title-issue'};
+    const source = {status:'available',kind:'issue',id:'title-issue',projectId:'title-project',title:'需求管理'};
+    const base = {id:'title-run',status:'waiting',executionContext:context,
+      workflowSnapshot:{id:'title-flow',name:'合成流程',nodes:[node]},nodes:{'title-node':{status:'waiting_approval'}}};
+    const cached = [{id:'title-issue',projectId:'title-project',title:'旧缓存'}];
+    const cases = [
+      [{sourceTarget:{...source,kind:'conversation',id:'title-chat',title:'会话原名'},issueTarget:source}, [], '需求管理.打开需求'],
+      [{sourceTarget:source}, cached, '需求管理.打开需求'],
+      [{sourceTarget:source,approvalOnly:true}, cached, '打开需求'],
+      [{sourceTarget:source,issueTarget:source,approvalOnly:true}, cached, '打开需求'],
+      [{sourceTarget:{status:'unavailable'}}, cached, '打开需求'],
+      [{sourceTarget:source,issueTarget:{status:'unavailable'}}, cached, '打开需求'],
+      [{sourceTarget:source,executionContext:{issueId:'title-issue'}}, cached, '打开需求'],
+      [{executionContext:{issueId:'title-issue'}}, cached, '打开需求'],
+      [{sourceTarget:source,executionContext:{...context,projectId:'foreign'}}, cached, '打开需求'],
+      [{}, [{...cached[0],projectId:'foreign'}], '打开需求'],
+      [{}, cached, '旧缓存.打开需求'],
+    ];
+    const requests = app.router.calls.length;
+    for (const [patch,issues,expected] of cases) {
+      app.evaluate(`state.data.issues=${JSON.stringify(issues)};state.activeRun=${JSON.stringify({...base,...patch})};state.data.runs=[state.activeRun];
+        document.querySelector('#approvalList').innerHTML=approvalCardHTML(state.activeRun)+approvalCalloutHTML(state.activeRun.workflowSnapshot.nodes[0],state.activeRun.nodes['title-node'],state.activeRun.workflowSnapshot.nodes,state.activeRun);`);
+      const card = app.document.querySelector('#approvalList');
+      assert.equal(card.querySelector('.ap-head b').textContent, expected, JSON.stringify({lang,patch}));
+      assert.equal(card.querySelector('.callout-title').textContent, expected);
+      assert.ok(card.querySelector('.callout-title').hasAttribute('data-i18n-skip'));
+    }
+    assert.equal(app.router.calls.length, requests, 'formatting must not request more data');
+  }
 });
 
 test('skip reasons keep route labels verbatim while naming upstream nodes', async (t) => {

@@ -206,8 +206,8 @@ test('a child gate uses the nearest linked issue, even before its parent details
     state.data.projects[0].key='QA';
     state.data.issues=[{id:'i',projectId:'project-1',number:64,title:'联动 <验收>'}];
     state.data.tasks=[{runId:'root',issueId:'i'}];
-    const child={id:'child',status:'waiting',executionContext:{parentRunId:'middle'},nodes:{gate:{status:'waiting_approval'}}};
-    const middle={id:'middle',executionContext:{parentRunId:'root'}};
+    const child={id:'child',status:'waiting',executionContext:{projectId:'project-1',parentRunId:'middle'},nodes:{gate:{status:'waiting_approval'}}};
+    const middle={id:'middle',executionContext:{projectId:'project-1',parentRunId:'root'}};
     state.data.runs=[child,middle];
     state.projectFilter='project-1';
     const visible=approvalItems().some(run=>run.id==='child');
@@ -218,13 +218,41 @@ test('a child gate uses the nearest linked issue, even before its parent details
     return {html,visible,linked,cycle,direct:issueIdForRun('child'),taskOnly:issueIdForRun('root')};
   })()`);
   assert.equal(result.linked, 'i');
-  assert.equal(result.visible, true, 'project scope must include a child whose project is known only through the issue');
+  assert.equal(result.visible, true, 'project scope must include a child linked to an issue in the same project');
   assert.match(result.html, /data-open-issue="i"/);
   assert.match(result.html, /QA-64/);
   assert.match(result.html, /联动 &lt;验收&gt;/);
+  const card = app.document.createElement('div');
+  card.innerHTML = result.html;
+  assert.equal(card.querySelector('.ap-head b').textContent, '联动 <验收>');
+  assert.equal(card.querySelector('验收'), null);
   assert.equal(result.cycle, null);
   assert.equal(result.direct, 'direct');
   assert.equal(result.taskOnly, 'i');
+});
+
+test('a child without a project keeps its issue link but never borrows the list title', async t => {
+  for (const [lang, expected] of [['zh', '待确认'], ['en', 'Awaiting confirmation']]) {
+    const app = await loadApp({lang});
+    t.after(app.close);
+    const result = app.evaluate(`(() => {
+      state.data.projects[0].key='QA';
+      state.data.issues=[{id:'title-issue',projectId:'project-1',number:64,title:'联动 <验收>'}];
+      state.data.tasks=[{runId:'title-root',issueId:'title-issue'}];
+      const child={id:'title-child',status:'waiting',executionContext:{parentRunId:'title-middle'},nodes:{gate:{status:'waiting_approval'}}};
+      const middle={id:'title-middle',executionContext:{parentRunId:'title-root'}};
+      state.data.runs=[child,middle];
+      state.projectFilter='project-1';
+      return {html:approvalCardHTML(child),linked:issueIdForRun(child.id)};
+    })()`);
+    const card = app.document.createElement('div');
+    card.innerHTML = result.html;
+    assert.equal(result.linked, 'title-issue');
+    assert.equal(card.querySelector('[data-open-issue]').dataset.openIssue, 'title-issue');
+    assert.match(result.html, /QA-64/);
+    assert.equal(card.querySelector('.ap-head b').textContent, expected);
+    assert.doesNotMatch(result.html, /联动|&lt;验收&gt;/);
+  }
 });
 
 test('only a later dispatch of the same LOOP retires earlier gates, including child gates', async t => {

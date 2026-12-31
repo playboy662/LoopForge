@@ -77,6 +77,18 @@ for (const patch of [{status:'unavailable'},{kind:'conversation'},{id:'other'},{
   assert.equal(context.approvalDisplayTitle({...fromSource,sourceTarget:{...fromSource.sourceTarget,...patch}},formal),'测试用例审核');
 }
 
+for (const title of ['字典管理','仓库管理']) {
+  const linked={...run,sourceTarget:{status:'available',kind:'conversation',id:'chat',projectId:'p',title:title+' · 新需求'},issueTarget:{status:'available',kind:'issue',id:'i',projectId:'p',title}};
+  context.state.data.issues=[];
+  assert.equal(context.approvalDisplayTitle(linked,formal),title+'.测试用例审核','cold open must use the authorized linked requirement');
+  context.state.data.issues=[{id:'i',projectId:'p',title:'失效缓存'}];
+  assert.equal(context.approvalDisplayTitle(linked,temporary),title+'.独立编写测试用例');
+  for (const patch of [{status:'unavailable'},{id:'other'},{projectId:'other'},{title:''}]) {
+    assert.equal(context.approvalDisplayTitle({...linked,issueTarget:{...linked.issueTarget,...patch}},formal),'测试用例审核');
+  }
+}
+context.state.data.issues=[{id:'i',projectId:'p',title:'字典管理'}];
+
 // Exercise the real drawer close and snapshot application, not a cleared-cache mock.
 context.state.drawerOpen=true;
 context.state.selectedIssue='i';
@@ -108,9 +120,11 @@ context.applyIssueSnapshot(context.issueSnapshotTicket(),{issues:[{id:'i',projec
 expectTitles(run,'测试用例审核');
 context.applyIssueSnapshot(context.issueSnapshotTicket(),{issues:[]});
 expectTitles(run,'测试用例审核');
-expectTitles({...visible,approvalOnly:true},'当前可见名称.测试用例审核');
+expectTitles({...visible,approvalOnly:true},'测试用例审核');
+expectTitles({...visible,executionContext:{issueId:'i'}},'测试用例审核');
 expectTitles({...visible,sourceTarget:{...visible.sourceTarget,title:'需求已改名'}},'需求已改名.测试用例审核');
 context.applyIssueSnapshot(context.issueSnapshotTicket(),{issues:[{id:'i',projectId:'p',title:'字典管理'}]});
+expectTitles({...run,executionContext:{issueId:'i'}},'测试用例审核');
 context.state.data.issues[0].title = '<img src=x onerror="bad()">';
 const longNode = {...temporary,name:'很长的名称'.repeat(80)+'<script>bad()</script>'};
 const html = context.approvalCalloutHTML(longNode,{gateResult:{decision:'human'}},[],run);
