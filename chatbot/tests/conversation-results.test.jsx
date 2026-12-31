@@ -20,6 +20,7 @@ import {
 import { mountArtifactViewer } from "../src/artifact-viewer.js";
 import { api } from "../src/api.js";
 import { useConversationRuns } from "../src/runs.js";
+import RunAlerts from "../src/RunAlerts.jsx";
 
 vi.mock("../src/api.js", async (original) => ({
   ...(await original()),
@@ -70,6 +71,57 @@ function run(id = "run-one") {
     ],
   };
 }
+
+test.each([
+  ["approved", "running", "本阶段已批准", "运行中"],
+  ["succeeded", "failed", "本阶段已完成", "失败"],
+  ["run_succeeded", "succeeded", "整轮已完成", "已完成"],
+])(
+  "successful result %s keeps its label and whole-run status",
+  (when, status, label, wholeRun) => {
+    const fixture = run();
+    fixture.status = status;
+    fixture.conversationResults[0].when = when;
+    render(
+      <ConversationResults
+        session={session}
+        runs={[fixture]}
+        onPreview={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText(label).classList.contains("run-alert-tag-success"),
+    ).toBe(true);
+    expect(screen.getByText(new RegExp(`整轮状态：${wholeRun}`))).toBeTruthy();
+    expect(!!screen.queryByText(/本阶段结果不代表整轮成功/)).toBe(
+      status !== "succeeded",
+    );
+    expect(api).not.toHaveBeenCalled();
+  },
+);
+
+test("failed, formal approval and temporary confirmation keep their own alert tone", () => {
+  const alerts = ["failed", "approval", "agent"].map((kind) => {
+    const fixture = run(`alert-${kind}`);
+    fixture.status = kind === "failed" ? "failed" : "waiting";
+    fixture.workflowSnapshot.nodes[0].type =
+      kind === "approval" ? "approval" : "agent";
+    fixture.nodes = {
+      "confirm-layout": {
+        status: kind === "failed" ? "failed" : "waiting_approval",
+        attempt: 1,
+      },
+    };
+    return fixture;
+  });
+  render(<RunAlerts runs={alerts} readOnly />);
+  for (const label of ["执行失败", "人工门禁", "待确认"]) {
+    expect(
+      screen.getByText(label).classList.contains("run-alert-tag-success"),
+    ).toBe(false);
+  }
+  expect(api).not.toHaveBeenCalled();
+});
 
 test("results only appear in their true source, preserve IDs and update without duplicate messages", () => {
   const first = run(),

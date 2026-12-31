@@ -38,7 +38,7 @@ export default function ConversationResults({ session, runs, onPreview }) {
             <div className="run-alert-title">
               <div className="run-alert-title-row">
                 <strong>{node.name || node.id}</strong>
-                <span className="run-alert-tag">
+                <span className="run-alert-tag run-alert-tag-success">
                   {result.when === "run_succeeded"
                     ? "整轮已完成"
                     : result.when === "approved"

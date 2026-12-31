@@ -163,6 +163,9 @@
     background-color 0.2s var(--hui-ease-flow),
     color 0.2s var(--hui-ease-flow);
 }
+.run-alert-tag-success {
+  --ra-tone: var(--hui-success);
+}
 .run-alert-meta {
   display: block;
   overflow: hidden;
