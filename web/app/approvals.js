@@ -42,6 +42,19 @@ function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),sm
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
   return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button><button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
 }
+function approvalDisplayTitle(run,node){
+  const issueId=run?.id?issueIdForRun(run.id,run):'';
+  const projectId=run?.executionContext?.projectId;
+  // Source visibility is authoritative. Legacy runs can use the current issue
+  // list, but neither approval-only runs nor a closed drawer supplies identity.
+  const issue=!run?.sourceTarget&&!run?.approvalOnly?(state.data.issues||[]).find(item=>
+    item?.id===issueId&&(!projectId||item.projectId===projectId)):null;
+  const issueTitle=issue?.title!==issue?.id?issue?.title:'';
+  const name=node?.name!==node?.id?node?.name:'';
+  const workflow=run?.workflowSnapshot;
+  const fallback=workflow?.name!==workflow?.id?workflow?.name:'';
+  return globalThis.LoopForgeApprovalTitles.format(globalThis.LoopForgeApprovalTitles.issueTitle(run)||issueTitle,name,fallback||lfT('待确认','Awaiting confirmation'));
+}
 // approvalWaitReason 说明人工门禁为什么停下：哪些上一步已完成待检查、确认后继续哪一步、
 // 不通过打回到哪一步，以及节点配置的「确认要求」。中文与 internal/domain/approval_reason.go、
 // chatbot/src/runs.js 同规则同文案；英文界面直接生成英文句子。句子里嵌着 LOOP 名、步骤名
@@ -848,15 +861,15 @@ function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(run.id,node,nr,{run});
   const input=humanContextFieldHTML(nr?.gateResult?.actionRequired||nr?.gateResult?.findings?.length||node?.taskPrompt);
   const field=isScriptWorkflowNode(node)?'':input;
-  const nodeTitle=escapeHTML(node?.name||node?.id||'当前节点');
+  const nodeTitle=escapeHTML(approvalDisplayTitle(run,node));
   const gate=nr?.gateResult;
   const buttons=waitingActionButtons(run?.id||'',node?.id||'',nr,node,nodes,run,false);
   const title=turnsExhausted(nr)?retryDecisionTitle(nr):(gate?.decision==='human'?'等待人工确认':'需要人工判断');
   const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,node?.id);
   const approvalKey=JSON.stringify([node?.id,nr?.attempt||0,nr?.reworkCount||0,gate?.decision||'']);
   const delivery=configuredReviewHTML(run,node,nr,actions);
-  if(delivery)return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><b>${nodeTitle}</b>${delivery}</div>`;
-  return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr,node)}</div>`;
+  if(delivery)return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><b class="callout-title" title="${nodeTitle}" data-i18n-skip>${nodeTitle}</b>${delivery}</div>`;
+  return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title" title="${nodeTitle}" data-i18n-skip>${nodeTitle}</b><span class="callout-node-name">${title}</span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr,node)}</div>`;
 }
 async function retryWaitingNode(runId,nodeId,fromEl){
   if(queuedRunActionBlocked(runId))return;
@@ -1170,8 +1183,9 @@ function approvalCardHTML(r,issueId=issueIdForRun(r.id,r)){
   const repoName=r.repository?.name;
   const title=alignRun
     ?`${repoName||lfT('定时任务','Scheduled task')} · ${lfT('确认对齐基线','Confirm baseline alignment')}`
-    :issue?.title||workflowDisplayName(r.workflowSnapshot||{})||r.workflowId;
-  const titleAttribute=issue?.title&&!alignRun?'data-i18n-data':'data-i18n-skip';
+    :approvalDisplayTitle(r,node);
+  // Names stay as authored; fallback labels are already localized above.
+  const titleAttribute='data-i18n-skip';
   const key=alignRun?'定时任务基线':issue?issueKeyFor(issue,(state.data.projects||[]).find(p=>p.id===issue.projectId)):'未关联需求';
   const keyHTML=issue&&!alignRun?`<code class="ap-key">${escapeHTML(key)}</code>`:`<span class="ap-key">${escapeHTML(key)}</span>`;
   const sep='<span class="ap-sep" aria-hidden="true">·</span>';
@@ -1281,11 +1295,11 @@ async function renderApprovalHistory(){
     host.innerHTML=`<p class="ap-history-hint">${hint}</p>`+(entries.map(entry=>{
       const approved=entry.result==='gate.approved';
       const round=entry.attempt?lfT('第 '+entry.attempt+' 轮','Attempt '+entry.attempt):'';
-      const title=entry.issueTitle||entry.issueId||entry.workflow||entry.runId;
+      const title=globalThis.LoopForgeApprovalTitles.format(entry.issueTitle!==entry.issueId?entry.issueTitle:'',entry.node!==entry.nodeId?entry.node:'',entry.workflow||lfT('待确认','Awaiting confirmation'));
       const detail=[entry.workflow!==title&&entry.workflow,entry.node,round,entry.runId].filter(Boolean).join(' · ');
       return `<article class="ap-history-row">
         <div><strong class="hui-badge" data-tone="${approved?'success':'warning'}">${approved?lfT('已通过','Approved'):lfT('已退回','Sent back')}</strong>
-        <b>${escapeHTML(title)}</b><time>${escapeHTML(new Date(entry.timestamp).toLocaleString())}</time>
+        <b data-i18n-skip>${escapeHTML(title)}</b><time>${escapeHTML(new Date(entry.timestamp).toLocaleString())}</time>
         <button type="button" class="button ghost small" aria-expanded="false">${lfT('查看','View')}</button></div>
         <small>${escapeHTML(detail)}</small>
         <p>${escapeHTML(entry.note||lfT('未填写意见','No comment'))}</p><section hidden></section></article>`;

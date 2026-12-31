@@ -2558,6 +2558,7 @@ const isScriptWorkflowNode = node => node?.type==='script'||node?.type==='comman
 const lfT = zh => zh;
 const cachedRun = () => null;
 const state = {authRequired:false, currentUser:null, data:{projects:[], issues:[]}};
+eval(require('node:fs').readFileSync('app/approval-title.js', 'utf8'));
 eval(code.slice(code.indexOf('function turnsExhausted('), code.indexOf('function failedNodeId(')));
 eval(code.slice(code.indexOf('function runAcceptsApproval('), code.indexOf('function runRecoveryGuidance(')));
 eval(code.slice(code.indexOf('function approvalCalloutHTML('), code.indexOf('async function retryWaitingNode(')));
@@ -2655,6 +2656,7 @@ const lfT = zh => zh;
 const runs = {};
 const cachedRun = id => runs[id]||null;
 const state = {data:{tasks:[{runId:'run-1',issueId:'iss-1'}], issues:[{id:'iss-1',title:'移除多余分组标题',projectId:'p1',number:31}], projects:[{id:'p1',key:'AF'}], workflows:[]}};
+eval(require('node:fs').readFileSync('app/approval-title.js', 'utf8'));
 eval(code.slice(code.indexOf('function huiIcon('), code.indexOf('// stage.key alone is not enough')));
 eval(code.slice(code.indexOf('function workflowDisplayName('), code.indexOf('function projectDefaultSOPField(')));
 eval(code.slice(code.indexOf('function waitingNodeId('), code.indexOf('function failedNodeId(')));

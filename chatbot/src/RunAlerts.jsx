@@ -17,6 +17,7 @@ import {
 import { openLoopRun, runProblems, runArtifact } from "./runs.js";
 import { displayCopy, uiText } from "./display-copy.js";
 import { IconButton } from "./ui";
+import "../../web/app/approval-title.js";
 import "./run-alerts.css";
 
 const DISMISSED_KEY = "agentflow.native-chat.run-alerts.dismissed";
@@ -216,6 +217,12 @@ function RunAlert({
   const wf = run.workflowSnapshot;
   const batchNode=onPreview&&item.gate==="approval"&&wf?.nodes?.find(n=>n.id===item.nodeId&&n.reviewSource);
   const failed = item.kind === "failed";
+  const node = wf?.nodes?.find(node => node.id === item.nodeId);
+  const title = failed ? item.nodeName : globalThis.LoopForgeApprovalTitles.format(
+    globalThis.LoopForgeApprovalTitles.issueTitle(run),
+    node?.name !== node?.id ? node?.name : "",
+    wf?.name !== wf?.id && wf?.name || uiText("待确认", "Awaiting confirmation"),
+  );
   const newRun = item.recovery?.kind === "repository_snapshot_mismatch";
   const admin = user?.isPlatformAdmin === true;
   const safeReasons = ["此步骤未能完成，请检查输入或联系项目负责人。", "交付内容未通过验收，请补齐后再重试。", "执行超时，请稍后重试。"];
@@ -282,7 +289,7 @@ function RunAlert({
         <span className="run-alert-lamp" aria-hidden="true" />
         <div className="run-alert-title">
           <div className="run-alert-title-row">
-            <strong>「<span data-i18n-skip="">{item.nodeName}</span>」</strong>
+            <strong title={failed ? undefined : title}>「<span data-i18n-skip="">{title}</span>」</strong>
             <span className="run-alert-tag">{tag}</span>
           </div>
           <span className="run-alert-meta">
