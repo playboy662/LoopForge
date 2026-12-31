@@ -102,6 +102,12 @@ func (r *IssuesRepo) CreateIssueWithAssets(issue domain.Issue, images []IssueIma
 }
 
 func createIssueWithAssets(tx *gorm.DB, issue domain.Issue, images []IssueImage, attachments []IssueAttachment) error {
+	if err := prepareIssueNumber(tx, &issue); err != nil {
+		return err
+	}
+	if err := checkReservedIssueNumber(tx, issue); err != nil {
+		return err
+	}
 	if err := tx.Table("issues").Create(issueValues(issue)).Error; err != nil {
 		return err
 	}
@@ -206,7 +212,7 @@ func (r *IssuesRepo) DeleteIssueAttachment(issueID, attachmentID string) (bool, 
 
 func (r *IssuesRepo) lockIssueAttachmentOwner(tx *gorm.DB, issueID string) error {
 	var issue issueRow
-	err := r.locking(tx.Select("id").Where("id = ?", issueID)).Take(&issue).Error
+	err := r.locking(tx.Select("id").Where("id = ? AND deleted = ?", issueID, false)).Take(&issue).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrIssueNotFound
 	}

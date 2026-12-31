@@ -59,7 +59,7 @@ func (r *IssuesRepo) PutIssueWithCopiedImages(issue domain.Issue, previousID str
 		return err
 	}
 	return fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
-		if err := upsert(tx, "issues", issueValues(issue)); err != nil {
+		if err := saveIssueTx(tx, issue, false); err != nil {
 			return err
 		}
 		var images []issueImageRow

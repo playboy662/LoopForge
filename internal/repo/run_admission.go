@@ -145,7 +145,7 @@ func (s *admissionScope) project(run domain.Run) (string, error) {
 	}
 	var row issueRow
 	project := ""
-	if err := s.tx.Select("id", "project_id").Where("id = ?", issueID).Take(&row).Error; err == nil {
+	if err := s.tx.Select("id", "project_id").Where("id = ? AND deleted = ?", issueID, false).Take(&row).Error; err == nil {
 		project = row.ProjectID
 	} else if err != gorm.ErrRecordNotFound {
 		return "", err

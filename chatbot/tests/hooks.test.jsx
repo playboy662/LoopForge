@@ -58,6 +58,38 @@ import { useArtifactPanelLayout } from "../src/useArtifactPanelLayout.js";
 import { useConversationRuns } from "../src/runs.js";
 
 describe("conversation hooks", () => {
+  test.each(["shared", "projectShared", "run", "designer", "no projection", "no row"])(
+    "withdraws an opened deleted identity after %s without altering its history or binding", async (change) => {
+      history.replaceState({}, "", "/?session=s1");
+      const original = apiMock.getMockImplementation();
+      const opened = { id: "s1", projectId: "p1", issueId: "old-issue", issueState: "deleted",
+        issueUnavailable: true, updatedAt: "2026-01-01T00:00:00Z",
+        deletedIssue: { id: "old-issue", projectId: "p1", label: "SYN-3", title: "synthetic private name" },
+        messages: [{ role: "user", content: "keep this history" }] };
+      let row = opened;
+      apiMock.mockImplementation((path, options) => {
+        if (path === "/api/assistant/sessions") return Promise.resolve(row ? [row] : []);
+        if (path.split("?")[0] === "/api/assistant/sessions/s1") return Promise.resolve(opened);
+        return original(path, options);
+      });
+      const { result, unmount } = renderHook(useChat);
+      try {
+        await waitFor(() => expect(result.current.session?.deletedIssue?.label).toBe("SYN-3"));
+        row = { ...opened, updatedAt: "2026-01-02T00:00:00Z" };
+        if (change === "no row") row = null;
+        else if (change === "shared") row.shared = true;
+        else if (change === "projectShared") row.projectShared = true;
+        else if (change === "run") row.runId = "synthetic-run";
+        else if (change === "designer") row.source = "sop-designer";
+        else delete row.issueState;
+        await act(async () => { await result.current.refreshSessions(); });
+        expect(result.current.session.deletedIssue).toBeUndefined();
+        expect(result.current.session.issueUnavailable).toBe(false);
+        expect(result.current.session).toMatchObject({ issueId: "old-issue", messages: opened.messages });
+        expect(writeMock).not.toHaveBeenCalled();
+      } finally { unmount(); apiMock.mockImplementation(original); }
+    },
+  );
   test("refreshes the current linked issue state without borrowing stale or foreign bindings", async () => {
     history.replaceState({}, "", "/?session=s1");
     const original = apiMock.getMockImplementation();

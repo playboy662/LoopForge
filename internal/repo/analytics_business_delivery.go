@@ -132,7 +132,7 @@ func (r *AnalyticsRepo) businessDeliveryIssues(projectIDs []string) ([]domain.Is
 		Operations             string
 	}
 	var rows []lifecycleRow
-	err := r.DB.Table("issues").Select("id", "project_id", "status", "kind", "source",
+	err := r.DB.Table("issues").Where("deleted = ?", false).Select("id", "project_id", "status", "kind", "source",
 		r.sqlPayloadJSONText("completedAt")+" AS completed_at",
 		r.sqlPayloadJSONText("clarification.startedAt")+" AS clarification_started_at",
 		r.sqlPayloadJSONText("operations")+" AS operations",
@@ -374,7 +374,7 @@ func (r *AnalyticsRepo) populateBusinessDeliveryMetrics(out *domain.BusinessDoma
 		}
 	}
 	var mrs []mrDeliveryStateRow
-	q := r.DB.Table("mr_delivery_states AS mr").Select("mr.*").Joins("JOIN issues AS issue ON issue.id = mr.issue_id").
+	q := r.DB.Table("mr_delivery_states AS mr").Select("mr.*").Joins("JOIN issues AS issue ON issue.id = mr.issue_id AND issue.deleted = 0").
 		Where("issue.project_id IN ? AND mr.state = ? AND mr.issue_id <> ?", projectIDs, "merged", domain.BaselinePromoteIssueID)
 	if err := q.Find(&mrs).Error; err != nil {
 		return err

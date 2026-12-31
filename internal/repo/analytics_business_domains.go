@@ -104,7 +104,7 @@ func (r *AnalyticsRepo) addBusinessDeliveryCounts(deliveries []domain.AnalyticsD
 	byIssue := make(map[string]string, len(ids))
 	for start := 0; start < len(ids); start += 500 {
 		var rows []issueRow
-		if err := r.DB.Select([]string{"id", "project_id"}).Where("id IN ?", ids[start:min(start+500, len(ids))]).Find(&rows).Error; err != nil {
+		if err := r.DB.Select([]string{"id", "project_id"}).Where("deleted = 0 AND id IN ?", ids[start:min(start+500, len(ids))]).Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, row := range rows {

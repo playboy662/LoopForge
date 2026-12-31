@@ -45,7 +45,7 @@ func (r *RunsRepo) pendingSOPDetections(projectID string, includeWorkflowIDs, ex
 		Where("runs.workflow_id <> '' AND COALESCE(runs.kind, '') <> ? AND runs.created_at >= ?", domain.RunKindWorkspace, since).
 		Where("COALESCE("+snapshotMode+", '') <> ?", "group").
 		Where("COALESCE("+purpose+", '') <> ?", domain.RunPurposeEvolutionReplay).
-		Where("("+project+" = ? OR (COALESCE("+project+", '') = '' AND EXISTS (SELECT 1 FROM issues WHERE issues.id = "+issue+" AND issues.project_id = ?)))", projectID, projectID).
+		Where("("+project+" = ? OR (COALESCE("+project+", '') = '' AND EXISTS (SELECT 1 FROM issues WHERE issues.deleted = 0 AND issues.id = "+issue+" AND issues.project_id = ?)))", projectID, projectID).
 		Where("(checks.id IS NULL OR (checks.status = ? AND checks.created_at < ?))", domain.RunEvalRunning, staleBefore)
 	if len(includeWorkflowIDs) > 0 {
 		q = q.Where("runs.workflow_id IN ?", includeWorkflowIDs)

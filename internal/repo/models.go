@@ -311,8 +311,10 @@ type sharedScheduleVersionRow struct {
 func (sharedScheduleVersionRow) TableName() string { return "shared_schedule_versions" }
 
 type issueRow struct {
+	DeletedReason  string     `gorm:"column:deleted_reason;size:16;not null;default:'';comment:删除原因，manual主动删除或tracker移出池"`
+	Deleted        bool       `gorm:"column:deleted;not null;default:false;index:idx_issues_project_deleted,priority:2;comment:需求逻辑删除标记"`
 	ID             string     `gorm:"column:id;primaryKey;size:64"`
-	ProjectID      string     `gorm:"column:project_id;index:idx_issues_project_status;size:64"`
+	ProjectID      string     `gorm:"column:project_id;index:idx_issues_project_status;index:idx_issues_project_deleted,priority:1;size:64"`
 	Number         int        `gorm:"column:number"`
 	Title          string     `gorm:"column:title;size:512"`
 	Status         string     `gorm:"column:status;index:idx_issues_project_status,priority:2;size:32"`

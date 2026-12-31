@@ -684,6 +684,12 @@ export default function App() {
   const issueUnavailable = !!chat.issueId && chat.session?.id === chat.activeId &&
     chat.session?.projectId === chat.projectId && chat.session?.issueId === chat.issueId && chat.session?.issueUnavailable;
   const issueDeleted = issueUnavailable && chat.session?.issueState === "deleted";
+  const privateIssueIdentity = !!chat.projectId && !chat.readOnly && !chat.session?.shared &&
+    !chat.session?.projectShared && !chat.session?.runId && !chat.activeId?.startsWith("sop-") &&
+    chat.session?.source !== "sop-designer";
+  const deletedIdentity = issueDeleted && privateIssueIdentity && chat.session?.deletedIssue?.id === chat.issueId &&
+    chat.session?.deletedIssue?.projectId === chat.projectId ? chat.session.deletedIssue : null;
+  const deletedName = [deletedIdentity?.label, deletedIdentity?.title && `『${deletedIdentity.title}』`].filter(Boolean).join("");
   const canManageIssue = !!chat.projectId && !chat.busy && (!chat.activeId || chat.session?.id === chat.activeId) && !chat.session?.shared && !chat.readOnly;
   function manageIssue() {
     setMention(null);
@@ -2814,7 +2820,7 @@ export default function App() {
                         <HarnessIcon name="warning" size={14} interactive={false} />
                       </span>
                       <span className="linked-issue-notice-text" role="status">
-                        {issueDeleted ? uiText("需求已被删除", "The requirement has been deleted.") : "原关联需求不可用，可以直接继续对话。"}
+                        {issueDeleted ? (deletedName ? uiText(`需求 ${deletedName}已被删除`, `Requirement ${deletedName} has been deleted.`) : uiText("需求已被删除", "The requirement has been deleted.")) : "原关联需求不可用，可以直接继续对话。"}
                       </span>
                     </div>
                     <div className="linked-issue-notice-actions">

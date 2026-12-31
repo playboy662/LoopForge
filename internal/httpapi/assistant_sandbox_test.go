@@ -483,6 +483,9 @@ func TestTurnContextOffersWorkspacesAndLinksIssue(t *testing.T) {
 
 func TestDispatchFromConversationLinksIssue(t *testing.T) {
 	h, user, _ := chatSandboxFixture(t)
+	if _, err := h.repo.SetAssistantSessionSharing(user.ID, "sandbox-chat", "workbench", true); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.repo.PutUser(domain.User{LoginName: "dispatch-peer"}); err != nil {
 		t.Fatal(err)
 	}
@@ -493,6 +496,9 @@ func TestDispatchFromConversationLinksIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	issue := domain.Issue{ID: "dispatched", ProjectID: "workbench", Title: "x"}
+	if err := h.repo.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
 	request := func(header string) *http.Request {
 		r := httptest.NewRequest("POST", "/api/issues/dispatched/dispatch", nil)
 		r.Header.Set(chatSessionHeader, header)

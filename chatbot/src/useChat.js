@@ -123,14 +123,25 @@ function withSessionTitle(session, source) {
 // List responses contain complete link metadata, but not a complete transcript.
 // Track its version separately so it cannot advance the transcript write token.
 function withSessionIssueState(session, source) {
-  if (!source.projectId || source.id !== session.id || source.projectId !== session.projectId ||
-      !["available", "deleted", "unavailable", "unlinked"].includes(source.issueState)) return session;
+  if (!source.projectId || source.id !== session.id || source.projectId !== session.projectId) return session;
   const incoming = Date.parse(source.updatedAt);
   const current = Math.max(Date.parse(session.updatedAt) || 0, Date.parse(session.issueStateUpdatedAt) || 0);
   if (!Number.isFinite(incoming) || incoming < current) return session;
+  const visibility = { shared: !!source.shared, projectShared: !!source.projectShared,
+    runId: source.runId || "", source: source.source || "" };
+  // A complete list can withdraw this projection after visibility changes.
+  // Never retain an identity from the previously authorized private response.
+  if (visibility.shared || visibility.projectShared || visibility.runId || source.id.startsWith("sop-") ||
+      visibility.source === "sop-designer" ||
+      !["available", "deleted", "unavailable", "unlinked"].includes(source.issueState)) {
+    return { ...session, ...visibility, deletedIssue: undefined, issueState: undefined,
+      issueUnavailable: false, issueStateUpdatedAt: source.updatedAt };
+  }
   const issueId = source.issueId || "";
   if ((source.issueState === "unlinked") !== !issueId) return session;
-  return { ...session, issueId, issueState: source.issueState,
+  const deletedIssue = source.issueState === "deleted" && source.deletedIssue?.id === issueId &&
+    source.deletedIssue?.projectId === source.projectId ? source.deletedIssue : undefined;
+  return { ...session, ...visibility, issueId, issueState: source.issueState, deletedIssue,
     issueUnavailable: source.issueState === "deleted" || source.issueState === "unavailable",
     issueStateUpdatedAt: source.updatedAt };
 }
@@ -261,6 +272,11 @@ export function useChat() {
             ? withSessionIssueState((row.title && (!prev.titleEdited || row.titleEdited)) ? withSessionTitle(prev, row) : prev, row)
             : prev,
         );
+      } else {
+        // Losing list visibility must also withdraw a cached deleted identity.
+        setSession((prev) => prev?.id === currentId.current
+          ? { ...prev, deletedIssue: undefined, issueState: undefined, issueUnavailable: false }
+          : prev);
       }
     };
     sessionRequest.current = request().finally(() => { sessionRequest.current = null; });

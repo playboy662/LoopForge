@@ -145,6 +145,14 @@ func (h *assistantHandlers) botClarifyMessage(ctx context.Context, bot domain.No
 // issues keep the tracker number in issue.Number, so they must not use the
 // <project key>-<number> form that platform requirements own.
 func (h *assistantHandlers) botIssueLabel(issue domain.Issue) string {
+	key := ""
+	if project, ok := h.repo.Project(issue.ProjectID); ok {
+		key = project.Key
+	}
+	return issueLabel(issue, key)
+}
+
+func issueLabel(issue domain.Issue, projectKey string) string {
 	if (issue.Source == "gongfeng" || issue.Source == "github") && issue.ExternalRef != nil && issue.ExternalRef.ExternalIID > 0 {
 		return "#" + strconv.Itoa(issue.ExternalRef.ExternalIID)
 	}
@@ -152,8 +160,8 @@ func (h *assistantHandlers) botIssueLabel(issue domain.Issue) string {
 		return issue.ExternalRef.ExternalID
 	}
 	key := "ISS"
-	if project, ok := h.repo.Project(issue.ProjectID); ok && strings.TrimSpace(project.Key) != "" {
-		key = strings.TrimSpace(project.Key)
+	if strings.TrimSpace(projectKey) != "" {
+		key = strings.TrimSpace(projectKey)
 	}
 	return key + "-" + strconv.Itoa(issue.Number)
 }

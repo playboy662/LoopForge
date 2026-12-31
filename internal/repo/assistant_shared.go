@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -276,6 +277,15 @@ func (r *AssistantRepo) CreateAssistantSessionBranch(source domain.AssistantSess
 		base := *r.deps
 		base.DB = tx
 		scoped.deps = &base
+		if OrdinaryProjectConversation(old) && branch.IssueID != "" && branch.IssueID == old.IssueID {
+			var issue issueRow
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "project_id", "deleted").Where("id = ?", old.IssueID).Take(&issue).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (issue.Deleted || issue.ProjectID != old.ProjectID)) {
+				branch.IssueID = ""
+			} else if err != nil {
+				return err
+			}
+		}
 		target := old.Execution()
 		branch.ExecutionTarget = &target
 		if !branch.Shared {

@@ -392,6 +392,11 @@ func (r *AssistantRepo) putAssistantSession(userID int64, v domain.AssistantSess
 	}
 	old, exists := r.AssistantSession(userID, v.ID)
 	if !exists {
+		if !v.Shared && v.RunID == "" {
+			if err := lockAssistantIssueTarget(r.DB, v.ProjectID, v.IssueID); err != nil {
+				return err
+			}
+		}
 		if err := checkNewBindings(r.DB, v, nil); err != nil {
 			return err
 		}

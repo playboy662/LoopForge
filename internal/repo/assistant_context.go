@@ -87,6 +87,9 @@ func (r *AssistantRepo) SetAssistantSessionIssue(userID int64, id, issueID strin
 		if active > 0 {
 			return fmt.Errorf("请等待回复结束或停止生成，再关联需求")
 		}
+		if err := lockAssistantIssueTarget(tx, s.ProjectID, issueID); err != nil {
+			return err
+		}
 		s.IssueID = strings.TrimSpace(issueID)
 		s.HistoryRevision++
 		s.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
@@ -118,9 +121,28 @@ func (r *AssistantRepo) LinkAssistantSessionIssue(userID int64, id, issueID stri
 		if s.Shared || s.RunID != "" || s.IssueID != "" {
 			return nil
 		}
+		if err := lockAssistantIssueTarget(tx, s.ProjectID, issueID); err != nil {
+			return err
+		}
 		s.IssueID = strings.TrimSpace(issueID)
 		linked = true
 		return tx.Model(&assistantSessionRow{}).Where("id = ? AND user_id = ?", row.ID, userID).Update("payload", encodeAssistantSession(s)).Error
 	})
 	return linked, err
+}
+
+// A deletion and a new binding serialize on the target row. Existing links
+// deliberately survive deletion; only creating/replacing a link checks here.
+func lockAssistantIssueTarget(tx *gorm.DB, projectID, issueID string) error {
+	if strings.TrimSpace(issueID) == "" {
+		return nil
+	}
+	var row issueRow
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "project_id", "deleted").Where("id = ?", issueID).Take(&row).Error; err != nil {
+		return err
+	}
+	if row.Deleted || projectID == "" || row.ProjectID != projectID {
+		return ErrIssueNotFound
+	}
+	return nil
 }

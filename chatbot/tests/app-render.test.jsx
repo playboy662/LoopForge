@@ -74,6 +74,43 @@ vi.mock("mermaid", () => ({
 import App from "../src/App.jsx";
 
 describe("App", () => {
+  test.each(["shared", "projectShared", "run", "designer", "sop", "readOnly"])(
+    "never renders a cached deleted identity in a %s conversation", (kind) => {
+      const previous = { ...chat };
+      try {
+        const id = kind === "sop" ? "sop-synthetic" : "synthetic-chat";
+        const session = { id, projectId: "p1", issueId: "original-id", issueState: "deleted",
+          issueUnavailable: true, messages: [], deletedIssue: { id: "original-id", projectId: "p1",
+            label: "SYN-3", title: "synthetic private name" } };
+        if (kind === "shared") session.shared = true;
+        if (kind === "projectShared") session.projectShared = true;
+        if (kind === "run") session.runId = "synthetic-run";
+        if (kind === "designer") session.source = "sop-designer";
+        Object.assign(chat, { activeId: id, projectId: "p1", issueId: "original-id", session,
+          readOnly: kind === "readOnly" });
+        const { container } = render(<App />);
+        expect(container).not.toHaveTextContent("SYN-3");
+        expect(container).not.toHaveTextContent("synthetic private name");
+      } finally { Object.assign(chat, previous); }
+    },
+  );
+  test.each(["zh", "en"])("shows only the same deleted target identity in %s", (lang) => {
+    const old={...chat}, oldLang=document.documentElement.dataset.lang;
+    document.documentElement.dataset.lang=lang;
+    try {
+      Object.assign(chat,{activeId:"identity-chat",projectId:"p1",issueId:"original-id",session:{id:"identity-chat",projectId:"p1",issueId:"original-id",issueState:"deleted",issueUnavailable:true,messages:[],deletedIssue:{id:"original-id",projectId:"p1",label:"TEST-3",title:'仓库 <img src=x onerror=alert(1)>'}}});
+      const {container,rerender}=render(<App/>);
+      const notice=container.querySelector(".linked-issue-notice");
+      expect(notice).toHaveTextContent(lang==="en"?'Requirement TEST-3『仓库 <img src=x onerror=alert(1)>』 has been deleted.':'需求 TEST-3『仓库 <img src=x onerror=alert(1)>』已被删除');
+      expect(notice.querySelector("img")).toBeNull();
+      expect(within(notice).getAllByRole("button")).toHaveLength(1);
+      for(const invalid of [{...chat.session.deletedIssue,id:"replacement"},{...chat.session.deletedIssue,projectId:"p2"},undefined]){
+        chat.session={...chat.session,deletedIssue:invalid};rerender(<App/>);
+        expect(notice).not.toHaveTextContent("TEST-3");
+        expect(notice).toHaveTextContent(lang==="en"?"The requirement has been deleted.":"需求已被删除");
+      }
+    } finally {Object.assign(chat,old);if(oldLang===undefined)delete document.documentElement.dataset.lang;else document.documentElement.dataset.lang=oldLang;}
+  });
   test("project draft restoration never writes references from the previous slot", async () => {
     const previous = { ...chat };
     const drafts = Object.fromEntries(["p1", "p2", ""].map((projectId, i) => [projectId, {

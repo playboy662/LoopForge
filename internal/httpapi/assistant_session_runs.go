@@ -16,9 +16,10 @@ import (
 // looked ownerless.
 type runSessionView struct {
 	assistantConversation
-	DisplayTitle   string `json:"displayTitle,omitempty"`
-	RunStatus      string `json:"runStatus,omitempty"`
-	RunStatusLabel string `json:"runStatusLabel,omitempty"`
+	DeletedIssue   *deletedIssueIdentity `json:"deletedIssue,omitempty"`
+	DisplayTitle   string                `json:"displayTitle,omitempty"`
+	RunStatus      string                `json:"runStatus,omitempty"`
+	RunStatusLabel string                `json:"runStatusLabel,omitempty"`
 	// SOPName is kept out of the title and shown on hover instead.
 	SOPName string `json:"sopName,omitempty"`
 	// MessageCount is omitted when it could not be read, so a failed count
@@ -32,6 +33,13 @@ type runSessionView struct {
 	// Link state is a read-only, viewer-authorized projection for ordinary chats.
 	IssueState       string `json:"issueState,omitempty"`
 	IssueUnavailable bool   `json:"issueUnavailable,omitempty"`
+}
+
+type deletedIssueIdentity struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Label     string `json:"label,omitempty"`
+	Title     string `json:"title,omitempty"`
 }
 
 // rootRunConversation reports whether the session is the shared conversation of

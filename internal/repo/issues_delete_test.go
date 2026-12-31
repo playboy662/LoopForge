@@ -149,11 +149,8 @@ func TestDeleteIssue(t *testing.T) {
 					if _, ok := s.Task(id + "-task"); ok {
 						t.Fatal("reconciliation recreated a deleted task")
 					}
-					if err := s.PutIssue(issue); err != nil {
-						t.Fatal(err)
-					}
-					if len(s.Comments(id)) != 0 {
-						t.Fatal("reimport retained comment")
+					if err := s.PutIssue(issue); !errors.Is(err, ErrIssueNotFound) {
+						t.Fatal("reimport revived deleted issue", err)
 					}
 				})
 			}

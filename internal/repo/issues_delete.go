@@ -25,22 +25,45 @@ const (
 
 // IssueDeletionRuns checks every linked run before any destructive cleanup.
 func (r *IssuesRepo) IssueDeletionRuns(id string, mode IssueDeletionMode) ([]string, error) {
+	projectID, err := r.issueDeletionProjectID(id)
+	if err != nil {
+		return nil, err
+	}
 	var ids []string
-	err := r.DB.Transaction(func(tx *gorm.DB) error {
+	err = r.DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		ids, err = r.issueDeletionRuns(tx, id, mode)
+		ids, err = r.issueDeletionRuns(tx, id, projectID, mode)
 		return err
 	})
 	return ids, err
 }
 
-func (r *IssuesRepo) issueDeletionRuns(tx *gorm.DB, id string, mode IssueDeletionMode) ([]string, error) {
+// Locate the lock outside the transaction. A plain read inside it would pin a
+// MySQL RR snapshot before waiting for dispatch to commit its queued task.
+func (r *IssuesRepo) issueDeletionProjectID(id string) (string, error) {
+	var target issueRow
+	if err := r.DB.Select("id", "project_id").Where("id = ? AND deleted = ?", id, false).Take(&target).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrIssueNotFound
+		}
+		return "", err
+	}
+	return target.ProjectID, nil
+}
+
+func (r *IssuesRepo) issueDeletionRuns(tx *gorm.DB, id, projectID string, mode IssueDeletionMode) ([]string, error) {
+	if err := lockIssueProject(tx, projectID); err != nil {
+		return nil, err
+	}
 	var row issueRow
-	if err := r.locking(tx.Where("id = ?", id)).Take(&row).Error; err != nil {
+	if err := r.locking(tx.Where("id = ? AND deleted = ?", id, false)).Take(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrIssueNotFound
 		}
 		return nil, err
+	}
+	if row.ProjectID != projectID {
+		return nil, fmt.Errorf("需求项目已变更，请重试")
 	}
 	var issue domain.Issue
 	if err := jsonUnmarshal(row.Payload, &issue); err != nil {
@@ -69,12 +92,27 @@ func (r *IssuesRepo) DeleteIssue(id string) error {
 }
 
 // DeleteIssueAfterRunCleanup rechecks the deletion conditions and removes the
-// issue, comments, images and tasks atomically after the engine has cleaned all runs.
+// comments, images and tasks and marks the issue deleted atomically after the
+// engine has cleaned all runs.
 func (r *IssuesRepo) DeleteIssueAfterRunCleanup(id string, mode IssueDeletionMode) error {
+	return r.deleteIssueAfterRunCleanup(id, mode, "manual")
+}
+
+// Moving out of a tracker pool is not a user deletion. Keep a tombstone so a
+// later import receives a new ID without reviving an old conversation binding.
+func (r *IssuesRepo) RemoveIssueFromTracker(id string) error {
+	return r.deleteIssueAfterRunCleanup(id, IssueDeleteUnsuccessful, "tracker")
+}
+
+func (r *IssuesRepo) deleteIssueAfterRunCleanup(id string, mode IssueDeletionMode, reason string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	projectID, err := r.issueDeletionProjectID(id)
+	if err != nil {
+		return err
+	}
 	return fileTransaction(r.DB, r.users, func(tx *gorm.DB) error {
-		ids, err := r.issueDeletionRuns(tx, id, mode)
+		ids, err := r.issueDeletionRuns(tx, id, projectID, mode)
 		if err != nil {
 			return err
 		}
@@ -98,7 +136,7 @@ func (r *IssuesRepo) DeleteIssueAfterRunCleanup(id string, mode IssueDeletionMod
 		if err := tx.Where("issue_id = ?", id).Delete(&issueAttachmentRow{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("id = ?", id).Delete(&issueRow{}).Error
+		return tx.Model(&issueRow{}).Where("id = ? AND deleted = ?", id, false).Updates(map[string]any{"deleted": true, "deleted_reason": reason}).Error
 	})
 }
 

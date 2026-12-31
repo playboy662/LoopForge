@@ -401,3 +401,9 @@ func TestApplyExistingIssuePreservesStatusForReopened(t *testing.T) {
 		t.Fatalf("expected todo, got %s", dst.Status)
 	}
 }
+
+func (m *memIssueStore) IssueIDOccupied(id string) (bool, error) {
+	_, ok := m.Issue(id)
+	return ok, nil
+}
+func (m *memIssueStore) RemoveIssueFromTracker(id string) error { return m.DeleteIssue(id) }

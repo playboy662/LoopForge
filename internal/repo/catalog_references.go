@@ -262,7 +262,7 @@ func checkCatalogUnused(tx *gorm.DB, kind, id string) error {
 	// Existing issue LOOP selections are retained after deletion. The issue
 	// assignee is still a live role reference; new selections use checkNewBindings.
 	if kind == "agents" {
-		q := tx.Table("issues").Select("JSON_OBJECT('assigneeType',JSON_EXTRACT(payload,'$.assigneeType'),'assigneeId',JSON_EXTRACT(payload,'$.assigneeId'))")
+		q := tx.Table("issues").Where("deleted = ?", false).Select("JSON_OBJECT('assigneeType',JSON_EXTRACT(payload,'$.assigneeType'),'assigneeId',JSON_EXTRACT(payload,'$.assigneeId'))")
 		if err := checkBindings[domain.Issue](q, check); err != nil {
 			return err
 		}

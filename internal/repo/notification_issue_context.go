@@ -21,7 +21,7 @@ func (r *IssuesRepo) notificationIssue(tx *gorm.DB, run domain.Run, projectID st
 			id = task.IssueID
 		}
 		if id != "" {
-			issue, ok := payloadOne[domain.Issue](tx, "issues", id)
+			issue, ok := payloadOne[domain.Issue](tx.Where("deleted = ?", false), "issues", id)
 			return issue, ok && issue.ID == id && issue.ProjectID == projectID
 		}
 		if ctx.ParentRunID == "" || seen[ctx.ParentRunID] {

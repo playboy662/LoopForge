@@ -60,6 +60,9 @@ func TestAssistantIssueBindingSerializesWithGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if err := st.PutIssue(domain.Issue{ID: "issue", ProjectID: "p"}); err != nil {
+		t.Fatal(err)
+	}
 	_ = st.PutAssistantSession(10, domain.AssistantSession{ID: "issue-lock", ProjectID: "p"})
 	old, _ := st.AssistantSession(10, "issue-lock")
 	saved, err := st.SetAssistantSessionIssue(10, old.ID, "issue", old.UpdatedAt)

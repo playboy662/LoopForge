@@ -21,7 +21,7 @@ func projectIssues(db *gorm.DB, projectID string) ([]domain.Issue, error) {
 		return nil, nil
 	}
 	var rows []issueRow
-	if err := db.Where("project_id = ?", projectID).Find(&rows).Error; err != nil {
+	if err := db.Where("project_id = ? AND deleted = ?", projectID, false).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]domain.Issue, 0, len(rows))
@@ -69,7 +69,7 @@ func (r *IssuesRepo) PutIssueWithRelations(issue domain.Issue, images []IssueIma
 			return err
 		}
 		if len(images) == 0 && len(attachments) == 0 {
-			return upsert(tx, "issues", issueValues(issue))
+			return saveIssueTx(tx, issue, false)
 		}
 		return createIssueWithAssets(tx, issue, images, attachments)
 	})
@@ -87,7 +87,7 @@ func (r *IssuesRepo) UnmetIssuePrerequisites(issue domain.Issue) []domain.IssueP
 func (r *IssuesRepo) issueHasChildren(issue domain.Issue) bool {
 	var count int64
 	err := r.DB.Model(&issueRow{}).
-		Where("project_id = ? AND "+r.sqlPayloadJSONText("parentId")+" = ?", issue.ProjectID, issue.ID).
+		Where("deleted = 0 AND project_id = ? AND "+r.sqlPayloadJSONText("parentId")+" = ?", issue.ProjectID, issue.ID).
 		Count(&count).Error
 	return err != nil || count > 0
 }

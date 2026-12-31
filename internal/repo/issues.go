@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"agentflow/internal/domain"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ---------- Issues ----------
@@ -39,7 +41,7 @@ func (r *IssuesRepo) IssueAnalyticsViews() []domain.Issue {
 		DeliveryMRs            string    `gorm:"column:delivery_mrs"`
 	}
 	var rows []liteRow
-	if err := r.DB.Table("issues").Select(
+	if err := r.DB.Table("issues").Where("deleted = ?", false).Select(
 		"id", "project_id", "title", "status", "kind", "source", "workflow_id", "assignee_user_id", "external_id", "created_at",
 		r.sqlPayloadJSONText("externalRef.externalUrl")+" AS external_url",
 		r.sqlPayloadJSONText("tapdId")+" AS tapd_id",
@@ -91,7 +93,7 @@ func (r *IssuesRepo) IssueAnalyticsViews() []domain.Issue {
 
 func (r *IssuesRepo) Issues() []domain.Issue {
 	var rows []issueRow
-	if err := r.DB.Find(&rows).Error; err != nil {
+	if err := r.DB.Where("deleted = ?", false).Find(&rows).Error; err != nil {
 		return []domain.Issue{}
 	}
 	out := make([]domain.Issue, 0, len(rows))
@@ -122,7 +124,7 @@ func (r *IssuesRepo) Issues() []domain.Issue {
 
 func (r *IssuesRepo) Issue(id string) (domain.Issue, bool) {
 	var row issueRow
-	if err := r.DB.Where("id = ?", id).Take(&row).Error; err != nil {
+	if err := r.DB.Where("id = ? AND deleted = ?", id, false).Take(&row).Error; err != nil {
 		return domain.Issue{}, false
 	}
 	var issue domain.Issue
@@ -190,6 +192,12 @@ func (r *IssuesRepo) CreateDefectIssue(ctx context.Context, issue domain.Issue, 
 	}
 	issue.DefectOrigin = &origin
 	if err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := prepareIssueNumber(tx, &issue); err != nil {
+			return err
+		}
+		if err := checkReservedIssueNumber(tx, issue); err != nil {
+			return err
+		}
 		if err := checkNewBindings(tx, issue, nil); err != nil {
 			return err
 		}
@@ -215,7 +223,7 @@ func (r *IssuesRepo) reserveIssueDispatch(task domain.Task, guard func(*gorm.DB)
 	var created bool
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
 		var issue issueRow
-		err := r.locking(tx).Select("id").Where("id = ?", task.IssueID).Take(&issue).Error
+		err := r.locking(tx).Select("id").Where("id = ? AND deleted = ?", task.IssueID, false).Take(&issue).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrIssueNotFound
 		}
@@ -365,16 +373,6 @@ func (r *IssuesRepo) prepareIssueForSave(v domain.Issue, fromSync, existingOnly 
 		preserveIssueDeliveryFields(&v, old)
 	} else {
 		v.CreatedAt = now
-		if v.Number == 0 {
-			v.Number = 1
-			var maxNumber sql.NullInt64
-			if err := r.DB.Raw(`SELECT MAX(number) FROM issues WHERE project_id=?`, v.ProjectID).Scan(&maxNumber).Error; err != nil {
-				return v, err
-			}
-			if maxNumber.Valid {
-				v.Number = int(maxNumber.Int64) + 1
-			}
-		}
 	}
 	if !preserveStatus {
 		if v.TrackerClosed() && v.Status != "closed" {
@@ -435,19 +433,87 @@ func (r *IssuesRepo) writeIssue(v domain.Issue) error {
 
 func (r *IssuesRepo) persistIssue(v domain.Issue, existingOnly bool) error {
 	return r.DB.Transaction(func(tx *gorm.DB) error {
-		old, _ := payloadOne[domain.Issue](r.locking(tx), "issues", v.ID)
-		if err := checkNewBindings(tx, v, old); err != nil {
+		return saveIssueTx(tx, v, existingOnly)
+	})
+}
+
+// Keep the tombstone under the same row lock as every update. A stale sync or
+// writer may not overwrite its identity or turn it back into a live issue.
+func saveIssueTx(tx *gorm.DB, v domain.Issue, existingOnly bool) error {
+	if err := prepareIssueNumber(tx, &v); err != nil {
+		return err
+	}
+	var row issueRow
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", v.ID).Take(&row).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	exists := err == nil
+	if row.Deleted || (existingOnly && !exists) {
+		return ErrIssueNotFound
+	}
+	var old domain.Issue
+	if exists {
+		if err := jsonUnmarshal(row.Payload, &old); err != nil {
 			return err
 		}
-		if existingOnly {
-			result := tx.Model(&issueRow{}).Where("id = ?", v.ID).Updates(issueValues(v))
-			if result.Error == nil && result.RowsAffected == 0 {
-				return ErrIssueNotFound
-			}
-			return result.Error
+	}
+	if err := checkNewBindings(tx, v, old); err != nil {
+		return err
+	}
+	if !exists || row.ProjectID != v.ProjectID || row.Number != v.Number {
+		if err := checkReservedIssueNumber(tx, v); err != nil {
+			return err
 		}
-		return upsert(tx, "issues", issueValues(v))
-	})
+	}
+	if !exists {
+		return tx.Table("issues").Create(issueValues(v)).Error
+	}
+	return tx.Model(&issueRow{}).Where("id = ? AND deleted = ?", v.ID, false).Updates(issueValues(v)).Error
+}
+
+// Serialize number allocation and deletion on the project's primary key before
+// touching requirement rows. Plain number reads under this lock avoid InnoDB
+// next-key range locks conflicting with the deleted index update.
+func lockIssueProject(tx *gorm.DB, projectID string) error {
+	if projectID == "" {
+		return nil
+	}
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", projectID).Take(&projectRow{}).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	return err
+}
+
+func prepareIssueNumber(tx *gorm.DB, issue *domain.Issue) error {
+	if err := lockIssueProject(tx, issue.ProjectID); err != nil {
+		return err
+	}
+	if issue.Number == 0 {
+		var maxNumber sql.NullInt64
+		if err := tx.Raw("SELECT MAX(number) FROM issues WHERE project_id=?", issue.ProjectID).Scan(&maxNumber).Error; err != nil {
+			return err
+		}
+		issue.Number = 1
+		if maxNumber.Valid {
+			issue.Number = int(maxNumber.Int64) + 1
+		}
+	}
+	return nil
+}
+
+func checkReservedIssueNumber(tx *gorm.DB, issue domain.Issue) error {
+	var rows []issueRow
+	if err := tx.Select("id", "deleted").Where("project_id = ? AND number = ? AND id <> ? AND deleted = ?", issue.ProjectID, issue.Number, issue.ID, true).Limit(1).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Deleted {
+			return fmt.Errorf("需求编号已被删除记录保留")
+		}
+	}
+	return nil
 }
 
 func issueValues(v domain.Issue) map[string]any {
@@ -552,7 +618,12 @@ func (r *IssuesRepo) PutComment(v domain.IssueComment) error {
 	if v.CreatedAt.IsZero() {
 		v.CreatedAt = time.Now().UTC()
 	}
-	return upsert(r.DB, "issue_comments", map[string]any{
-		"id": v.ID, "issue_id": v.IssueID, "payload": mustJSON(v), "created_at": timePtr(v.CreatedAt),
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if err := r.lockIssueAttachmentOwner(tx, v.IssueID); err != nil {
+			return err
+		}
+		return upsert(tx, "issue_comments", map[string]any{
+			"id": v.ID, "issue_id": v.IssueID, "payload": mustJSON(v), "created_at": timePtr(v.CreatedAt),
+		})
 	})
 }

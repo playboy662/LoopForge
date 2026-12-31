@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 
 	"github.com/gin-gonic/gin"
 )
@@ -22,12 +23,15 @@ func (h *assistantHandlers) workbenchIssue(projectID, issueID string) (domain.Is
 // viewer. A successful primary-store lookup can distinguish a removed target
 // from a failed read or a target in another project. Never recover identities
 // from historical messages: their labels are not a deletion snapshot.
-func (h *assistantHandlers) linkedIssueStates(views []runSessionView) []runSessionView {
+func (h *assistantHandlers) linkedIssueStates(views []runSessionView, allowedProjects map[string]bool) []runSessionView {
 	ids := make([]string, 0, len(views))
 	seen := map[string]bool{}
 	for i := range views {
 		v := &views[i]
-		if v.Shared || v.RunID != "" {
+		v.DeletedIssue = nil
+		v.IssueState = ""
+		v.IssueUnavailable = false
+		if !repo.OrdinaryProjectConversation(v.assistantConversation) || v.ProjectShared || !allowedProjects[v.ProjectID] {
 			continue
 		}
 		v.IssueState = "unlinked"
@@ -40,10 +44,11 @@ func (h *assistantHandlers) linkedIssueStates(views []runSessionView) []runSessi
 			ids = append(ids, v.IssueID)
 		}
 	}
-	issues, err := h.repo.IssueTargets(ids)
+	issues, err := h.repo.LinkedIssueTargets(ids)
 	if err != nil {
 		return views
 	}
+	projectKeys := map[string]string{}
 	for i := range views {
 		v := &views[i]
 		if v.IssueState != "unavailable" || v.ProjectID == "" {
@@ -53,7 +58,30 @@ func (h *assistantHandlers) linkedIssueStates(views []runSessionView) []runSessi
 		if !found {
 			v.IssueState = "deleted"
 		} else if issue.ProjectID == v.ProjectID {
-			v.IssueState, v.IssueUnavailable = "available", false
+			if issue.Deleted {
+				if issue.DeletedReason == "tracker" {
+					continue
+				}
+				v.IssueState = "deleted"
+				if issue.DeletedReason != "manual" {
+					continue
+				}
+				key, seen := projectKeys[v.ProjectID]
+				if !seen {
+					project, ok := h.repo.Project(v.ProjectID)
+					if !ok {
+						continue
+					}
+					key = project.Key
+					projectKeys[v.ProjectID] = key
+				}
+				v.DeletedIssue = &deletedIssueIdentity{ID: issue.ID, ProjectID: issue.ProjectID, Title: issue.Title}
+				if issue.Number > 0 {
+					v.DeletedIssue.Label = issueLabel(issue.Issue, key)
+				}
+			} else {
+				v.IssueState, v.IssueUnavailable = "available", false
+			}
 		}
 	}
 	return views

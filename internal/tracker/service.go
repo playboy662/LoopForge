@@ -1,6 +1,7 @@
 package tracker
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +80,8 @@ func (h *syncConfigHolder) Set(cfg domain.SyncConfig) {
 type IssueStoreAdapter interface {
 	Issues() []domain.Issue
 	Issue(id string) (domain.Issue, bool)
+	IssueIDOccupied(id string) (bool, error)
+	RemoveIssueFromTracker(id string) error
 	Repositories() []domain.Repository
 	Repository(id string) (domain.Repository, bool)
 	Projects() []domain.Project
@@ -1498,15 +1501,27 @@ func (s *Service) upsertTAPDRecord(store IssueStoreAdapter, projectID, workspace
 	}
 	if found {
 		issueID = existing.ID
-	} else if _, occupied := store.Issue(issueID); occupied {
-		// Preserve historic IDs while allowing another workspace, project or
-		// record type to use the same numeric TAPD ID without overwriting it.
-		issueID = fmt.Sprintf("tapd-%s-%s-%s", workspaceID, externalType, st.ID)
-		if _, occupied := store.Issue(issueID); occupied {
-			issueID = fmt.Sprintf("tapd-%s-%s-%s-%s", strings.TrimSpace(projectID), workspaceID, externalType, st.ID)
+	} else {
+		candidates := []string{issueID, fmt.Sprintf("tapd-%s-%s-%s", workspaceID, externalType, st.ID), fmt.Sprintf("tapd-%s-%s-%s-%s", strings.TrimSpace(projectID), workspaceID, externalType, st.ID)}
+		issueID = ""
+		for _, candidate := range candidates {
+			occupied, err := store.IssueIDOccupied(candidate)
+			if err != nil {
+				return domain.Issue{}, err
+			}
+			if !occupied {
+				issueID = candidate
+				break
+			}
 		}
-		if _, occupied := store.Issue(issueID); occupied {
-			return domain.Issue{}, fmt.Errorf("TAPD 工作项 %s 的本地 ID 已被占用", st.ID)
+		if issueID == "" {
+			// All historical slots are retained tombstones. A fresh opaque local ID
+			// prevents a re-import from reconnecting any old conversation.
+			var nonce [16]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				return domain.Issue{}, err
+			}
+			issueID = fmt.Sprintf("tapd-%x", nonce)
 		}
 	}
 	if workspaceID == "" && found && existing.ExternalRef != nil {
@@ -1820,7 +1835,7 @@ func reconcileTAPDIssues(store IssueStoreAdapter, remoteIDs map[string]bool, pro
 		if remoteIDs[tapdExternalID(issue)] {
 			continue
 		}
-		if err := store.DeleteIssue(issue.ID); err != nil {
+		if err := store.RemoveIssueFromTracker(issue.ID); err != nil {
 			log.Printf("remove stale tapd issue %s: %v", issue.ID, err)
 			continue
 		}

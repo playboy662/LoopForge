@@ -109,7 +109,7 @@ func (r *IssuesRepo) IssueSidebarIdentities(ids []string) map[string]SidebarIssu
 			Number int
 			Title  string
 		}
-		err := r.DB.Table("issues").Select("id, number, title").
+		err := r.DB.Table("issues").Where("deleted = ?", false).Select("id, number, title").
 			Where("id IN ?", ids[start:min(start+500, len(ids))]).Scan(&rows).Error
 		if err != nil {
 			log.Printf("sidebar issue identity read failed: %v", err)

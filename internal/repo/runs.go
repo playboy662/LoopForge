@@ -1394,7 +1394,7 @@ func (r *RunsRepo) filterRunsByScope(runs []domain.Run, filter domain.AnalyticsF
 	issueProject := make(map[string]string, len(ids))
 	for start := 0; start < len(ids); start += 500 {
 		var issues []issueRow
-		_ = r.DB.Select("id", "project_id").Where("id IN ?", ids[start:min(start+500, len(ids))]).Find(&issues).Error
+		_ = r.DB.Select("id", "project_id").Where("deleted = 0 AND id IN ?", ids[start:min(start+500, len(ids))]).Find(&issues).Error
 		for _, issue := range issues {
 			issueProject[issue.ID] = issue.ProjectID
 		}
@@ -1432,7 +1432,7 @@ func (r *RunsRepo) filterRunsByResponsibleUser(runs []domain.Run, userID string)
 	if r.DB != nil && len(issueIDs) > 0 {
 		for start := 0; start < len(issueIDs); start += 500 {
 			var issues []issueRow
-			_ = r.DB.Select("id", "assignee_user_id").Where("id IN ?", issueIDs[start:min(start+500, len(issueIDs))]).Find(&issues).Error
+			_ = r.DB.Select("id", "assignee_user_id").Where("deleted = 0 AND id IN ?", issueIDs[start:min(start+500, len(issueIDs))]).Find(&issues).Error
 			for _, issue := range issues {
 				if issue.AssigneeUserID != nil {
 					assignees[issue.ID] = *issue.AssigneeUserID
@@ -2915,7 +2915,7 @@ func (r *RunsRepo) ApprovalHistory(actorID int64, allowed map[string]bool, restr
 		actor = "JSON_EXTRACT(e.payload, '$.decision.actorId')"
 	}
 	err := r.DB.Table("run_events AS e").Select("e.payload, "+project+" AS project_id, "+issue+" AS issue_id, "+owner+" AS owner_id, i.project_id AS issue_project, i.title AS issue_title").
-		Joins("JOIN runs AS r ON r.id=e.run_id").Joins("LEFT JOIN issues AS i ON i.id="+issue).
+		Joins("JOIN runs AS r ON r.id=e.run_id").Joins("LEFT JOIN issues AS i ON i.deleted = 0 AND i.id="+issue).
 		Where("e.type IN ? AND "+actor+" = ?", []string{"gate.approved", "gate.rejected"}, actorID).
 		Order("e.ts DESC, e.run_id, e.seq DESC").Scan(&rows).Error
 	if err != nil {
